@@ -47,6 +47,7 @@ function makeFixture(options = {}) {
   const windowRef = {
     innerWidth: 1000,
     innerHeight: 800,
+    ResizeObserver: options.ResizeObserver,
     prompt: options.prompt || (() => 'Renamed'),
     confirm: options.confirm || (() => options.confirmResult ?? true),
     addEventListener: (name, handler) => windowListeners.set(name, handler),
@@ -3185,4 +3186,43 @@ test('closing an open parent session cascades to its owned live review children 
   f.controller.closeRealSession(parent.id);
   assert.deepEqual(f.terminalController.closed, [parent.id]);
   assert.equal(f.state.terminals.has(reviewFormal.id), true);
+});
+
+test('session controller binds and cleans up ResizeObserver to refresh truncated session titles', () => {
+  const observers = [];
+  class FakeResizeObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.targets = [];
+      this.disconnected = false;
+      observers.push(this);
+    }
+    observe(target) { this.targets.push(target); }
+    disconnect() { this.disconnected = true; }
+  }
+  const f = makeFixture({ ResizeObserver: FakeResizeObserver });
+  const titleNode = new FakeNode();
+  titleNode.clientHeight = 34;
+  titleNode.scrollHeight = 52;
+  f.listRoot.querySelectorAll = (sel) => sel === '.s-name-text' ? [titleNode] : [];
+
+  f.controller.start();
+  f.controller.start();
+  assert.equal(observers.length, 1);
+  assert.deepEqual(observers[0].targets, [f.listRoot]);
+
+  observers[0].callback();
+  assert.equal(titleNode.classList.contains('is-truncated'), true);
+
+  titleNode.scrollHeight = 34;
+  observers[0].callback();
+  assert.equal(titleNode.classList.contains('is-truncated'), false);
+
+  f.controller.stop();
+  assert.equal(observers[0].disconnected, true);
+
+  f.controller.start();
+  assert.equal(observers.length, 2);
+  f.controller.stop();
+  assert.equal(observers[1].disconnected, true);
 });

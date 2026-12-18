@@ -202,7 +202,7 @@ func readCodexSessionHistory(r *rpc.Session, archived, exhaustive bool) ([]provi
 			// Keep metadata labels bounded; never render them as HTML.
 			runes := []rune(name)
 			if len(runes) > 120 {
-				name = string(runes[:120]) + "…"
+				name = string(runes[:120])
 			}
 			out = append(out, provider.Session{Ref: ref, Dir: s.Cwd, Name: name, Time: time.Unix(s.UpdatedAt, 0)})
 		}

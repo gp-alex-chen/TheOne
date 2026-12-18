@@ -178,7 +178,7 @@ func messageText(msg json.RawMessage) string {
 	return ""
 }
 
-// displayName 会话显示名：ai-title -> 首条消息摘要（≤48 字符）
+// displayName 会话显示名：ai-title -> 首条消息摘要（≤120 字符，由前端按空间虚化截断）
 func DisplayName(s *Session) string {
 	if s.Name != "" {
 		return s.Name
@@ -188,8 +188,8 @@ func DisplayName(s *Session) string {
 		return "(无摘要)"
 	}
 	r := []rune(t)
-	if len(r) > 48 {
-		t = string(r[:48]) + "…"
+	if len(r) > 120 {
+		t = string(r[:120])
 	}
 	return t
 }

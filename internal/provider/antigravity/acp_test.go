@@ -117,3 +117,77 @@ func TestAntigravityACPFailedStartReturnsNoTransport(t *testing.T) {
 		t.Fatal("failed start must not return a transport", err)
 	}
 }
+
+func TestAntigravityTitleSanitizesBrokenUTF8TruncationAndEllipsis(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "broken UTF-8 replacement tail with ASCII ellipsis",
+			in:   "这里应该也做一个竖线，表示正常均匀使用到了哪里，然后\ufffd\ufffd...",
+			want: "这里应该也做一个竖线，表示正常均匀使用到了哪里，然后",
+		},
+		{
+			name: "broken UTF-8 replacement tail with Unicode ellipsis",
+			in:   "这里应该也做一个竖线，表示正常均匀使用到了哪里，然后\ufffd…",
+			want: "这里应该也做一个竖线，表示正常均匀使用到了哪里，然后",
+		},
+		{
+			name: "long 80-byte boundary truncation with ASCII ellipsis",
+			in:   "这里应该也做一个竖线，表示正常均匀使用到了哪里，然后12...",
+			want: "这里应该也做一个竖线，表示正常均匀使用到了哪里，然后12",
+		},
+		{
+			name: "multiline 80-byte truncation strips ellipsis before dropping newlines",
+			in:   strings.Repeat("abcdefg\n", 11)[:80] + "...",
+			want: strings.Repeat("abcdefg", 10),
+		},
+		{
+			name: "80-byte ASCII truncation with ellipsis",
+			in:   strings.Repeat("a", 80) + "...",
+			want: strings.Repeat("a", 80),
+		},
+		{
+			name: "72-byte natural ellipsis preserved",
+			in:   strings.Repeat("测", 23) + "...",
+			want: strings.Repeat("测", 23) + "...",
+		},
+		{
+			name: "75-byte natural ellipsis preserved",
+			in:   strings.Repeat("测", 24) + "...",
+			want: strings.Repeat("测", 24) + "...",
+		},
+		{
+			name: "93-byte natural ellipsis beyond truncation window preserved",
+			in:   strings.Repeat("测", 30) + "...",
+			want: strings.Repeat("测", 30) + "...",
+		},
+		{
+			name: "middle replacement char stripped without dropping unrelated suffix",
+			in:   "前缀\ufffd后缀...",
+			want: "前缀后缀...",
+		},
+		{
+			name: "short deliberate ellipsis preserved",
+			in:   "WIP...",
+			want: "WIP...",
+		},
+		{
+			name: "all replacement chars become empty for fallback",
+			in:   "\ufffd\ufffd...",
+			want: "",
+		},
+		{
+			name: "over 120 runes bounded without adding ellipsis",
+			in:   strings.Repeat("测", 130),
+			want: strings.Repeat("测", 120),
+		},
+	}
+	for _, tc := range cases {
+		if got := antigravityTitle(tc.in); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

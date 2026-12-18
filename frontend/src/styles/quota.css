@@ -8,10 +8,11 @@
 .quota-summary-caption { display: flex; justify-content: space-between; gap: 8px; font-size: 10px; }
 .quota-summary-caption > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .quota-summary-caption > span:last-child { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
-.quota-summary-track { display: block; height: 4px; border-radius: 4px; background: var(--border); overflow: hidden; }
-.quota-summary-fill { display: block; height: 100%; border-radius: inherit; background: var(--quota-ok); transition: width .2s ease; }
+.quota-summary-track { position: relative; display: block; height: 4px; border-radius: 4px; background: var(--border); }
+.quota-summary-fill { display: block; height: 100%; max-width: 100%; border-radius: inherit; background: var(--quota-ok); transition: width .2s ease; }
 .quota-summary-fill.is-warn { background: var(--warn); }
 .quota-summary-fill.is-danger { background: var(--danger); }
+.quota-summary-pace { position: absolute; top: -2px; bottom: -2px; width: 2px; border-radius: 1px; background: var(--text); box-shadow: 0 0 0 1px var(--panel); transform: translateX(-50%); pointer-events: none; }
 .quota-summary-message { font-size: 10px; color: var(--text-dim); line-height: 1.5; overflow-wrap: anywhere; }
 .quota-agent-label { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; }
 .quota-agent-label::after { content: '▾'; flex: 0 0 auto; font-size: 10px; color: var(--text-faint); transition: transform .15s ease, color .15s ease; }

@@ -356,8 +356,14 @@ test('sidebar filter pills, quota bars, review child spacing, pane context divid
   assert.match(splitBlock(sidebar, '\\.provider-filter\\.selected::after'), /background:\s*var\(--accent\)/);
   assert.match(splitBlock(sidebar, '\\.provider-filter\\.selected'), /background:\s*color-mix\([^;]+--accent/);
 
-  // 2. Quota bars use desaturated sage green (--quota-ok) and wider vertical spacing between bars.
+  // 2. Quota bars use desaturated sage green (--quota-ok), wider vertical spacing, and an unclipped pace tick.
   assert.match(splitBlock(quota, '\\.quota-summary-fill'), /background:\s*var\(--quota-ok\)/);
+  const summaryTrack = splitBlock(quota, '\\.quota-summary-track');
+  assert.match(summaryTrack, /position:\s*relative/);
+  assert.doesNotMatch(summaryTrack, /overflow:\s*hidden/);
+  const summaryPace = splitBlock(quota, '\\.quota-summary-pace');
+  assert.match(summaryPace, /position:\s*absolute/);
+  assert.match(summaryPace, /background:\s*var\(--text\)/);
   const summaryGap = Number(splitBlock(quota, '\\.quota-summary').match(/gap:\s*(\d+)px/)?.[1]);
   assert.ok(summaryGap >= 11 && summaryGap <= 14, `expected wider quota bar gap, got ${summaryGap}px`);
 
@@ -385,6 +391,13 @@ test('wrapped session rows align badge, first line, status indicator, and hover 
   const nameText = splitBlock(sidebar, '\\.s-name-text');
   assert.match(nameText, /line-height:\s*16px/);
   assert.match(nameText, /padding-top:\s*2px/);
+  assert.match(nameText, /max-height:\s*34px/);
+  assert.match(nameText, /--s-fade-start:/);
+  assert.match(nameText, /--s-fade-end:/);
+  assert.doesNotMatch(nameText, /text-overflow:\s*ellipsis|-webkit-line-clamp/);
+  const truncatedNameText = splitBlock(sidebar, '\\.s-name-text\\.is-truncated');
+  assert.match(truncatedNameText, /mask-image:/);
+  assert.match(truncatedNameText, /var\(--s-fade-start\),\s*transparent\s+var\(--s-fade-end\)/);
   const indicator = splitBlock(sidebar, '\\.s-indicator');
   assert.match(indicator, /align-self:\s*flex-start/);
   assert.match(indicator, /height:\s*20px/);

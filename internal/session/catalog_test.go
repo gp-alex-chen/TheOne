@@ -334,3 +334,12 @@ func reflectStringSlices(left, right []string) bool {
 	}
 	return true
 }
+
+func TestDisplayNameBoundsWithoutAppendingEllipsis(t *testing.T) {
+	longText := strings.Repeat("字", 135)
+	got := DisplayName(&Session{Text: "  " + longText + "\n"})
+	want := strings.Repeat("字", 120)
+	if got != want {
+		t.Fatalf("DisplayName=%q (runes=%d), want %q (runes=%d)", got, len([]rune(got)), want, len([]rune(want)))
+	}
+}

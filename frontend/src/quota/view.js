@@ -4,14 +4,40 @@ export function remainingPercent(window) {
     ? Math.round(Math.max(0, Math.min(100, 100 - used))) : null;
 }
 
+function validResetMs(window) {
+  const reset = window?.resetsAt;
+  if (typeof reset !== 'number' || !Number.isFinite(reset) || reset <= 0) return null;
+  const ms = reset * 1000;
+  return Number.isFinite(ms) && Number.isFinite(new Date(ms).getTime()) ? ms : null;
+}
+
+function localDayDiff(targetMs, nowMs) {
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) return null;
+  const current = new Date(nowMs);
+  if (!Number.isFinite(current.getTime())) return null;
+  const target = new Date(targetMs);
+  const todayStart = Date.UTC(current.getFullYear(), current.getMonth(), current.getDate());
+  const targetStart = Date.UTC(target.getFullYear(), target.getMonth(), target.getDate());
+  return Math.round((targetStart - todayStart) / 86_400_000);
+}
+
+function nextLocalMidnightMs(nowMs) {
+  if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) return null;
+  const current = new Date(nowMs);
+  if (!Number.isFinite(current.getTime())) return null;
+  const next = new Date(current.getFullYear(), current.getMonth(), current.getDate() + 1, 0, 0, 0, 0).getTime();
+  return Number.isFinite(next) ? next : null;
+}
+
 // A steady pace leaves the same fraction of allowance as time in the window.
 // Expired or incomplete reset metadata cannot provide a meaningful reference.
 export function expectedRemainingPercent(window, now = Date.now()) {
   const minutes = window?.windowMinutes;
-  const reset = window?.resetsAt;
-  if (!Number.isFinite(minutes) || minutes <= 0 || !Number.isFinite(reset) || reset <= 0
-    || !Number.isFinite(now) || reset * 1000 <= now) return null;
-  return Math.min(100, (reset * 1000 - now) / (minutes * 60_000) * 100);
+  const resetMs = validResetMs(window);
+  if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes <= 0 || resetMs === null
+    || typeof now !== 'number' || !Number.isFinite(now) || !Number.isFinite(new Date(now).getTime())
+    || resetMs <= now) return null;
+  return Math.min(100, (resetMs - now) / (minutes * 60_000) * 100);
 }
 
 export function ringWindows(windows = []) {
@@ -41,14 +67,36 @@ function quotaRingGroups(windows = [], { includeScoped = false } = {}) {
   }));
 }
 
-function resetText(window) {
-  return window.resetsAt > 0 ? new Date(window.resetsAt * 1000).toLocaleString('zh-CN', {
-    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-  }) + ' 重置' : '重置时间未知';
+const CHINESE_DAYS = ['', '', '两天后', '三天后', '四天后', '五天后', '六天后', '七天后'];
+
+function pad2(value) {
+  return String(value).padStart(2, '0');
+}
+
+export function resetText(window, now = Date.now()) {
+  const resetMs = validResetMs(window);
+  if (resetMs === null) return '重置时间未知';
+  const target = new Date(resetMs);
+  const time = `${pad2(target.getHours())}:${pad2(target.getMinutes())}`;
+  const dayDiff = localDayDiff(resetMs, now);
+  if (dayDiff === null || dayDiff < 0) return `${pad2(target.getMonth() + 1)}/${pad2(target.getDate())} ${time} 重置`;
+  if (dayDiff === 0) return `今天${time} 重置`;
+  if (dayDiff === 1) return `明天${time} 重置`;
+  const prefix = dayDiff < CHINESE_DAYS.length ? CHINESE_DAYS[dayDiff] : `${dayDiff}天后`;
+  return `${prefix}${time} 重置`;
+}
+
+function needsMidnightRefresh(windows, nowMs) {
+  return windows.some(window => {
+    const resetMs = validResetMs(window);
+    if (resetMs === null) return false;
+    const dayDiff = localDayDiff(resetMs, nowMs);
+    return dayDiff !== null && dayDiff >= 0;
+  });
 }
 
 export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, onViewResetCredits, onConsume, nowFn = () => Date.now(),
-  setIntervalFn = setInterval, clearIntervalFn = clearInterval }) {
+  setIntervalFn = setInterval, clearIntervalFn = clearInterval, setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout }) {
   const el = (tag, className, text) => {
     const node = documentRef.createElement(tag);
     if (className) node.className = className;
@@ -94,6 +142,8 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
   const sourceChange = () => onSourceChange?.(sourceSelect.value);
   let started = false;
   let paceTimer = null;
+  let midnightTimer = null;
+  let midnightTarget = null;
   let lastRender = null;
 
   function syncPaceTimer(active) {
@@ -106,6 +156,25 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
     }
   }
 
+  function syncMidnightTimer(active, nowMs) {
+    const target = started && active ? nextLocalMidnightMs(nowMs) : null;
+    if (target === null) {
+      if (midnightTimer !== null) {
+        clearTimeoutFn(midnightTimer); midnightTimer = null; midnightTarget = null;
+      }
+      return;
+    }
+    if (midnightTimer !== null && midnightTarget === target) return;
+    if (midnightTimer !== null) {
+      clearTimeoutFn(midnightTimer); midnightTimer = null; midnightTarget = null;
+    }
+    midnightTarget = target;
+    midnightTimer = setTimeoutFn(() => {
+      midnightTimer = null; midnightTarget = null;
+      if (started && lastRender) render(lastRender);
+    }, Math.max(1, target - nowMs));
+  }
+
   function render(input) {
     lastRender = input;
     const { provider, source = 'auto', snapshot, loading, error } = input;
@@ -116,6 +185,7 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
     root.classList?.toggle('quota-empty', !provider);
     if (!provider) {
       syncPaceTimer(false);
+      syncMidnightTimer(false, null);
       root.classList?.toggle('quota-stale', false);
       button.setAttribute('aria-busy', 'false');
       label.textContent = '订阅额度 · 跟随会话';
@@ -151,6 +221,7 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
     const descriptions = [];
     const now = nowFn();
     syncPaceTimer(selected.some(window => expectedRemainingPercent(window, now) !== null));
+    syncMidnightTimer(needsMidnightRefresh(windows, now), now);
     const meters = (groups.length ? groups : [{ label: '', windows: [] }]).map(group => {
       const tracks = group.windows.length ? group.windows : [null];
       const outerRadius = tracks.length <= 2 ? 25 : Math.max(20, tracks.length * 6 + 4) + (tracks.length - 1) * 5;
@@ -184,7 +255,7 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
         text.textContent = remaining === null ? loading ? '…' : '—' : `${remaining}%`;
         chart.append(text);
         if (window) groupDescriptions.push(`${window.label || '额度'}剩余 ${remaining}%`
-          + (expected === null ? '' : ` · 均匀使用应已用 ${Math.round(100 - expected)}%`) + ` · ${resetText(window)}`);
+          + (expected === null ? '' : ` · 均匀使用应已用 ${Math.round(100 - expected)}%`) + ` · ${resetText(window, now)}`);
       });
       if (summaryGroups.includes(group)) descriptions.push(...groupDescriptions);
       const groupNode = el('span', 'quota-ring-group');
@@ -199,6 +270,7 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
       ? '暂无主要模型额度，点击查看详情' : message;
     const bars = summaryGroups.flatMap(group => group.windows.map(window => {
       const remaining = remainingPercent(window);
+      const expected = expectedRemainingPercent(window, now);
       const row = el('span', 'quota-summary-row');
       const caption = el('span', 'quota-summary-caption');
       const period = [group.label, window.label || '额度'].filter(Boolean).join(' · ');
@@ -206,7 +278,13 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
       const track = el('span', 'quota-summary-track');
       const fill = el('span', 'quota-summary-fill' + (remaining <= 5 ? ' is-danger' : remaining <= 20 ? ' is-warn' : ''));
       fill.setAttribute('style', `width: ${remaining}%`);
-      track.append(fill); row.append(caption, track);
+      track.append(fill);
+      if (expected !== null) {
+        const pace = el('span', 'quota-summary-pace');
+        pace.setAttribute('style', `left: ${Number(expected.toFixed(2))}%`);
+        track.append(pace);
+      }
+      row.append(caption, track);
       return row;
     }));
     if (!bars.length) bars.push(el('span', 'quota-summary-message', summaryMessage));
@@ -219,7 +297,7 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
     const title = el('div', 'quota-details-title', name + (snapshot?.plan ? ' · ' + snapshot.plan : '') + ' 订阅额度');
     const rows = windows.map(w => {
       const row = el('div', 'quota-detail-row');
-      row.append(el('span', '', `${w.label || '额度'} · 剩余 ${remainingPercent(w)}%`), el('small', '', resetText(w)));
+      row.append(el('span', '', `${w.label || '额度'} · 剩余 ${remainingPercent(w)}%`), el('small', '', resetText(w, now)));
       const expected = expectedRemainingPercent(w, now);
       if (expected !== null) row.append(el('small', '', `参考刻度：均匀使用应已用 ${Math.round(100 - expected)}%`));
       return row;
@@ -330,7 +408,7 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
   }
   function stop() {
     if (!started) return; started = false; close(); root.hidden = true;
-    syncPaceTimer(false); lastRender = null;
+    syncPaceTimer(false); syncMidnightTimer(false, null); lastRender = null;
     button.removeEventListener?.('click', toggle); refresh.removeEventListener?.('click', refreshClick);
     sourceSelect.removeEventListener?.('change', sourceChange);
     documentRef.removeEventListener?.('pointerdown', outside); documentRef.removeEventListener?.('keydown', escape);

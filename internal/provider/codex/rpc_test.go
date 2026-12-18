@@ -192,3 +192,20 @@ func TestCodexRPCFailedStartReturnsNoTransport(t *testing.T) {
 		t.Fatal("failed start must not return a transport", err)
 	}
 }
+
+func TestCodexHistoryBoundsLongTitlesWithoutAppendingEllipsis(t *testing.T) {
+	longPreview := strings.Repeat("测", 135)
+	response := `{"id":1,"result":{}}
+{"id":2,"result":{"data":[{"id":"01900000-0000-7000-8000-000000000001","cwd":"C:\\work","preview":"` + longPreview + `","updatedAt":12}],"nextCursor":null}}
+`
+	f := &rpcFixture{Reader: strings.NewReader(response)}
+	c := &RPC{Open: func(context.Context) (io.ReadWriteCloser, error) { return f, nil }}
+	list, err := c.ListSessions(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Repeat("测", 120)
+	if len(list) != 1 || list[0].Name != want {
+		t.Fatalf("long title = %q (runes=%d), want %q", list[0].Name, len([]rune(list[0].Name)), want)
+	}
+}

@@ -268,6 +268,66 @@ export function updateNavigationPresentation({ listRoot, state, agentController,
     }
   }
   updateReviewConnections(listRoot);
+  syncTruncatedSessionNames(listRoot);
+}
+
+function measureSecondLineFade(node) {
+  const createRange = node.ownerDocument?.createRange;
+  const box = node.getBoundingClientRect?.();
+  if (typeof createRange !== 'function' || !box || !Number.isFinite(box.width) || !Number.isFinite(box.height)
+    || box.width <= 0 || box.height <= 0) {
+    return null;
+  }
+  const range = createRange.call(node.ownerDocument);
+  range.selectNodeContents(node);
+  const rects = range.getClientRects?.() || [];
+  const lineSplit = box.height * 0.5;
+  let lineLeft = Infinity;
+  let lineRight = 0;
+  for (const rect of rects) {
+    if (!rect || rect.width <= 0 || rect.height <= 0) continue;
+    const midY = (rect.top + rect.bottom) / 2 - box.top;
+    if (midY < lineSplit || midY > box.height + 1) continue;
+    const left = Math.max(0, rect.left - box.left);
+    const right = Math.min(box.width, rect.right - box.left);
+    if (right <= left) continue;
+    if (left < lineLeft) lineLeft = left;
+    if (right > lineRight) lineRight = right;
+  }
+  if (!Number.isFinite(lineLeft) || lineRight <= lineLeft) return null;
+  const lineWidth = lineRight - lineLeft;
+  const fadeWidth = Math.min(42, lineWidth * 0.6);
+  const fadeEnd = lineRight;
+  const fadeStart = Math.max(lineLeft, fadeEnd - fadeWidth);
+  return {
+    start: `${Number(fadeStart.toFixed(2))}px`,
+    end: `${Number(fadeEnd.toFixed(2))}px`,
+  };
+}
+
+export function syncTruncatedSessionNames(listRoot) {
+  const nodes = listRoot?.querySelectorAll?.('.s-name-text') || [];
+  const states = [];
+  for (const node of nodes) {
+    const clientHeight = node.clientHeight;
+    const scrollHeight = node.scrollHeight;
+    if (!Number.isFinite(clientHeight) || !Number.isFinite(scrollHeight) || clientHeight <= 0) {
+      states.push([node, false, null]);
+      continue;
+    }
+    const truncated = scrollHeight > clientHeight + 1;
+    states.push([node, truncated, truncated ? measureSecondLineFade(node) : null]);
+  }
+  for (const [node, truncated, fade] of states) {
+    node.classList?.toggle?.('is-truncated', truncated);
+    if (truncated && fade) {
+      node.style?.setProperty?.('--s-fade-start', fade.start);
+      node.style?.setProperty?.('--s-fade-end', fade.end);
+    } else {
+      node.style?.removeProperty?.('--s-fade-start');
+      node.style?.removeProperty?.('--s-fade-end');
+    }
+  }
 }
 
 export function updateProjectUsageLabels({ listRoot, usageByProject }) {

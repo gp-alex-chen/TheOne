@@ -7,7 +7,7 @@ import { isLiveTerminal, resolveLiveSessionToken } from './identity.js';
 import { orderNavigationSessions, sessionTimestamp } from './order.js';
 import { dirIdentity, leafOf } from '../utils.js';
 import { terminalForSession } from './pairing.js';
-import { renderSessionList, updateProjectUsageLabels, updateNavigationPresentation } from './view.js';
+import { renderSessionList, syncTruncatedSessionNames, updateProjectUsageLabels, updateNavigationPresentation } from './view.js';
 import { projectNavigationStats, shouldFoldSession } from './presentation.js';
 import { reviewHierarchy, retainReviewParents } from '../reviews/hierarchy.js';
 import { createAgentRing } from './agent-ring.js';
@@ -62,6 +62,7 @@ export function createSessionController(deps) {
   let openedOnly = false;
   let navigationEmpty = false;
   let emptySignature = '';
+  let listResizeObserver = null;
   const syncingAntigravity = new Set();
   const identities = createSessionIdentities({
     state, backend, terminalController, paneController, setStatus, onPair, nowFn,
@@ -975,8 +976,21 @@ export function createSessionController(deps) {
     windowRef.removeEventListener?.('blur', onContextMenuDismiss);
   }
 
+  function bindListResizeObserver() {
+    if (listResizeObserver || !listRoot) return;
+    const ResizeObserverCtor = windowRef?.ResizeObserver;
+    if (typeof ResizeObserverCtor !== 'function') return;
+    listResizeObserver = new ResizeObserverCtor(() => syncTruncatedSessionNames(listRoot));
+    listResizeObserver.observe(listRoot);
+  }
+  function unbindListResizeObserver() {
+    listResizeObserver?.disconnect?.();
+    listResizeObserver = null;
+  }
+
   function start() {
     bindGlobalDismiss();
+    bindListResizeObserver();
     if (history.isStarted()) return;
     identities.start();
     archive.start();
@@ -985,6 +999,7 @@ export function createSessionController(deps) {
 
   function stop() {
     unbindGlobalDismiss();
+    unbindListResizeObserver();
     agentRing.stop();
     hideContextMenu();
     syncingAntigravity.clear();

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createQuotaView, expectedRemainingPercent } from '../src/quota/view.js';
+import { createQuotaView, expectedRemainingPercent, resetText } from '../src/quota/view.js';
 
 class Node {
   constructor(tag = '') {
@@ -32,19 +32,23 @@ const windowAt = (minutes, fraction, usedPercent = 40) => ({
 const input = windows => ({ provider: 'codex', snapshot: { status: 'available', windows }, loading: false, error: '' });
 const textOf = node => [node.textContent, ...node.children.map(textOf)].join(' ');
 
-function fixture() {
+function fixture(initialTime = now) {
   const root = new Node();
   const documentRef = new Node();
   documentRef.createElement = tag => new Node(tag);
   documentRef.createElementNS = (_, tag) => new Node(tag);
   const timers = new Map();
+  const timeouts = new Map();
   const intervals = [];
-  let time = now;
+  let time = initialTime;
   let nextTimer = 0;
+  let nextTimeout = 0;
   let refreshes = 0; const sources = []; const uses = [];
   const view = createQuotaView({ root, documentRef, nowFn: () => time, onRefresh: () => refreshes++, onSourceChange: value => sources.push(value), onConsume: (token, id) => uses.push([token, id]),
     setIntervalFn: (callback, ms) => { intervals.push(ms); timers.set(++nextTimer, callback); return nextTimer; },
     clearIntervalFn: id => timers.delete(id),
+    setTimeoutFn: (callback, ms) => { const id = ++nextTimeout; timeouts.set(id, { callback, due: time + ms, ms }); return id; },
+    clearTimeoutFn: id => timeouts.delete(id),
   });
   const button = root.children[0];
   const panel = root.children[1];
@@ -52,8 +56,17 @@ function fixture() {
   const charts = () => allCharts(panel);
   const chart = () => charts()[0];
   const byClass = name => chart().children.filter(node => node.getAttribute('class') === name);
-  return { root, documentRef, view, button, panel, timers, intervals, chart, charts, byClass, sources, uses,
-    advance: ms => { time += ms; for (const callback of [...timers.values()]) callback(); },
+  const fireDueTimeouts = () => {
+    for (const [id, entry] of [...timeouts.entries()]) {
+      if (entry.due <= time && timeouts.has(id)) {
+        timeouts.delete(id);
+        entry.callback();
+      }
+    }
+  };
+  return { root, documentRef, view, button, panel, timers, timeouts, intervals, chart, charts, byClass, sources, uses,
+    setTime: next => { time = next; fireDueTimeouts(); },
+    advance: ms => { time += ms; for (const callback of [...timers.values()]) callback(); fireDueTimeouts(); },
     refreshes: () => refreshes,
   };
 }
@@ -77,8 +90,12 @@ test('missing and invalid reset metadata cannot produce a pace marker', () => {
     assert.equal(expectedRemainingPercent({ ...valid, windowMinutes: value }, now), null);
     assert.equal(expectedRemainingPercent({ ...valid, resetsAt: value }, now), null);
   }
+  for (const outOfDateRange of [8_640_000_000_001, 10_000_000_000_000]) {
+    assert.equal(expectedRemainingPercent({ ...valid, resetsAt: outOfDateRange }, now), null);
+  }
   assert.equal(expectedRemainingPercent(null, now), null);
   assert.equal(expectedRemainingPercent(valid, NaN), null);
+  assert.equal(expectedRemainingPercent(valid, 8_640_000_000_000_001), null);
 });
 
 test('used color grows clockwise from noon while the number shows remaining allowance', () => {
@@ -149,8 +166,10 @@ test('local minute ticks update pace without reading quota or changing actual re
   assert.equal(f.timers.size, 1);
   assert.deepEqual(f.intervals, [60_000]);
   const before = f.byClass('quota-pace-marker')[0].getAttribute('x1');
+  const barPaceBefore = findNodes(f.button, 'quota-summary-pace')[0].getAttribute('style');
   f.advance(60_000);
   assert.notEqual(f.byClass('quota-pace-marker')[0].getAttribute('x1'), before);
+  assert.notEqual(findNodes(f.button, 'quota-summary-pace')[0].getAttribute('style'), barPaceBefore);
   assert.match(f.button.title, /剩余 60%.*均匀使用应已用 50%/);
   f.advance(60_000);
   assert.match(f.button.title, /均匀使用应已用 51%/);
@@ -163,6 +182,7 @@ test('local minute ticks update pace without reading quota or changing actual re
   assert.equal(f.refreshes(), 1);
   f.advance(147 * 60_000);
   assert.equal(f.byClass('quota-pace-marker').length, 0);
+  assert.equal(findNodes(f.button, 'quota-summary-pace').length, 0);
   assert.equal(f.timers.size, 0);
   f.view.stop();
 });
@@ -228,14 +248,18 @@ test('footer bars show independent remaining windows while rich charts stay in d
   f.view.render(input([windowAt(300, 0.5, 32), windowAt(10080, 0.6, 18)]));
   assert.equal(findNodes(f.button, 'quota-summary-row').length, 2);
   assert.deepEqual(findNodes(f.button, 'quota-summary-fill').map(n => n.getAttribute('style')), ['width: 68%', 'width: 82%']);
+  assert.deepEqual(findNodes(f.button, 'quota-summary-pace').map(n => n.getAttribute('style')), ['left: 50%', 'left: 60%']);
   assert.match(textOf(f.button), /5 小时.*剩余 68%.*周.*剩余 82%/);
   assert.equal(f.charts().length, 1);
   assert.equal(findNodes(f.button, 'quota-meter').length, 0);
   f.view.render({ provider: 'codex', snapshot: null, loading: true });
   assert.equal(findNodes(f.button, 'quota-summary-fill').length, 0);
+  assert.equal(findNodes(f.button, 'quota-summary-pace').length, 0);
   assert.match(textOf(f.button), /正在查询/);
   f.view.render({ provider: 'codex', snapshot: { status: 'available', stale: true, windows: [windowAt(300, 0.5, 32)] }, error: '读取失败' });
   assert.match(textOf(f.button), /上次读取.*读取失败/);
+  f.view.render(input([windowAt(300, 0, 32), { label: '未知周期', usedPercent: 20 }]));
+  assert.equal(findNodes(f.button, 'quota-summary-pace').length, 0);
 });
 
 test('quota popup is constrained to the space above the taller sidebar footer', () => {
@@ -272,6 +296,7 @@ test('Antigravity renders two adaptive double rings and removes absent groups an
   assert.match(textOf(f.button), /Gemini/); assert.doesNotMatch(textOf(f.button), /第三方/);
   assert.doesNotMatch(f.button.getAttribute('aria-label'), /第三方/);
   assert.equal(findNodes(f.button, 'quota-summary-row').length, 2);
+  assert.deepEqual(findNodes(f.button, 'quota-summary-pace').map(n => n.getAttribute('style')), ['left: 75%', 'left: 50%']);
   assert.match(textOf(f.button), /80%/); assert.match(textOf(f.button), /100%/);
   assert.match(textOf(f.panel), /第三方/); assert.match(textOf(f.panel), /0%/);
   assert.equal(findNodes(f.panel, 'quota-bucket-select').length, 0);
@@ -377,4 +402,131 @@ test('inline reset credit confirmation renders inside the selected card and low 
   const card = findNodes(f.panel, 'quota-credit')[0];
   assert.equal(findNodes(card, 'quota-credit-confirmation').length, 1, 'confirmation should mount inline inside the selected credit card');
   f.view.stop();
+});
+
+test('resetText formats local relative day offsets with 24-hour clock and falls back safely', () => {
+  const localTs = (y, m, d, hh, mm) => new Date(y, m - 1, d, hh, mm, 0, 0).getTime();
+  const base = localTs(2026, 12, 18, 16, 59);
+  const at = (y, m, d, hh, mm) => ({ resetsAt: localTs(y, m, d, hh, mm) / 1000 });
+
+  assert.equal(resetText(at(2026, 12, 18, 21, 5), base), '今天21:05 重置');
+  assert.equal(resetText(at(2026, 12, 19, 0, 5), base), '明天00:05 重置');
+  assert.equal(resetText(at(2026, 12, 20, 12, 1), base), '两天后12:01 重置');
+  assert.equal(resetText(at(2026, 12, 21, 9, 0), base), '三天后09:00 重置');
+  assert.equal(resetText(at(2026, 12, 25, 0, 0), base), '七天后00:00 重置');
+  assert.equal(resetText(at(2026, 12, 28, 8, 30), base), '10天后08:30 重置');
+  assert.equal(resetText(at(2027, 1, 1, 12, 1), localTs(2026, 12, 30, 23, 30)), '两天后12:01 重置');
+  assert.equal(resetText(at(2028, 3, 1, 12, 1), localTs(2028, 2, 28, 10, 0)), '两天后12:01 重置');
+  assert.equal(resetText(at(2026, 12, 17, 12, 1), base), '12/17 12:01 重置');
+  assert.equal(resetText(at(2026, 12, 20, 12, 1), NaN), '12/20 12:01 重置');
+  for (const bad of [null, undefined, 0, -10, NaN, Infinity, '1700000000', 8_640_000_000_001, 10_000_000_000_000]) {
+    assert.equal(resetText({ resetsAt: bad }, base), '重置时间未知');
+  }
+});
+
+test('out-of-range finite reset timestamps show unknown reset time and no pace marker', () => {
+  const f = fixture();
+  f.view.start();
+  f.view.render(input([{ label: '5 小时', windowMinutes: 300, usedPercent: 20, resetsAt: 10_000_000_000_000 }]));
+  assert.equal(f.byClass('quota-pace-marker').length, 0);
+  assert.equal(findNodes(f.button, 'quota-summary-pace').length, 0);
+  assert.match(textOf(f.panel), /重置时间未知/);
+  assert.doesNotMatch(textOf(f.panel), /NaN/);
+  assert.equal(f.timers.size, 0);
+  assert.equal(f.timeouts.size, 0);
+  f.view.stop();
+});
+
+test('details panel and tooltip refresh relative reset time across local midnight even without a pace timer', () => {
+  const localTs = (y, m, d, hh, mm) => new Date(y, m - 1, d, hh, mm, 0, 0).getTime();
+
+  // 1. Unknown bucket (windowMinutes=0) has no pace timer, yet refreshes at midnight.
+  {
+    const f = fixture(localTs(2026, 12, 18, 23, 58));
+    f.view.start();
+    f.view.render({
+      provider: 'antigravity',
+      snapshot: {
+        status: 'available',
+        windows: [{ id: 'mystery', label: 'mystery', scope: 'bucket:mystery', windowMinutes: 0, usedPercent: 20, resetsAt: localTs(2026, 12, 19, 2, 15) / 1000 }],
+      },
+    });
+    assert.equal(f.timers.size, 0, 'unknown duration must not start minute pace timer');
+    assert.equal(f.timeouts.size, 1, 'relative date needs a one-shot midnight refresh');
+    assert.match(textOf(f.panel), /明天02:15 重置/);
+    assert.match(f.button.title, /明天02:15 重置/);
+    assert.match(f.button.getAttribute('aria-label'), /明天02:15 重置/);
+
+    f.setTime(localTs(2026, 12, 19, 0, 0));
+    assert.match(textOf(f.panel), /今天02:15 重置/);
+    assert.match(f.button.title, /今天02:15 重置/);
+    assert.match(f.button.getAttribute('aria-label'), /今天02:15 重置/);
+    assert.equal(f.refreshes(), 0);
+    assert.equal(f.timeouts.size, 1, 'still showing today so next midnight remains scheduled');
+
+    f.setTime(localTs(2026, 12, 20, 0, 0));
+    assert.match(textOf(f.panel), /12\/19 02:15 重置/);
+    assert.equal(f.timeouts.size, 0, 'past date needs no further midnight timer');
+    assert.equal(f.refreshes(), 0);
+    f.view.stop();
+  }
+
+  // 2. Window expiring at 23:59 drops pace timer at 23:59, then converts today -> 12/18 at 00:00.
+  {
+    const f = fixture(localTs(2026, 12, 18, 23, 58));
+    f.view.start();
+    f.view.render({
+      provider: 'antigravity',
+      snapshot: {
+        status: 'available',
+        windows: [{ id: 'gemini-5h', label: 'Gemini · 5 小时', scope: 'Gemini', windowMinutes: 300, usedPercent: 10, resetsAt: localTs(2026, 12, 18, 23, 59) / 1000 }],
+      },
+    });
+    assert.equal(f.timers.size, 1);
+    assert.equal(f.timeouts.size, 1);
+    assert.match(textOf(f.panel), /今天23:59 重置/);
+
+    f.advance(60_000); // 23:59: expired
+    assert.equal(f.timers.size, 0, 'pace timer clears once expired');
+    assert.equal(f.timeouts.size, 1, 'midnight timer remains armed while label still says today');
+    assert.match(textOf(f.panel), /今天23:59 重置/);
+
+    f.advance(60_000); // 00:00: crossed midnight
+    assert.match(textOf(f.panel), /12\/18 23:59 重置/);
+    assert.match(f.button.title, /12\/18 23:59 重置/);
+    assert.match(f.button.getAttribute('aria-label'), /12\/18 23:59 重置/);
+    assert.equal(f.timeouts.size, 0);
+    assert.equal(f.refreshes(), 0);
+    f.view.stop();
+  }
+
+  // 3. Codex details-only scoped window refreshes at midnight, and provider clear/stop cleans up timers.
+  {
+    const f = fixture(localTs(2026, 12, 18, 23, 58));
+    f.view.start();
+    f.view.render({
+      provider: 'codex',
+      snapshot: {
+        status: 'available',
+        windows: [{ id: 'extra', label: 'Extra · 5 小时', scope: 'Extra', windowMinutes: 300, usedPercent: 30, resetsAt: localTs(2026, 12, 19, 1, 30) / 1000 }],
+      },
+    });
+    assert.equal(f.timers.size, 0);
+    assert.equal(f.timeouts.size, 1);
+    assert.match(textOf(f.panel), /明天01:30 重置/);
+
+    f.setTime(localTs(2026, 12, 19, 0, 0));
+    assert.match(textOf(f.panel), /今天01:30 重置/);
+    assert.equal(f.refreshes(), 0);
+
+    f.view.render({ provider: null });
+    assert.equal(f.timeouts.size, 0);
+    f.view.render({
+      provider: 'codex',
+      snapshot: { status: 'available', windows: [{ id: 'extra', label: 'Extra', scope: 'Extra', windowMinutes: 300, usedPercent: 30, resetsAt: localTs(2026, 12, 20, 1, 30) / 1000 }] },
+    });
+    assert.equal(f.timeouts.size, 1);
+    f.view.stop();
+    assert.equal(f.timeouts.size, 0);
+  }
 });

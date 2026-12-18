@@ -162,12 +162,33 @@ func normalizeAntigravityDirectory(raw string) (string, error) {
 }
 
 func antigravityTitle(value string) string {
+	// 上游 agy 协议暂未提供标题截断标记，在尚未生成简短标题时会按 80 字节切片并追加 "..."。
+	// 若切在多字节 UTF-8 中间会产生 U+FFFD 替换字符，需连同紧随的截断省略号一并剥离；
+	// 无 U+FFFD 时在删除控制字符之前检查是否落在 80 字节截断特征窗口（77..83 字节且以 "..." 结尾），
+	// 避免多行换行被先删掉后漏判，也避免误删较短或更长的自然省略号（窗口内自然 "..." 无法从上游区分）。
+	rawTrimmed := strings.TrimRightFunc(value, unicode.IsSpace)
+	stripRawEllipsis := false
+	if strings.ContainsRune(rawTrimmed, unicode.ReplacementChar) {
+		trimmed := strings.TrimRightFunc(rawTrimmed, func(r rune) bool {
+			return unicode.IsSpace(r) || r == '.' || r == '…'
+		})
+		if strings.HasSuffix(trimmed, string(unicode.ReplacementChar)) {
+			rawTrimmed = strings.TrimRightFunc(trimmed, func(r rune) bool {
+				return r == unicode.ReplacementChar
+			})
+		}
+	} else if len(rawTrimmed) >= 77 && len(rawTrimmed) <= 83 && strings.HasSuffix(rawTrimmed, "...") {
+		stripRawEllipsis = true
+	}
+	if stripRawEllipsis {
+		rawTrimmed = strings.TrimSuffix(rawTrimmed, "...")
+	}
 	value = strings.TrimSpace(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || r == unicode.ReplacementChar {
 			return -1
 		}
 		return r
-	}, value))
+	}, rawTrimmed))
 	runes := []rune(value)
 	if len(runes) > 120 {
 		value = string(runes[:120])

@@ -456,17 +456,31 @@ html[data-theme="light"] .session-item.active:hover {
   min-width: 0;
 }
 .s-name-text {
+  --s-fade-start: calc(100% - 42px);
+  --s-fade-end: 100%;
   flex: 1;
   min-width: 0;
+  display: block;
+  max-height: 34px;
   overflow: hidden;
-  text-overflow: ellipsis;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
   overflow-wrap: anywhere;
   line-height: 16px;
   padding-top: 2px;
   color: var(--text);
+}
+.s-name-text.is-truncated {
+  -webkit-mask-image:
+    linear-gradient(#000, #000),
+    linear-gradient(to right, #000 var(--s-fade-start), transparent var(--s-fade-end));
+  -webkit-mask-position: 0 0, 0 18px;
+  -webkit-mask-size: 100% 18px, 100% calc(100% - 18px);
+  -webkit-mask-repeat: no-repeat;
+  mask-image:
+    linear-gradient(#000, #000),
+    linear-gradient(to right, #000 var(--s-fade-start), transparent var(--s-fade-end));
+  mask-position: 0 0, 0 18px;
+  mask-size: 100% 18px, 100% calc(100% - 18px);
+  mask-repeat: no-repeat;
 }
 .s-indicator {
   position: relative;

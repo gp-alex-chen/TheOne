@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAppState } from '../src/state/app-state.js';
 import { createAgentController } from '../src/agents/controller.js';
-import { renderSessionList, renderHiddenSessions, updateNavigationPresentation } from '../src/sessions/view.js';
+import { renderSessionList, renderHiddenSessions, syncTruncatedSessionNames, updateNavigationPresentation } from '../src/sessions/view.js';
 import { FakeNode, session } from './fixtures/session-ui.js';
 
 function renderProjectGroups(
@@ -661,4 +661,76 @@ test('historical review child entering deletionPending exposes readable card too
   assert.match(row.title, /审核会话 · Codex · 删除待核验/);
   assert.match(badge.title, /Codex · 删除待核验/);
   assert.match(badge.attributes.get('aria-label'), /Codex · 删除待核验/);
+});
+
+test('syncTruncatedSessionNames toggles fade mask and anchors fade to actual second-line text width', () => {
+  const withStyle = (node) => {
+    const props = new Map();
+    node.style = {
+      setProperty: (k, v) => props.set(k, v),
+      removeProperty: (k) => props.delete(k),
+      getPropertyValue: (k) => props.get(k) || '',
+    };
+    return node;
+  };
+  const shortNode = withStyle(new FakeNode());
+  shortNode.clientHeight = 18;
+  shortNode.scrollHeight = 18;
+  const exactTwoLineNode = withStyle(new FakeNode());
+  exactTwoLineNode.clientHeight = 34;
+  exactTwoLineNode.scrollHeight = 35;
+  const shortLine2Overflow = withStyle(new FakeNode());
+  shortLine2Overflow.clientHeight = 34;
+  shortLine2Overflow.scrollHeight = 66;
+  shortLine2Overflow.getBoundingClientRect = () => ({ left: 40, top: 100, width: 178, height: 34 });
+  shortLine2Overflow.ownerDocument = {
+    createRange: () => ({
+      selectNodeContents() {},
+      getClientRects: () => [
+        { left: 40, top: 103, right: 210, bottom: 117, width: 170, height: 14 },
+        { left: 40, top: 119, right: 106.5, bottom: 133, width: 66.5, height: 14 },
+        { left: 40, top: 135, right: 218, bottom: 149, width: 178, height: 14 },
+      ],
+    }),
+  };
+  const fullLine2Overflow = withStyle(new FakeNode());
+  fullLine2Overflow.clientHeight = 34;
+  fullLine2Overflow.scrollHeight = 50;
+  fullLine2Overflow.getBoundingClientRect = () => ({ left: 40, top: 200, width: 178, height: 34 });
+  fullLine2Overflow.ownerDocument = {
+    createRange: () => ({
+      selectNodeContents() {},
+      getClientRects: () => [
+        { left: 40, top: 203, right: 218, bottom: 217, width: 178, height: 14 },
+        { left: 40, top: 219, right: 218, bottom: 233, width: 178, height: 14 },
+        { left: 40, top: 235, right: 120, bottom: 249, width: 80, height: 14 },
+      ],
+    }),
+  };
+  const unmeasuredNode = withStyle(new FakeNode());
+  const listRoot = new FakeNode();
+  listRoot.querySelectorAll = (sel) => sel === '.s-name-text'
+    ? [shortNode, exactTwoLineNode, shortLine2Overflow, fullLine2Overflow, unmeasuredNode] : [];
+
+  syncTruncatedSessionNames(listRoot);
+  assert.equal(shortNode.classList.contains('is-truncated'), false);
+  assert.equal(exactTwoLineNode.classList.contains('is-truncated'), false);
+  assert.equal(shortLine2Overflow.classList.contains('is-truncated'), true);
+  assert.equal(shortLine2Overflow.style.getPropertyValue('--s-fade-start'), '26.6px');
+  assert.equal(shortLine2Overflow.style.getPropertyValue('--s-fade-end'), '66.5px');
+  assert.equal(fullLine2Overflow.classList.contains('is-truncated'), true);
+  assert.equal(fullLine2Overflow.style.getPropertyValue('--s-fade-start'), '136px');
+  assert.equal(fullLine2Overflow.style.getPropertyValue('--s-fade-end'), '178px');
+  assert.equal(unmeasuredNode.classList.contains('is-truncated'), false);
+
+  shortLine2Overflow.scrollHeight = 34;
+  updateNavigationPresentation({
+    listRoot,
+    state: createAppState(),
+    agentController: { classifyAgent: () => 'idle' },
+    projectStats: new Map(),
+  });
+  assert.equal(shortLine2Overflow.classList.contains('is-truncated'), false);
+  assert.equal(shortLine2Overflow.style.getPropertyValue('--s-fade-start'), '');
+  assert.equal(shortLine2Overflow.style.getPropertyValue('--s-fade-end'), '');
 });
