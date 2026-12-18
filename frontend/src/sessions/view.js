@@ -12,7 +12,6 @@ import {
 } from './presentation.js';
 import { orderProjectGroups } from './order.js';
 import { mountReviewConnections, updateReviewConnections } from '../reviews/flow.js';
-import { syncSessionInlineMetadata } from './inline-meta.js';
 
 export function dirIdentity(dir) {
   if (typeof dir !== 'string') return '';
@@ -235,7 +234,6 @@ export function renderSessionList({
     listRoot.appendChild(group);
   }
   mountReviewConnections({ listRoot, state, agentController });
-  syncSessionInlineMetadata(listRoot, { onLayoutChange: updateReviewConnections, remount: true });
   updateNavigationPresentation({ listRoot, state, agentController, projectStats });
 }
 
@@ -249,15 +247,6 @@ export function updateNavigationPresentation({ listRoot, state, agentController,
     if (badge) {
       if (badge.dataset) badge.dataset.deletionPending = String(deletionPending);
       agentController.repaintBadge?.(badge);
-    }
-    const meta = item.querySelector('.s-time');
-    const showBackgroundRow = info.backgroundTasks > 0;
-    if (meta) meta.hidden = !showBackgroundRow;
-    const status = item.querySelector('.s-status');
-    if (status) {
-      status.textContent = deletionPending ? '删除待核验' : (info.compactStatusText || info.statusText);
-      status.title = deletionPending ? '删除待核验' : info.statusText;
-      status.dataset.status = deletionPending ? 'pending' : info.kind;
     }
     item.classList.toggle('has-unread', info.unread);
     const folded = item.classList.contains('fold-hidden');
@@ -295,7 +284,6 @@ export function updateNavigationPresentation({ listRoot, state, agentController,
       attention.hidden = !collapsed || (!info.attention && !info.unread);
     }
   }
-  syncSessionInlineMetadata(listRoot, { onLayoutChange: updateReviewConnections });
   updateReviewConnections(listRoot);
 }
 
@@ -418,13 +406,6 @@ function renderSessionRow({
   actions.append(moreButton, closeButton);
   nameRow.append(indicator, actions);
   item.appendChild(nameRow);
-  const metadata = el('div', 's-time');
-  metadata.hidden = !(info.backgroundTasks > 0);
-  const status = el('span', 's-status', info.compactStatusText || info.statusText);
-  status.dataset.status = session.deletionPending ? 'pending' : info.kind;
-  status.title = info.statusText;
-  metadata.appendChild(status);
-  item.appendChild(metadata);
   item.addEventListener('click', () => { if (!session.reviewContext) onOpen(session); });
   item.addEventListener('keydown', event => {
     if (event.target !== item) return;

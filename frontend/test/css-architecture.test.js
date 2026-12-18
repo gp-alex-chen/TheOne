@@ -74,7 +74,6 @@ test('all CSS variable references have a token declaration or dynamic ownership'
     'terminal-split-columns-first', 'terminal-split-columns-second',
     'terminal-split-rows-first', 'terminal-split-rows-second',
     'sidebar-width',
-    'inline-meta-offset',
     'agent-ring-x', 'agent-ring-y',
   ]);
   for (const file of fs.readdirSync(stylesDir).filter((name) => name.endsWith('.css'))) {
@@ -317,11 +316,14 @@ test('pure session cards float hover actions clear of status indicators and rese
   const item = splitBlock(sidebar, '\\.session-item');
   const verticalPadding = Number(item.match(/padding:\s*(\d+)px\s+\d+px/)?.[1]);
   assert.ok(verticalPadding <= 6, 'session card vertical padding should stay compact');
-  assert.doesNotMatch(sidebar, /\.s-provider-name\b|\.s-review-tag\b|\.session-item\.has-unread\s+\.s-name-text/);
-  assert.match(sidebar, /\.s-time\[hidden\]\s*\{\s*display:\s*none;\s*\}/);
+  assert.doesNotMatch(sidebar, /\.s-provider-name\b|\.s-review-tag\b|\.session-item\.has-unread\s+\.s-name-text|\.s-time\b|\.s-status\b|\.inline-meta\b/);
   const indicator = splitBlock(sidebar, '\\.s-indicator');
   assert.match(indicator, /position:\s*relative/);
   assert.match(indicator, /z-index:\s*4/);
+  const bgPill = splitBlock(sidebar, '\\.s-indicator\\[data-bg-tasks\\]');
+  assert.match(bgPill, /height:\s*16px/);
+  assert.match(bgPill, /margin-top:\s*2px/);
+  assert.match(bgPill, /border-radius:\s*999px/);
   const actions = splitBlock(sidebar, '\\.s-actions');
   assert.match(actions, /position:\s*absolute/);
   assert.match(actions, /opacity:\s*0/);
@@ -329,6 +331,8 @@ test('pure session cards float hover actions clear of status indicators and rese
   assert.match(actions, /linear-gradient\([^;]+--session-surface/);
   const offsetActions = splitBlock(sidebar, '\\.session-item:has\\(\\.s-indicator:not\\(\\[hidden\\]\\)\\)\\s+\\.s-actions');
   assert.match(offsetActions, /right:\s*26px/, 'floating actions must shift left of visible status indicators to avoid close misclicks');
+  const bgOffsetActions = splitBlock(sidebar, '\\.session-item:has\\(\\.s-indicator\\[data-bg-tasks\\]:not\\(\\[hidden\\]\\)\\)\\s+\\.s-actions');
+  assert.match(bgOffsetActions, /right:\s*44px/, 'floating actions must clear wider background task pills without overlap');
   assert.doesNotMatch(sidebar, /\.session-item\.active\s+\.(?:s-actions|s-more|s-close)\b/,
     'selected cards must not pin action buttons open without hover or keyboard focus');
   assert.match(sidebar, /\.session-item:not\(\.review-context\):hover\s+\.s-actions/);
@@ -338,11 +342,6 @@ test('pure session cards float hover actions clear of status indicators and rese
   assert.match(coarse, /position:\s*static/, 'coarse pointer must keep actions in flow so they never overlap indicators or titles');
   assert.match(coarse, /opacity:\s*1/);
   assert.match(coarse, /pointer-events:\s*auto/);
-  const inlineMeta = splitBlock(sidebar, '\\.session-item\\.inline-meta\\s+\\.s-time');
-  assert.match(inlineMeta, /margin-top:\s*-16px/);
-  assert.match(inlineMeta, /padding-left:\s*calc\(26px\s*\+\s*var\(--inline-meta-offset,\s*0px\)\)/);
-  assert.match(inlineMeta, /pointer-events:\s*none/);
-  assert.match(splitBlock(sidebar, '\\.session-item\\.inline-meta\\s+\\.s-time\\s*>\\s*\\*'), /pointer-events:\s*auto/);
   assert.match(splitBlock(sidebar, '#session-list'), /scrollbar-gutter:\s*stable/);
 });
 

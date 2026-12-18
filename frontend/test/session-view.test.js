@@ -365,7 +365,7 @@ test('session rows combine provider and status on the left without a duplicate r
   assert.equal(fallback.innerHTML, '');
 });
 
-test('sidebar shows and clears Antigravity background tasks while the session waits for input', () => {
+test('sidebar shows and clears Antigravity background tasks in the right indicator pill without adding a second row', () => {
   const listRoot = new FakeNode();
   const state = createAppState();
   const id = 'new-antigravity-tasks';
@@ -378,20 +378,25 @@ test('sidebar shows and clears Antigravity background tasks while the session wa
     onStartNew() {}, onToggleGroup() {}, onOpen() {}, onClose() {}, onContextMenu() {},
   });
   const row = listRoot.children[0].children[1].children[0];
-  const meta = row.children[1];
-  const status = meta.children.find(child => child.className === 's-status');
-  assert.equal(meta.hidden, false);
-  assert.equal(status.textContent, '等待输入 · 后台 1');
-  assert.equal(status.title, '等待输入 · 1 个后台任务运行中');
+  assert.equal(row.children.length, 1, 'session card must not append a second .s-time row for background tasks');
+  const indicator = row.children[0].children[2];
+  assert.equal(indicator.className, 's-indicator');
+  assert.equal(indicator.hidden, false);
+  assert.equal(indicator.dataset.indicator, 'background');
+  assert.equal(indicator.dataset.bgTasks, '1');
+  assert.equal(indicator.textContent, '1');
+  assert.equal(indicator.title, '1 个后台任务运行中');
+  assert.match(row.title, /1 个后台任务运行中/);
 
-  row.querySelector = selector => selector === '.s-status' ? status : selector === '.s-time' ? meta : null;
+  row.querySelector = selector => selector === '.s-indicator' ? indicator : null;
   listRoot.querySelectorAll = selector => selector === '.session-item' ? [row] : [];
   state.runningAgents.set(id, { provider: 'antigravity' });
   updateNavigationPresentation({ listRoot, state, agentController, projectStats: new Map() });
-  assert.equal(meta.hidden, true);
-  assert.equal(status.textContent, '等待输入');
-  assert.equal(status.title, '等待输入');
-  assert.equal(status.dataset.status, 'open');
+  assert.equal(indicator.hidden, true);
+  assert.equal(indicator.dataset.indicator, 'none');
+  assert.equal(indicator.dataset.bgTasks, undefined);
+  assert.equal(indicator.textContent, '');
+  assert.equal(indicator.title, '');
 });
 
 test('hidden sessions show product icons without changing names or restore targets', () => {
@@ -542,7 +547,7 @@ test('pure session cards hide time and idle text rows while preserving full meta
   const [parentRow, childRow] = listRoot.children[0].children[1].children;
   for (const row of [parentRow, childRow]) {
     assert.equal(row.children[0].children[2].hidden, true, 'normal idle/open cards show no indicator dot');
-    assert.equal(row.children[1].hidden, true, 'metadata row stays hidden without background tasks');
+    assert.equal(row.children.length, 1, 'cards omit legacy metadata rows completely');
   }
   assert.match(parentRow.title, /Antigravity/);
   assert.match(childRow.title, /审核会话 · Codex/);

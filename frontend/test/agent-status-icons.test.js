@@ -37,8 +37,7 @@ function badgeNode(id, provider) {
 function fixture(provider) {
   const state = createAppState();
   const badge = badgeNode('session', provider);
-  const status = { classList: classListOf(['s-status']), dataset: {}, title: '', textContent: '' };
-  const indicator = { classList: classListOf(['s-indicator']), dataset: {}, hidden: true, title: '', innerHTML: '' };
+  const indicator = { classList: classListOf(['s-indicator']), dataset: {}, hidden: true, title: '', innerHTML: '', textContent: '' };
   const item = {
     dataset: {
       id: 'session',
@@ -49,7 +48,7 @@ function fixture(provider) {
     },
     title: '',
     classList: classListOf(['session-item']),
-    querySelector: (selector) => selector === '.badge' ? badge : selector === '.s-indicator' ? indicator : selector === '.s-status' ? status : null,
+    querySelector: (selector) => selector === '.badge' ? badge : selector === '.s-indicator' ? indicator : null,
   };
   const listRoot = {
     querySelector: () => item,
@@ -65,7 +64,7 @@ function fixture(provider) {
     state, listRoot, documentRef: null, GetAgents: async () => [], DebugLog() {}, setStatus() {},
     setTimeoutFn: (callback) => { timeouts.push(callback); return timeouts.length; }, clearTimeoutFn() {},
   });
-  return { state, item, badge, status, indicator, controller, timeouts };
+  return { state, item, badge, indicator, controller, timeouts };
 }
 
 test('open and idle states use a provider SVG that inherits the status color', () => {
@@ -228,20 +227,24 @@ test('applyAgents progression keeps badge aria-label, card tooltip, and sidebar 
   const f = fixture('claude');
   f.state.terminals.set('session', { exited: false });
 
-  // Snapshot 1 (baseline): working with 2 background tasks.
+  // Snapshot 1 (baseline): working with 2 background tasks -> compact working pill shows count.
   f.controller.applyAgents([{ sessionId: 'session', provider: 'claude', kind: 'interactive', state: 'working', backgroundTasks: 2 }]);
   const brandSvg = f.badge.innerHTML;
   assert.equal(f.indicator.hidden, false);
   assert.equal(f.indicator.dataset.indicator, 'working');
+  assert.equal(f.indicator.dataset.bgTasks, '2');
+  assert.equal(f.indicator.textContent, '2');
   assert.match(f.badge.title, /正在执行任务/);
   assert.match(f.badge.attributes.get('aria-label'), /正在执行任务/);
   assert.match(f.item.title, /执行中 · 2 个后台任务运行中/);
 
-  // Snapshot 2: transitions to idle -> triggers markEnded + unread; brand icon & card must NOT stay stuck on "正在执行任务".
+  // Snapshot 2: transitions to idle -> triggers markEnded + unread; background pill clears when count drops to 0.
   f.controller.applyAgents([{ sessionId: 'session', provider: 'claude', kind: 'interactive', state: 'idle' }]);
   assert.equal(f.badge.innerHTML, brandSvg, 'brand SVG must stay intact across state updates');
   assert.equal(f.indicator.hidden, false);
   assert.equal(f.indicator.dataset.indicator, 'unread');
+  assert.equal(f.indicator.dataset.bgTasks, undefined);
+  assert.equal(f.indicator.textContent, '');
   assert.equal(f.indicator.classList.contains('ended-anim'), true);
   assert.match(f.badge.title, /空闲等待输入.*未读动态/);
   assert.doesNotMatch(f.badge.title, /正在执行任务/);
@@ -253,13 +256,24 @@ test('applyAgents progression keeps badge aria-label, card tooltip, and sidebar 
   assert.equal(f.indicator.dataset.indicator, 'unread');
   assert.match(f.badge.title, /空闲等待输入.*未读动态/);
 
-  // Snapshot 3: while still unread, session blocks waiting for user input -> badge & card immediately update to userInput.
-  f.controller.applyAgents([{ sessionId: 'session', provider: 'claude', kind: 'interactive', state: 'blocked', waitingFor: 'userInput' }]);
+  // While unread with 1 background task, unread indicator carries the compact count and combined tooltip.
+  f.controller.applyAgents([{ sessionId: 'session', provider: 'claude', kind: 'interactive', state: 'idle', backgroundTasks: 1 }]);
+  assert.equal(f.indicator.dataset.indicator, 'unread');
+  assert.equal(f.indicator.dataset.bgTasks, '1');
+  assert.equal(f.indicator.textContent, '1');
+  assert.match(f.indicator.title, /有未读动态 · 1 个后台任务运行中/);
+
+  // Snapshot 3: while still unread, session blocks waiting for user input -> alert triangle wins cleanly without pill clutter.
+  f.controller.applyAgents([{ sessionId: 'session', provider: 'claude', kind: 'interactive', state: 'blocked', waitingFor: 'userInput', backgroundTasks: 1 }]);
   assert.equal(f.indicator.hidden, false);
   assert.equal(f.indicator.dataset.indicator, 'attention');
+  assert.equal(f.indicator.dataset.bgTasks, undefined);
+  assert.equal(f.indicator.textContent, '');
+  assert.match(f.indicator.innerHTML, /<svg/);
+  assert.match(f.indicator.title, /等待回答 · 1 个后台任务运行中/);
   assert.match(f.badge.title, /等待用户输入.*未读动态/);
   assert.match(f.badge.attributes.get('aria-label'), /等待用户输入.*未读动态/);
-  assert.match(f.item.title, /等待回答 · 有未读动态/);
+  assert.match(f.item.title, /等待回答 · 1 个后台任务运行中 · 有未读动态/);
 
   // Clearing unread drops the unread suffix while keeping blocked attention state.
   f.state.unreadSessions.clear();

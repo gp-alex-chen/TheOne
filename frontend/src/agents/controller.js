@@ -1,6 +1,5 @@
 import { paintProviderStatusIcon } from '../sessions/provider-icons.js';
 import { terminalForSession } from '../sessions/pairing.js';
-import { syncSessionInlineMetadata } from '../sessions/inline-meta.js';
 import { sessionPresentation, sidebarIndicator, paintSessionIndicator, syncSessionRowTitle } from '../sessions/presentation.js';
 import { updateReviewConnections } from '../reviews/flow.js';
 import {providerCapabilities} from './capabilities.js';
@@ -217,7 +216,7 @@ export function createAgentController(deps) {
         repaintBadge(badge);
       }
     }
-    syncSessionInlineMetadata(listRoot, { onLayoutChange: updateReviewConnections });
+    updateReviewConnections(listRoot);
   }
 
   function markEnded(id, name, wasWorking, nativeID) {
@@ -229,7 +228,7 @@ export function createAgentController(deps) {
     const item = listRoot?.querySelector(`.session-item[data-id="${id}"]`);
     const badge = item?.querySelector?.('.badge');
     if (badge) repaintBadge(badge);
-    const pulseTarget = item?.querySelector?.('.s-indicator') || item?.querySelector?.('.s-status') || null;
+    const pulseTarget = item?.querySelector?.('.s-indicator') || null;
     if (pulseTarget && !pulseTarget.classList?.contains?.('ended-anim')) {
       pulseTarget.classList?.add?.('ended-anim');
       setTimeoutFn(() => {

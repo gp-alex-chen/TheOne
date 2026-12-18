@@ -24,7 +24,7 @@ export function sessionPresentation(state, id, classification = 'idle') {
   if (exitedAbnormal) {
     const text = formatPaneExitStatus(exitedAbnormal.exitInfo) || '异常退出';
     return {
-      kind: 'failed', label: '异常退出', statusText: text, compactStatusText: '异常退出', live: false,
+      kind: 'failed', label: '异常退出', statusText: text, live: false,
       backgroundTasks: 0, unread: state.unreadSessions.has(id), hideTime: false,
     };
   }
@@ -38,9 +38,8 @@ export function sessionPresentation(state, id, classification = 'idle') {
     : labels[kind] || '状态未知';
   const backgroundTasks = live ? agent?.backgroundTasks ?? 0 : 0;
   const statusText = backgroundTasks > 0 ? `${label} · ${backgroundTasks} 个后台任务运行中` : label;
-  const compactStatusText = backgroundTasks > 0 ? `${label} · 后台 ${backgroundTasks}` : label;
   return {
-    kind, label, statusText, compactStatusText, live, backgroundTasks, unread: state.unreadSessions.has(id),
+    kind, label, statusText, live, backgroundTasks, unread: state.unreadSessions.has(id),
     hideTime: ['working', 'open', 'unknown-open', 'blocked', 'bg'].includes(kind),
   };
 }
@@ -92,37 +91,57 @@ const ALERT_INDICATOR_SVG = [
 ].join('');
 
 export function sidebarIndicator(info, { deletionPending = false } = {}) {
+  const backgroundTasks = Math.max(0, Number(info?.backgroundTasks) || 0);
   if (info?.kind === 'failed' || info?.kind === 'interrupted') {
-    return { kind: 'error', title: info.statusText || info.label || '任务异常' };
+    return { kind: 'error', backgroundTasks: 0, title: info.statusText || info.label || '任务异常' };
   }
   if (deletionPending) {
-    return { kind: 'attention', title: '删除待核验' };
+    return { kind: 'attention', backgroundTasks: 0, title: '删除待核验' };
   }
   if (info?.kind === 'blocked') {
-    return { kind: 'attention', title: info.statusText || info.label || '等待处理' };
+    return { kind: 'attention', backgroundTasks: 0, title: info.statusText || info.label || '等待处理' };
   }
   if (info?.kind === 'working') {
-    return { kind: 'working', title: info.statusText || '执行中' };
+    return { kind: 'working', backgroundTasks, title: info.statusText || '执行中' };
   }
   if (info?.unread) {
-    return { kind: 'unread', title: '有未读动态，点击查看' };
+    const title = backgroundTasks > 0
+      ? `有未读动态 · ${backgroundTasks} 个后台任务运行中`
+      : '有未读动态，点击查看';
+    return { kind: 'unread', backgroundTasks, title };
   }
-  return { kind: 'none', title: '' };
+  if (backgroundTasks > 0) {
+    return { kind: 'background', backgroundTasks, title: `${backgroundTasks} 个后台任务运行中` };
+  }
+  return { kind: 'none', backgroundTasks: 0, title: '' };
 }
 
 export function paintSessionIndicator(node, indicator) {
   if (!node) return;
   const kind = indicator?.kind || 'none';
   const prevKind = node.dataset?.indicator || '';
-  if (node.dataset) node.dataset.indicator = kind;
+  const backgroundTasks = Math.max(0, Number(indicator?.backgroundTasks) || 0);
+  const needsAlert = kind === 'attention' || kind === 'error';
+  const showBgCount = !needsAlert && backgroundTasks > 0;
+  if (node.dataset) {
+    node.dataset.indicator = kind;
+    if (showBgCount) node.dataset.bgTasks = String(backgroundTasks);
+    else delete node.dataset.bgTasks;
+  }
   node.hidden = kind === 'none';
   node.title = indicator?.title || '';
-  const needsAlert = kind === 'attention' || kind === 'error';
   const prevAlert = prevKind === 'attention' || prevKind === 'error';
   if (needsAlert) {
-    if (!prevAlert || !node.innerHTML) node.innerHTML = ALERT_INDICATOR_SVG;
-  } else if (prevAlert || node.innerHTML) {
-    node.innerHTML = '';
+    if (!prevAlert || !node.innerHTML) {
+      if (node.textContent) node.textContent = '';
+      node.innerHTML = ALERT_INDICATOR_SVG;
+    }
+  } else if (showBgCount) {
+    if (prevAlert || node.innerHTML) node.innerHTML = '';
+    node.textContent = String(backgroundTasks);
+  } else {
+    if (prevAlert || node.innerHTML) node.innerHTML = '';
+    if (node.textContent) node.textContent = '';
   }
 }
 
