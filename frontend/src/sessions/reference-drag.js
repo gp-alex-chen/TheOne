@@ -1,10 +1,11 @@
+import { providerDisplayName } from '../agents/capabilities.js';
+
 const MIME = 'application/x-theone-session-reference';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_SESSION_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const CONTROL_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/g;
 const HAS_CONTROL_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
 const SUPPORTED_PROVIDERS = new Set(['claude', 'codex', 'antigravity']);
-const PROVIDER_LABELS = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
 let dragging = null;
 
 export function isDraggableReferenceProvider(provider) {
@@ -65,7 +66,7 @@ export function referenceText(ref) {
   if (!rawPath || HAS_CONTROL_RE.test(rawPath) || !/\.md$/i.test(rawPath)) {
     throw new Error('无效引用快照路径');
   }
-  const agent = cleanInlineText(ref?.agentName || PROVIDER_LABELS[ref?.provider] || 'Agent', 24)
+  const agent = cleanInlineText(ref?.agentName || providerDisplayName(null, ref?.provider), 24)
     .replace(/[\[\]]/g, '');
   const title = cleanInlineText(ref?.name || sessionId.slice(0, 8), 36)
     .replace(/[「」\[\]]/g, ' ')

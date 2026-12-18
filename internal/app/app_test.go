@@ -77,6 +77,28 @@ func TestSessionMutationsTrimAndUseTransactions(t *testing.T) {
 	}
 }
 
+func (a *App) testOpenSessions() []string {
+	ids, _ := a.store.LoadOpen()
+	return ids
+}
+func (a *App) testListSessions() []SessionInfo {
+	return a.listProviderSessions(nil).Sessions
+}
+func (a *App) testListHiddenSessions() []SessionInfo {
+	return a.listProviderSessions(nil).ArchivedSessions
+}
+func (a *App) claudeCmd(sessionID string) (string, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	var ref *provider.SessionRef
+	if sessionID != "" {
+		if err := session.ValidateID(sessionID); err != nil {
+			return "", err
+		}
+		ref = &provider.SessionRef{Provider: provider.Claude, ID: sessionID}
+	}
+	return a.providerCommand(provider.Claude, ref, "")
+}
+
 func TestClaudeCommandShellSelection(t *testing.T) {
 	a, _, _, _ := testApp(t)
 	if got, err := a.claudeCmd(""); err != nil || got != "cmd /c claude" {
@@ -94,7 +116,7 @@ func TestClaudeCommandShellSelection(t *testing.T) {
 		startedCommand = cmdLine
 		return nil
 	}
-	if _, err := a.StartNew(`C:\sessions`); err != nil {
+	if _, err := a.StartNewAgent("claude", `C:\sessions`); err != nil {
 		t.Fatal(err)
 	}
 	wantNew := `pwsh -NoLogo -Command "$global:LASTEXITCODE = $null; claude; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }; if (-not $?) { exit 1 }"`
@@ -243,7 +265,7 @@ func TestMalformedStateUsesSafeDefaultsAndLogs(t *testing.T) {
 	if got := a.GetShell(); got != "cmd" {
 		t.Fatalf("shell = %q", got)
 	}
-	if got := a.GetOpenSessions(); got != nil {
+	if got := a.GetOpenSessionRefs(); len(got) != 0 {
 		t.Fatalf("open sessions = %v", got)
 	}
 	if !containsLog(*logs, "settings.json") || !containsLog(*logs, "open-sessions.json") {
@@ -496,7 +518,7 @@ func TestAdoptedSessionSurvivesShutdownAndRestoresByRealID(t *testing.T) {
 		started = append(started, token+"|"+dir)
 		return nil
 	}
-	for _, id := range restored.GetOpenSessions() {
+	for _, id := range restored.testOpenSessions() {
 		if _, err := restored.StartSession(id, `C:\work`); err != nil {
 			t.Fatal(err)
 		}
@@ -585,7 +607,7 @@ func TestUpdateShutdownPersistStartupRestore(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	restored.startup(ctx)
-	for _, id := range restored.GetOpenSessions() {
+	for _, id := range restored.testOpenSessions() {
 		if _, err := restored.StartSession(id, dir); err != nil {
 			t.Fatal(err)
 		}
@@ -627,14 +649,14 @@ func TestSessionListsUseInjectedCatalogForVisibleAndHiddenSessions(t *testing.T)
 	}
 	a.sessionCatalog = session.NewCatalog(projectsRoot)
 
-	visible := a.ListSessions()
+	visible := a.testListSessions()
 	if len(visible) != 1 || visible[0].ID != "session-1" || visible[0].Dir != `C:\work` {
 		t.Fatalf("visible sessions = %+v", visible)
 	}
 	if err := store.SetHidden("session-1", true); err != nil {
 		t.Fatal(err)
 	}
-	hidden := a.ListHiddenSessions()
+	hidden := a.testListHiddenSessions()
 	if len(hidden) != 1 || hidden[0].ID != "session-1" {
 		t.Fatalf("hidden sessions = %+v", hidden)
 	}
@@ -655,7 +677,7 @@ func TestSessionListsExcludeIDsThatCannotBeLaunchedSafely(t *testing.T) {
 	}
 	a.sessionCatalog = session.NewCatalog(projectsRoot)
 
-	visible := a.ListSessions()
+	visible := a.testListSessions()
 	if len(visible) != 1 || visible[0].ID != "safe-session" {
 		t.Fatalf("visible sessions = %+v, want only safe-session", visible)
 	}
@@ -669,7 +691,7 @@ func TestSessionListLogsCatalogReadWarnings(t *testing.T) {
 	}
 	a.sessionCatalog = session.NewCatalog(badRoot)
 
-	_ = a.ListSessions()
+	_ = a.testListSessions()
 	if !containsLog(*logs, "读取会话目录失败") {
 		t.Fatalf("catalog warning was not logged: %v", *logs)
 	}

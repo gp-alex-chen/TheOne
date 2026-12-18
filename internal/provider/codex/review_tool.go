@@ -22,7 +22,7 @@ func nativeReviewTools() json.RawMessage {
  },"required":[],"additionalProperties":false}}]}`)
 }
 
-func (h *nativeReferenceRuntime) executeReviewTool(ctx context.Context, scope *referenceScope, name string, args map[string]json.RawMessage) (any, error) {
+func (h *nativeReviewRuntime) executeReviewTool(ctx context.Context, scope *referenceScope, name string, args map[string]json.RawMessage) (any, error) {
 	if name != "submit_feedback" || h.review == nil {
 		return nil, errors.New("无可用的审核回传工具")
 	}

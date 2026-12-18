@@ -9,6 +9,12 @@ import (
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 )
 
+func testObservation(p *Live, token string) *codexObservation {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.records[token]
+}
+
 // Exercise the production handoff without a CLI or process: private transport
 // identity belongs to this observation, while the server belongs to the app.
 func TestPreparedLaunchPreservesTransportIdentityAndCleanupOwnership(t *testing.T) {
@@ -24,7 +30,7 @@ func TestPreparedLaunchPreservesTransportIdentityAndCleanupOwnership(t *testing.
 		defer owner.Close()
 		var p *Live
 		p = newLive(New(nil), func(_ context.Context, dir string, client, server func([]byte), disconnected func()) (preparedLaunch, error) {
-			observation := p.referenceSource(token)
+			observation := testObservation(p, token)
 			if observation == nil || !observation.active || dir != "synthetic-project" || client == nil || server == nil || disconnected == nil {
 				t.Fatal("open preceded observation or lost its callbacks/directory")
 			}
@@ -50,7 +56,7 @@ func TestPreparedLaunchPreservesTransportIdentityAndCleanupOwnership(t *testing.
 			t.Fatal(err)
 		}
 		defer spec.Close()
-		observation := p.referenceSource(token)
+		observation := testObservation(p, token)
 		if observation == nil || observation.relay != relay || observation.generation != instance.generation {
 			t.Fatal("private factory relay or service generation was lost")
 		}
@@ -78,7 +84,7 @@ func TestPreparedLaunchPreservesTransportIdentityAndCleanupOwnership(t *testing.
 		if _, err := p.PrepareLaunch(context.Background(), provider.OpenRequest{RuntimeToken: "failed-prepared-fixture"}); !errors.Is(err, failure) {
 			t.Fatal(err)
 		}
-		observation := p.referenceSource("failed-prepared-fixture")
+		observation := testObservation(p, "failed-prepared-fixture")
 		if observation == nil || observation.active || observation.connected {
 			t.Fatal("failed open left an active observation")
 		}

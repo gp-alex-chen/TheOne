@@ -49,7 +49,6 @@ type SessionInfo struct {
 //	notificationMu -> lifecycle.mu
 //	review.deleteMu -> launch.mu
 //	terminal Manager lifecycle -> provider restoration identity guard
-//	review.workflowMu -> dispatch lease -> launch/lifecycle operations
 //
 // Startup intent in restore is guarded by lifecycle.mu; batches by restore.mu.
 // In particular revoke releases lifecycle.mu before taking restore.mu.
@@ -205,7 +204,11 @@ func (a *App) startup(ctx context.Context) {
 		go a.lifecycle.windowIcon.Run(ctx)
 		a.terms.SetCallbacks(terminal.Callbacks{
 			Data: func(token, data string) { runtime.EventsEmit(ctx, "term:data", token, data) },
-			Exit: func(token string, info terminal.ExitInfo) { runtime.EventsEmit(ctx, "term:exit", token, info) },
+			Exit: func(token string, info terminal.ExitInfo) {
+				runtime.EventsEmit(ctx, "term:exit", token, info)
+				a.invalidateReviewWatchesForToken(token)
+				a.review.signalWatch()
+			},
 		})
 		watcher.Start(ctx)
 		go a.runProviderEvents(ctx, dispatcher)
@@ -222,9 +225,8 @@ func (a *App) startup(ctx context.Context) {
 		a.initializeReviewIdentities(identityState)
 		go a.runIdentityReconciler(ctx, identityState)
 		a.identities.signal()
-		a.recoverReviewFeedback()
-		if a.reviewFeedbackCurrent(ctx) {
-			go a.runReviewFeedback(ctx)
+		if a.lifecycle.runningContext(ctx) {
+			go a.runReviewWatches(ctx)
 			go a.runFileDeliveryWatch(ctx)
 		}
 	}
@@ -305,9 +307,6 @@ func (a *App) shutdown(context.Context) {
 }
 func (a *App) Startup(ctx context.Context)  { a.startup(ctx) }
 func (a *App) Shutdown(ctx context.Context) { a.shutdown(ctx) }
-func (a *App) ListSessions() []SessionInfo {
-	return a.listProviderSessions(nil).Sessions
-}
 
 type ProviderSessionsResult struct {
 	Sessions           []SessionInfo `json:"sessions"`
@@ -402,16 +401,6 @@ func (a *App) formatProviderSessions(list []provider.Session, succeeded []provid
 	}
 	return result
 }
-func (a *App) ListHiddenSessions() []SessionInfo {
-	return a.listProviderSessions(nil).ArchivedSessions
-}
-func (a *App) sessionSnapshot() []*session.Session {
-	snapshot, err := a.sessionSnapshotDetailed()
-	if err != nil {
-		a.log("读取会话目录失败: " + err.Error())
-	}
-	return snapshot
-}
 func (a *App) sessionSnapshotDetailed() ([]*session.Session, error) {
 	if a.sessionCatalog == nil {
 		return nil, errors.New("Claude 会话目录不可用")
@@ -440,10 +429,8 @@ func (a *App) StartSession(id, dir string) (string, error) {
 	if err := a.startAgentPTY(id, ref.Provider, &ref, dir); err != nil {
 		return "", err
 	}
+	a.review.signalWatch()
 	return id, nil
-}
-func (a *App) StartNew(dir string) (string, error) {
-	return a.StartNewAgent(string(provider.Claude), dir)
 }
 func (a *App) StartNewAgent(agentID, dir string) (string, error) {
 	token := "new-" + strconv.FormatInt(time.Now().UnixNano(), 36)
@@ -479,21 +466,10 @@ func (a *App) TermResize(token string, cols, rows int) { a.terms.Resize(token, c
 func (a *App) TermKill(token string) {
 	a.cancelPendingAdoption(token)
 	a.killAgentRuntime(token)
+	a.invalidateReviewWatchesForToken(token)
+	a.review.signalWatch()
 }
 func (a *App) NotifyBeep() { notify.Beep() }
-func (a *App) claudeCmd(sessionID string) (string, error) {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID != "" {
-		if err := validateSessionID(sessionID); err != nil {
-			return "", err
-		}
-	}
-	var ref *provider.SessionRef
-	if sessionID != "" {
-		ref = &provider.SessionRef{Provider: provider.Claude, ID: sessionID}
-	}
-	return a.providerCommand(provider.Claude, ref, "")
-}
 func (a *App) providerCommand(agentID provider.ID, ref *provider.SessionRef, dir string) (string, error) {
 	spec, err := a.providers.PrepareLaunch(a.runtimeContext(), agentID, provider.OpenRequest{Ref: ref, Dir: dir})
 	if err != nil {

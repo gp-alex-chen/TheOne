@@ -84,10 +84,6 @@ export function visiblePaneIds(mode) {
   return [...getPreset(mode).visiblePaneIds];
 }
 
-export function paneLabel(mode) {
-  return getPreset(mode).label;
-}
-
 export function dividerVisibility(mode) {
   return DIVIDER_VISIBILITY[normalizeLayoutMode(mode)];
 }

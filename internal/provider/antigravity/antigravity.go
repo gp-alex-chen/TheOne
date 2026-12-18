@@ -434,30 +434,48 @@ func (p *Adapter) removeRuntime(root string) {
 	}()
 }
 
+func readLockedAntigravitySnapshot(path string) (antigravitySnapshot, []byte, func(), error) {
+	unlock, err := lockAntigravitySnapshot(path, false)
+	if err != nil {
+		return antigravitySnapshot{}, nil, nil, err
+	}
+	file, err := openAntigravitySnapshot(path)
+	if err != nil {
+		unlock()
+		return antigravitySnapshot{}, nil, nil, err
+	}
+	data, err := io.ReadAll(io.LimitReader(file, antigravitySnapshotLimit+1))
+	_ = file.Close()
+	if err != nil {
+		unlock()
+		return antigravitySnapshot{}, nil, nil, err
+	}
+	if len(data) > antigravitySnapshotLimit {
+		unlock()
+		return antigravitySnapshot{}, data, nil, errors.New("AG 状态快照超过大小限制")
+	}
+	var snapshot antigravitySnapshot
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		unlock()
+		return antigravitySnapshot{}, data, nil, err
+	}
+	return snapshot, data, unlock, nil
+}
+
 // refresh reports whether a concurrent snapshot commit requires a dirty retry.
 func (p *Adapter) refresh(token string, r *antigravityRuntime) bool {
 	r.refreshMu.Lock()
 	defer r.refreshMu.Unlock()
-	unlock, lockErr := lockAntigravitySnapshot(r.snapshotPath, false)
-	if errors.Is(lockErr, errAntigravitySnapshotBusy) {
+	snapshot, data, unlock, err := readLockedAntigravitySnapshot(r.snapshotPath)
+	if errors.Is(err, errAntigravitySnapshotBusy) {
 		return true
-	}
-	var data []byte
-	err := lockErr
-	if lockErr == nil {
-		var f *os.File
-		f, err = openAntigravitySnapshot(r.snapshotPath)
-		if err == nil {
-			data, err = io.ReadAll(io.LimitReader(f, antigravitySnapshotLimit+1))
-			f.Close()
-		}
 	}
 	if unlock != nil {
 		unlock()
 	}
-	var snapshot antigravitySnapshot
-	if err != nil || len(data) > antigravitySnapshotLimit || json.Unmarshal(data, &snapshot) != nil {
+	if err != nil {
 		snapshot = antigravitySnapshot{}
+		data = nil
 	}
 	p.mu.Lock()
 	if p.runtimes[token] != r || r.closing || r.last == string(data) {

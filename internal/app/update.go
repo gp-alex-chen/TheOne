@@ -33,8 +33,9 @@ const (
 	updateDownloadTimeout = 5 * time.Minute
 )
 
-// GetVersion 返回当前版本（-ldflags -X github.com/gp-alex-chen/claude-session-manager/internal/app.Version=<tag> 注入；
-// 未注入时为 "dev"，表示手工/开发构建）。
+// Version 由编译 ldflags 注入；本地开发默认为 "dev"。
+var Version = "dev"
+
 // CheckForUpdate 手动检查更新：查询 GitHub Releases 里最新 wails 正式版。
 // 返回 updater.Info（前端据此展示版本、更新说明以及"发现新版本/已是最新"）。
 func (a *App) CheckForUpdate() (*updater.Info, error) {
@@ -236,4 +237,35 @@ func (a *App) finishTerminals(refs map[string]string, generation uint64, updatin
 		return bindings, finish
 	}
 	return a.terms.CloseAllWithOptions(options)
+}
+
+type antigravityRestoreSource interface {
+	RestoreReferences(context.Context) (map[string]string, error)
+	FilterRestoreReferences(map[string]string) map[string]string
+}
+
+func (a *App) antigravityRestoreReferences() map[string]string {
+	p, err := a.providers.Lookup(provider.Antigravity)
+	if err != nil {
+		return nil
+	}
+	source, ok := p.(antigravityRestoreSource)
+	if !ok {
+		return nil
+	}
+	// Wails may cancel the UI context before invoking Shutdown. This exit
+	// query owns a separate overall deadline inside the provider.
+	refs, err := source.RestoreReferences(context.Background())
+	if err != nil {
+		a.log("保存 Antigravity 恢复引用失败: " + err.Error())
+	}
+	for token, key := range refs {
+		if strings.HasPrefix(token, "new-antigravity-review-") {
+			if err := a.store.BindReviewRuntime(token, key); err != nil {
+				a.log("保存审核关联失败: " + err.Error())
+				delete(refs, token)
+			}
+		}
+	}
+	return refs
 }

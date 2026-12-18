@@ -46,7 +46,7 @@ func TestNewCodexIdentityPersistsThroughShutdownAndNativeRestore(t *testing.T) {
 			}
 			if !early {
 				sendIdentity()
-				if agents := a.GetAgents(); len(agents) != 1 || agents[0].Restorable || len(a.GetOpenSessions()) != 0 {
+				if agents := a.GetAgents(); len(agents) != 1 || agents[0].Restorable || len(a.testOpenSessions()) != 0 {
 					t.Fatal("empty native thread was prematurely saved", agents)
 				}
 				// The message was saved after a negative cache entry. Shutdown
@@ -56,7 +56,7 @@ func TestNewCodexIdentityPersistsThroughShutdownAndNativeRestore(t *testing.T) {
 			a.Shutdown(context.Background())
 			restored := NewAppWithStore(store)
 			installTestCodex(restored, fakeCodexHistory{})
-			if got := restored.GetOpenSessions(); !reflect.DeepEqual(got, []string{key}) {
+			if got := restored.testOpenSessions(); !reflect.DeepEqual(got, []string{key}) {
 				t.Fatalf("new terminal %s lost native identity at shutdown: %v", token, got)
 			}
 			var command string
@@ -146,7 +146,7 @@ func TestCodexUpdateSaveFailureLetsPendingResumeComplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.Shutdown(context.Background())
-	if got := a.GetOpenSessions(); !reflect.DeepEqual(got, []string{"codex:" + second}) {
+	if got := a.testOpenSessions(); !reflect.DeepEqual(got, []string{"codex:" + second}) {
 		t.Fatalf("retry saved the wrong native identity: %v", got)
 	}
 }
@@ -177,19 +177,19 @@ func TestCodexBindingWaitsForSuccessfulPersistenceAndCannotReviveAfterKill(t *te
 	server([]byte(`{"id":1,"result":{"thread":{"id":"` + id + `","status":{"type":"idle"}}}}`))
 	fail.Store(true)
 	a.reconcileRestorableIdentities(context.Background(), false)
-	if list := a.GetAgents(); len(list) != 1 || list[0].Restorable || len(a.GetOpenSessions()) != 0 {
+	if list := a.GetAgents(); len(list) != 1 || list[0].Restorable || len(a.testOpenSessions()) != 0 {
 		t.Fatal("failed disk write claimed recoverable", list)
 	}
 	fail.Store(false)
 	a.reconcileRestorableIdentities(context.Background(), false)
-	if list := a.GetAgents(); len(list) != 1 || !list[0].Restorable || !reflect.DeepEqual(a.GetOpenSessions(), []string{"codex:" + id}) {
-		t.Fatal("persistence retry failed", list, "memory", a.terms.OpenIDs(), "disk", a.GetOpenSessions(), "logs", *logs)
+	if list := a.GetAgents(); len(list) != 1 || !list[0].Restorable || !reflect.DeepEqual(a.testOpenSessions(), []string{"codex:" + id}) {
+		t.Fatal("persistence retry failed", list, "memory", a.terms.OpenIDs(), "disk", a.testOpenSessions(), "logs", *logs)
 	}
 	a.TermKill(token)
 	server([]byte(`{"method":"thread/status/changed","params":{"threadId":"` + id + `","status":{"type":"idle"}}}`))
 	a.Shutdown(context.Background())
-	if len(a.GetOpenSessions()) != 0 {
-		t.Fatal("late native event revived killed session", a.GetOpenSessions())
+	if len(a.testOpenSessions()) != 0 {
+		t.Fatal("late native event revived killed session", a.testOpenSessions())
 	}
 }
 
@@ -238,8 +238,8 @@ func TestCodexOwnedLaunchQueriesStatusUsageAndClosesOnShutdown(t *testing.T) {
 		t.Fatal(summary)
 	}
 	a.Shutdown(context.Background())
-	if cleanup.Load() != 1 || !reflect.DeepEqual(a.GetOpenSessions(), []string{"codex:" + id}) || len(a.GetAgents()) != 0 {
-		t.Fatalf("cleanup=%d open=%v agents=%v", cleanup.Load(), a.GetOpenSessions(), a.GetAgents())
+	if cleanup.Load() != 1 || !reflect.DeepEqual(a.testOpenSessions(), []string{"codex:" + id}) || len(a.GetAgents()) != 0 {
+		t.Fatalf("cleanup=%d open=%v agents=%v", cleanup.Load(), a.testOpenSessions(), a.GetAgents())
 	}
 }
 
@@ -257,12 +257,12 @@ func TestCodexOwnedShutdownPersistsBeforeRuntimeCancellationAndRestores(t *testi
 	a.Shutdown(context.Background())
 	restored := NewAppWithStore(store)
 	installTestCodex(restored, fakeCodexHistory{})
-	if !reflect.DeepEqual(restored.GetOpenSessions(), []string{key}) {
-		t.Fatal("runtime exit erased restore snapshot", restored.GetOpenSessions())
+	if !reflect.DeepEqual(restored.testOpenSessions(), []string{key}) {
+		t.Fatal("runtime exit erased restore snapshot", restored.testOpenSessions())
 	}
 	var command string
 	restored.launch.startPTYFn = func(_, cmd, _ string) error { command = cmd; return nil }
-	if _, err := restored.StartSession(restored.GetOpenSessions()[0], `C:\work`); err != nil || !strings.Contains(command, "codex resume ") {
+	if _, err := restored.StartSession(restored.testOpenSessions()[0], `C:\work`); err != nil || !strings.Contains(command, "codex resume ") {
 		t.Fatalf("restore %q %v", command, err)
 	}
 }
@@ -280,8 +280,8 @@ func TestCodexPTYFailureReleasesPreparedTransport(t *testing.T) {
 	if _, err := a.StartNewAgent("codex", `C:\work`); err == nil {
 		t.Fatal("accepted failed PTY")
 	}
-	if cleanup.Load() != 1 || len(a.GetOpenSessions()) != 0 {
-		t.Fatalf("cleanup=%d open=%v", cleanup.Load(), a.GetOpenSessions())
+	if cleanup.Load() != 1 || len(a.testOpenSessions()) != 0 {
+		t.Fatalf("cleanup=%d open=%v", cleanup.Load(), a.testOpenSessions())
 	}
 }
 

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createAppState} from '../src/state/app-state.js';
 import {isLiveTerminal, resolveLiveSessionToken, providerForSession} from '../src/sessions/identity.js';
-import {createDeliveryRecord, deliveryStageLabel} from '../src/ui/delivery-history.js';
+import {createDeliveryRecord, deliveryStageLabel} from '../src/ui/delivery.js';
 import {createReviewFeedbackController} from '../src/reviews/feedback.js';
 
 test('live terminals require a present, running and unsuppressed runtime token', () => {
@@ -107,26 +107,23 @@ test('history and restore can retain a fixed Claude default without legacy key i
   assert.equal(providerForSession(state, 'opaque', {...options, explicitProvider: 'antigravity'}), 'antigravity');
 });
 
-test('delivery stages retain feedback and file wording and unknown stages', () => {
-  const labels = {prepared: '待确认', dispatching: '发送中', submitted: '接收待核验', accepted: '已接收', unknown: '结果未知'};
+test('delivery stages retain file task wording and unknown stages', () => {
+  const labels = {prepared: '待确认', dispatching: '发送中', submitted: '接收待核验', accepted: '已接收', canceled: '未发送', unknown: '结果未知'};
   for (const [stage, label] of Object.entries(labels)) {
-    assert.equal(deliveryStageLabel(stage), label);assert.equal(deliveryStageLabel(stage, 'file'), label);
+    assert.equal(deliveryStageLabel(stage), label);
   }
-  assert.equal(deliveryStageLabel('queued'), '旧队列待发送');assert.equal(deliveryStageLabel('queued', 'file'), 'queued');
-  assert.equal(deliveryStageLabel('canceled'), '已取消');assert.equal(deliveryStageLabel('canceled', 'file'), '未发送');
   assert.equal(deliveryStageLabel('future'), 'future');
 });
 
-test('delivery rows preserve class, identity dataset, title, safe text and optional action position', () => {
+test('delivery rows preserve class, identity dataset, title and safe text', () => {
   const el = (tag, className, textContent) => ({tag, className, textContent, dataset: {}, children: [], append(...nodes) {this.children.push(...nodes);}});
   const item = {id: 'delivery', stage: 'accepted', message: '<img src=x>', path: 'synthetic/report.md'};
-  const feedback = createDeliveryRecord({el, item});
-  assert.equal(feedback.className, 'review-feedback-record');assert.deepEqual(feedback.dataset, {feedbackId: item.id});
-  assert.deepEqual(feedback.children.map(node => [node.tag, node.textContent]), [['strong', '已接收'], ['span', item.message]]);
-  assert.equal(feedback.title, undefined);
-  const file = createDeliveryRecord({el, item, kind: 'file'});assert.deepEqual(file.dataset, {taskId: item.id});assert.equal(file.title, item.path);
-  const action = el('button', '', '取消发送');feedback.append(action);assert.equal(feedback.children[2], action);
-  const empty = createDeliveryRecord({el, item: {id: 'empty', stage: 'unknown'}});assert.equal(empty.children[1].textContent, '');
+  const row = createDeliveryRecord({el, item});
+  assert.equal(row.className, 'review-feedback-record');assert.deepEqual(row.dataset, {taskId: item.id});
+  assert.deepEqual(row.children.map(node => [node.tag, node.textContent]), [['strong', '已接收'], ['span', item.message]]);
+  assert.equal(row.title, item.path);
+  const empty = createDeliveryRecord({el, item: {id: 'empty', stage: 'unknown'}});
+  assert.equal(empty.children[1].textContent, '');assert.equal(empty.title, undefined);
 });
 
 test('feedback navigation and file handoff consume structured providers before legacy key compatibility', async () => {
@@ -148,7 +145,7 @@ test('feedback navigation and file handoff consume structured providers before l
   const opened = [], files = [];
   const controller = createReviewFeedbackController({state, documentRef, el, workspaceRoot: {}, setStatus() {},
     backend: {
-      GetReviewFeedbackView: async () => ({review: {...review}, report: {id: 'report', hash: 'hash', body: '审核报告'}, feedback: [], canSendFile: true}),
+      GetReviewFeedbackView: async () => ({review: {...review}, report: {id: 'report', hash: 'hash', body: '审核报告'}, fileTasks: [], canSendFile: true}),
       SaveReviewFeedbackFile: async () => ({path: 'work/report.md', hash: 'hash'}),
     }, onOpenParent: session => opened.push(session), onFileFeedback: handoff => files.push(handoff),
     setIntervalFn: () => 1, clearIntervalFn() {}});

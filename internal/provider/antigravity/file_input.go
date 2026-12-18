@@ -1,10 +1,8 @@
 package antigravity
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"path/filepath"
 	"strings"
 
@@ -54,19 +52,12 @@ func (p *Adapter) terminalIdentitySnapshot(target *FileTerminalTarget) (antigrav
 	if r == nil || r != target.runtime || r.closing || r.ambiguous || !r.identitySeen || r.expectedID != target.ID || !strings.EqualFold(filepath.Clean(r.dir), filepath.Clean(target.Dir)) {
 		return antigravitySnapshot{}, errors.New("AG 会话身份已变化，请重新确认")
 	}
-	unlock, err := lockAntigravitySnapshot(r.snapshotPath, false)
+	snapshot, _, unlock, err := readLockedAntigravitySnapshot(r.snapshotPath)
 	if err != nil {
-		return antigravitySnapshot{}, err
+		return antigravitySnapshot{}, errors.New("AG 当前身份尚不能核验")
 	}
 	defer unlock()
-	file, err := openAntigravitySnapshot(r.snapshotPath)
-	if err != nil {
-		return antigravitySnapshot{}, err
-	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, antigravitySnapshotLimit+1))
-	var snapshot antigravitySnapshot
-	if err != nil || len(data) > antigravitySnapshotLimit || json.Unmarshal(data, &snapshot) != nil || snapshot.ConversationID != target.ID {
+	if snapshot.ConversationID != target.ID {
 		return snapshot, errors.New("AG 当前身份尚不能核验")
 	}
 	return snapshot, nil

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
 )
 
@@ -38,7 +39,10 @@ func TestCodexSharedHistoryEventsIntegration(t *testing.T) {
 	p := newSharedCodexLive(func(string) (string, error) { return bin, nil }, env, home, nil)
 	defer p.CloseService()
 	events := make(chan struct{}, 16)
-	p.SetHistoryChanged(func() {
+	p.SetEventSink(func(e provider.Event) {
+		if e.Kind != provider.EventHistoryChanged {
+			return
+		}
 		select {
 		case events <- struct{}{}:
 		default:

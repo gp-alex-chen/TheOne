@@ -1,11 +1,6 @@
 import { leafOf } from '../utils.js';
+import { providerDisplayName } from '../agents/capabilities.js';
 import { DEFAULT_TERMINAL_FONT_SIZE, TERMINAL_FONT_SIZE_STEP } from '../terminal/options.js';
-
-const PROVIDER_LABELS = {
-  claude: 'Claude',
-  codex: 'Codex',
-  antigravity: 'Antigravity',
-};
 
 const LAYOUT_COMMANDS = [
   { mode: 'single', title: '切换为单屏布局', english: 'Single Pane', keywords: ['layout', 'single', 'pane', 'buju', '单屏', '单栏'] },
@@ -15,9 +10,9 @@ const LAYOUT_COMMANDS = [
   { mode: 'grid-2x2', title: '切换为四宫格分屏', english: 'Split Grid 2x2', keywords: ['layout', 'grid', '2x2', '4', 'fenping', '四分屏', '四宫格'] },
 ];
 
-function formatReviewDefault(pref) {
+function formatReviewDefault(state, pref) {
   if (!pref?.provider) return '';
-  const parts = [PROVIDER_LABELS[pref.provider] || pref.provider];
+  const parts = [providerDisplayName(state, pref.provider)];
   if (pref.model) parts.push(pref.model);
   if (pref.effort) parts.push(pref.effort);
   return '默认: ' + parts.join(' · ');
@@ -53,7 +48,7 @@ export function buildWorkspaceCommands({
     };
     if (ctx.canReview) {
       const saved = reviewController?.getDefault?.(activeSession.provider);
-      const defaultSummary = formatReviewDefault(saved);
+      const defaultSummary = formatReviewDefault(state, saved);
       commands.push({
         id: 'session.review',
         group: '当前会话',
@@ -211,7 +206,7 @@ export function buildWorkspaceCommands({
     });
   }
 
-  const sidebarCollapsed = workspaceController?.isSidebarCollapsed?.() ?? Boolean(state?.sidebarCollapsed);
+  const sidebarCollapsed = workspaceController?.isSidebarCollapsed?.() ?? false;
   commands.push(
     {
       id: 'nav.search',

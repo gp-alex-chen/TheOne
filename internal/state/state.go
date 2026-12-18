@@ -39,10 +39,7 @@ func DefaultDir() string {
 
 var defaultStore = NewStore(DefaultDir())
 
-func Default() *Store   { return defaultStore }
-func FavPath() string   { return filepath.Join(defaultStore.dir, "favorites.json") }
-func OpenPath() string  { return filepath.Join(defaultStore.dir, "open-sessions.json") }
-func ShellPath() string { return filepath.Join(defaultStore.dir, "settings.json") }
+func Default() *Store { return defaultStore }
 
 func (s *Store) favPath() string      { return filepath.Join(s.dir, "favorites.json") }
 func (s *Store) openPath() string     { return filepath.Join(s.dir, "open-sessions.json") }
@@ -189,9 +186,7 @@ func (s *Store) SetHidden(id string, hidden bool) error {
 	})
 }
 
-func (s *Store) SaveOpen(ids []string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Store) saveOpenLocked(ids []string) error {
 	copyIDs := append([]string(nil), ids...)
 	sort.Strings(copyIDs)
 	b, err := json.Marshal(map[string][]string{"ids": copyIDs})
@@ -201,20 +196,28 @@ func (s *Store) SaveOpen(ids []string) error {
 	return atomicWrite(s.openPath(), b)
 }
 
-func (s *Store) LoadOpen() ([]string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Store) loadOpenLocked() ([]string, bool, error) {
 	var doc struct {
 		Ids []string `json:"ids"`
 	}
 	found, err := loadJSON(s.openPath(), &doc)
-	if err != nil {
-		return nil, err
+	if err != nil || !found {
+		return nil, found, err
 	}
-	if !found {
-		return nil, nil
-	}
-	return doc.Ids, nil
+	return doc.Ids, true, nil
+}
+
+func (s *Store) SaveOpen(ids []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saveOpenLocked(ids)
+}
+
+func (s *Store) LoadOpen() ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids, _, err := s.loadOpenLocked()
+	return ids, err
 }
 
 type projectsDocument struct {

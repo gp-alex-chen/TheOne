@@ -485,7 +485,7 @@ test('sessionController.getActiveSessionContext mirrors sidebar review and tempo
   const controller = createSessionController({
     state,
     backend: {
-      ListSessions: async () => [
+      ListSessionsForProviders: async () => [
         { id: 's-parent', name: '主会话', dir: 'D:\\work\\demo', provider: 'claude', updatedAtMs: 200 },
         { id: 'codex:s-child', name: '审核 · 主会话', dir: 'D:\\work\\demo', provider: 'codex', updatedAtMs: 100 },
       ],
@@ -568,7 +568,7 @@ test('captured close command rejects stale or switched Codex sessions without ca
     const sessionController = createSessionController({
       state,
       backend: {
-        ListSessions: async () => [{ id: oldId, name: 'OLD', dir: 'D:\\work\\demo', provider: 'codex', updatedAtMs: 100 }],
+        ListSessionsForProviders: async () => [{ id: oldId, name: 'OLD', dir: 'D:\\work\\demo', provider: 'codex', updatedAtMs: 100 }],
       },
       terminalController,
       agentController: { classifyAgent: () => 'open', renderUnreadMarks() {}, refreshAgents() {} },

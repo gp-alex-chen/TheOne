@@ -5,7 +5,6 @@ package reviewfs
 import (
 	"errors"
 	"os"
-	"path/filepath"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -15,7 +14,6 @@ type dirLayout uint8
 
 const (
 	layoutReview dirLayout = iota
-	layoutLegacy
 	layoutRefs
 	layoutDiffNotes
 )
@@ -41,12 +39,6 @@ func (d *Dir) Close() {
 // Only the explicitly selected workspace root may resolve a directory mapping.
 func Open(rootPath, id string, create bool) (*Dir, error) {
 	return open(rootPath, id, create, layoutReview)
-}
-
-// The legacy state directory has the same checked-handle contract as project
-// material directories. Only the application-owned layout differs.
-func OpenLegacy(rootPath, id string, create bool) (*Dir, error) {
-	return open(rootPath, id, create, layoutLegacy)
 }
 
 // OpenRefs opens <rootPath>/.theone/refs with the same relative-handle and
@@ -91,8 +83,6 @@ func open(rootPath, id string, create bool, layout dirLayout) (*Dir, error) {
 	dir := &Dir{root: rootPath, id: id, layout: layout, handles: []windows.Handle{root}}
 	var parts []string
 	switch layout {
-	case layoutLegacy:
-		parts = []string{"review-materials", id}
 	case layoutRefs:
 		parts = []string{".theone", "refs"}
 	case layoutDiffNotes:
@@ -165,14 +155,7 @@ func (d *Dir) resolvePath(name string) (string, error) {
 	case layoutDiffNotes:
 		return DiffNotePath(d.root, name)
 	}
-	path, err := Path(d.root, d.id, name)
-	if err != nil {
-		return "", err
-	}
-	if d.layout == layoutLegacy {
-		path = filepath.Join(d.root, "review-materials", d.id, name)
-	}
-	return path, nil
+	return Path(d.root, d.id, name)
 }
 
 func (d *Dir) OpenFile(name string, create bool) (*os.File, error) {

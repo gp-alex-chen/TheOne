@@ -94,7 +94,7 @@ export const THEMES = Object.freeze(
   Object.fromEntries(Object.entries(themes).map(([name, theme]) => [name, freezeTheme(theme)])),
 );
 
-export const TERM_OPTS = Object.freeze({
+const TERM_OPTS = Object.freeze({
   fontFamily: "'Cascadia Mono', Consolas, 'Microsoft YaHei', monospace",
   fontSize: DEFAULT_TERMINAL_FONT_SIZE,
   lineHeight: 1.2,

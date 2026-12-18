@@ -48,8 +48,8 @@ func TestClaudeNativeRenameShutdownPersistStartupRestoreIntegration(t *testing.T
 	if err := store.SetAlias(id, "Stale legacy alias"); err != nil {
 		t.Fatal(err)
 	}
-	if list := a.ListSessions(); len(list) != 1 || list[0].Name == "Stale legacy alias" {
-		t.Fatalf("native names masked by aliases: %v", list)
+	if res, err := a.ListSessionsForProviders([]string{"claude"}); err != nil || len(res.Sessions) != 1 || res.Sessions[0].Name == "Stale legacy alias" {
+		t.Fatalf("native names masked by aliases: %+v err=%v", res, err)
 	}
 	if _, err := a.StartSession(id, project); err != nil {
 		t.Fatal(err)
@@ -58,8 +58,8 @@ func TestClaudeNativeRenameShutdownPersistStartupRestoreIntegration(t *testing.T
 	if err := a.RenameSession(id, " "+name+" "); err != nil {
 		t.Fatal(err)
 	}
-	if list := a.ListSessions(); len(list) != 1 || list[0].Name != name {
-		t.Fatalf("stale catalog after rename: %v", list)
+	if res, err := a.ListSessionsForProviders([]string{"claude"}); err != nil || len(res.Sessions) != 1 || res.Sessions[0].Name != name {
+		t.Fatalf("stale catalog after rename: %+v err=%v", res, err)
 	}
 	a.shutdown(context.Background())
 	restarted, _, _, _ := testApp(t)
@@ -77,14 +77,14 @@ func TestClaudeNativeRenameShutdownPersistStartupRestoreIntegration(t *testing.T
 	cancel()
 	restarted.startup(ctx)
 	defer restarted.shutdown(context.Background())
-	for _, key := range restarted.GetOpenSessions() {
-		if _, err := restarted.StartSession(key, project); err != nil {
+	for _, ref := range restarted.GetOpenSessionRefs() {
+		if _, err := restarted.StartSession(ref.ID, project); err != nil {
 			t.Fatal(err)
 		}
 	}
-	list := restarted.ListSessions()
-	if started != id || len(list) != 1 || list[0].Name != name {
-		t.Fatalf("restored token=%q list=%v", started, list)
+	res, err := restarted.ListSessionsForProviders([]string{"claude"})
+	if err != nil || started != id || len(res.Sessions) != 1 || res.Sessions[0].Name != name {
+		t.Fatalf("restored token=%q list=%+v err=%v", started, res, err)
 	}
 	st, err := store.Load()
 	if err != nil || st.Aliases[id] != "Stale legacy alias" {

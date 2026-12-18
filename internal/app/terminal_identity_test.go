@@ -199,8 +199,8 @@ func TestAdoptionAndClaudeConfirmationRejectInvalidRuntimeTokens(t *testing.T) {
 		}
 	}
 	for _, token := range []string{"new-codex-native", "new-antigravity-native", "codex:invalid", "bad&token"} {
-		if err := a.bindConfirmedClaudeReview(token); err == nil {
-			t.Fatal("invalid Claude review token confirmed", token)
+		if validClaudeReviewToken(token) {
+			t.Fatal("invalid Claude review token accepted", token)
 		}
 	}
 	got, err := store.LoadOpen()

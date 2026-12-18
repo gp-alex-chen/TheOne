@@ -230,7 +230,6 @@ test('bootstrap creates controllers around one shared state and wires callbacks'
   assert.deepEqual(fixture.app.state.projects, []);
   assert.equal(typeof fixture.calls.factories.usage.GetUsageSummary, 'function');
   assert.equal(fixture.calls.factories.update.noticeNode, fixture.elements.get('update-notice'));
-  assert.equal(Array.isArray(fixture.calls.factories.usage.surfaces), true);
   assert.equal(typeof fixture.calls.factories.session.onPair, 'function');
   fixture.calls.factories.agent.setStatus('临时消息', 'ok');
   assert.equal(fixture.elements.get('status-message').textContent, '临时消息');

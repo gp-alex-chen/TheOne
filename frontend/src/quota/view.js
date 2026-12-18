@@ -24,7 +24,7 @@ export function ringWindows(windows = []) {
 
 // A group owns all its windows. The renderer handles any number of groups
 // and layers; provider adapters establish the actual group identities.
-export function quotaRingGroups(windows = [], { includeScoped = false } = {}) {
+function quotaRingGroups(windows = [], { includeScoped = false } = {}) {
   const groups = new Map();
   const visible = includeScoped ? windows.filter(w => remainingPercent(w) !== null) : ringWindows(windows);
   for (const window of visible) {

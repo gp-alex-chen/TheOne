@@ -1,9 +1,13 @@
 package state
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
+
+	"github.com/gp-alex-chen/claude-session-manager/internal/winwatch"
 )
 
 // withDocumentLock also supports the independent dispatch leases, whose
@@ -61,4 +65,31 @@ func updateJSONDocument[T any](s *Store, lockFile, dataFile string, loadLocked f
 	return mutateJSONDocument(s, lockFile, dataFile, loadLocked, func(doc *T) (bool, error) {
 		return true, fn(doc)
 	})
+}
+
+func readDocumentSnapshot[T any](s *Store, lockFile string, loadLocked func() (T, error)) (doc T, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	err = s.withDocumentLock(lockFile, func() error {
+		var readErr error
+		doc, readErr = loadLocked()
+		return readErr
+	})
+	return doc, err
+}
+
+func reviewDocumentName(filename string) bool { return strings.EqualFold(filename, "reviews.json") }
+
+func (s *Store) watchDocumentChanges(ctx context.Context, match func(string) bool) (<-chan struct{}, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return nil, err
+	}
+	return winwatch.WatchDir(ctx, s.dir, match)
+}
+
+func (s *Store) WatchReviewChanges(ctx context.Context) (<-chan struct{}, error) {
+	return s.watchDocumentChanges(ctx, reviewDocumentName)
 }

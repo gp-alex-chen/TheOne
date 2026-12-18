@@ -1,8 +1,8 @@
+import {providerDisplayName} from '../agents/capabilities.js';
 import {isLiveTerminal, resolveLiveSessionToken} from '../sessions/identity.js';
 import {attachModalBehavior, createButton, createField} from '../ui/modal.js';
-import { dirIdentity } from '../sessions/view.js';
+import { dirIdentity } from '../utils.js';
 
-const providerNames = {claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity'};
 const continuationInstruction = '按文件中的本轮要求继续审核，并更新该审核会话的报告。';
 
 export function reviewEfforts(provider) {
@@ -170,7 +170,7 @@ export function createReviewController({
 
   function reviewLabel(record) {
     const key = record.childId.split(':').at(-1).slice(-8);
-    return [reviewName(record), providerNames[record.provider], key].join(' · ');
+    return [reviewName(record), providerDisplayName(state, record.provider), key].join(' · ');
   }
 
   function reviewTime(record) {

@@ -222,7 +222,7 @@ func TestAGFileInstructionNativeExistingTerminalIntegration(t *testing.T) {
 		t.Fatalf("terminal started %d times", starts.Load())
 	}
 	view, err := a.GetReviewFeedbackView(review.ID)
-	if err != nil || len(view.FileTasks) != 1 || view.FileTasks[0].Stage != "accepted" || len(view.Feedback) != 0 {
+	if err != nil || len(view.FileTasks) != 1 || view.FileTasks[0].Stage != "accepted" {
 		t.Fatal("project feedback did not use the single file-task route", view, err)
 	}
 	if requests.Load() < 2 {

@@ -5,9 +5,9 @@ import { createSessionArchive } from './archive.js';
 import { createSessionIdentities } from './identities.js';
 import { isLiveTerminal, resolveLiveSessionToken } from './identity.js';
 import { orderNavigationSessions, sessionTimestamp } from './order.js';
-import { leafOf } from '../utils.js';
+import { dirIdentity, leafOf } from '../utils.js';
 import { terminalForSession } from './pairing.js';
-import { dirIdentity, renderSessionList, updateProjectUsageLabels, updateNavigationPresentation } from './view.js';
+import { renderSessionList, updateProjectUsageLabels, updateNavigationPresentation } from './view.js';
 import { projectNavigationStats, shouldFoldSession } from './presentation.js';
 import { reviewHierarchy, retainReviewParents } from '../reviews/hierarchy.js';
 import { createAgentRing } from './agent-ring.js';
@@ -277,24 +277,12 @@ export function createSessionController(deps) {
       return true;
     }
     const launchLifecycle = identities.getGeneration();
-    const useStagedLaunch = typeof terminalController.beginLaunch === 'function';
-    let staged = null;
-    let opened = null;
     state.closedTokens.delete(token);
     state.closedTokens.delete(sessionInfo.id);
-    if (useStagedLaunch) {
-      staged = terminalController.beginLaunch(token, sessionInfo.name, {
-        dir: sessionInfo.dir,
-        provider: sessionInfo.provider || 'claude',
-      });
-    } else if (!existing) {
-      terminalController.openTab(token, sessionInfo.name);
-      opened = state.terminals.get(token);
-      if (opened) {
-        opened.dir = sessionInfo.dir;
-        opened.provider = sessionInfo.provider || 'claude';
-      }
-    }
+    const staged = terminalController.beginLaunch(token, sessionInfo.name, {
+      dir: sessionInfo.dir,
+      provider: sessionInfo.provider || 'claude',
+    });
     try {
       if (options.restoreToken && restore.supportsRestore()) {
         setStatus('正在恢复: ' + sessionInfo.name, 'ok');
@@ -302,27 +290,15 @@ export function createSessionController(deps) {
       } else await backend.StartSession(sessionInfo.id, sessionInfo.dir);
       const launchStale = launchLifecycle !== identities.getGeneration()
         || state.closedTokens.has(token)
-        || (useStagedLaunch
-          ? !terminalController.isLaunchActive?.(token, staged)
-          : (opened ? state.terminals.get(token) !== opened : state.terminals.get(token) !== existing));
+        || !terminalController.isLaunchActive?.(token, staged);
       if (launchStale) {
-        if (useStagedLaunch) terminalController.abortLaunch?.(token, staged);
-        if (!state.terminals.has(token) || (opened && state.terminals.get(token) === opened)) {
+        terminalController.abortLaunch?.(token, staged);
+        if (!state.terminals.has(token)) {
           await Promise.resolve(backend.TermKill?.(token)).catch(() => {});
         }
         return false;
       }
-      if (useStagedLaunch) {
-        opened = terminalController.commitLaunch(token, staged);
-      } else if (existing) {
-        terminalController.disposeSession(token);
-        terminalController.openTab(token, sessionInfo.name);
-        opened = state.terminals.get(token);
-        if (opened) {
-          opened.dir = sessionInfo.dir;
-          opened.provider = sessionInfo.provider || 'claude';
-        }
-      }
+      const opened = terminalController.commitLaunch(token, staged);
       if (!opened) return false;
       if (opened.exited) {
         showTerminal(token, showOptions);
@@ -350,16 +326,10 @@ export function createSessionController(deps) {
       renderNavigation();
       return true;
     } catch (error) {
-      if (useStagedLaunch) {
-        if (!terminalController.isLaunchActive?.(token, staged)) return false;
-        terminalController.abortLaunch?.(token, staged);
-        if (state.closedTokens.has(token) || launchLifecycle !== identities.getGeneration()) return false;
-        setStatus('恢复失败: ' + error, 'warn');
-        return false;
-      }
-      if ((opened && state.terminals.get(token) !== opened) || state.closedTokens.has(token) || launchLifecycle !== identities.getGeneration()) return false;
+      if (!terminalController.isLaunchActive?.(token, staged)) return false;
+      terminalController.abortLaunch?.(token, staged);
+      if (state.closedTokens.has(token) || launchLifecycle !== identities.getGeneration()) return false;
       setStatus('恢复失败: ' + error, 'warn');
-      if (opened) terminalController.disposeSession(token);
       return false;
     }
   }
@@ -546,6 +516,7 @@ export function createSessionController(deps) {
       favoriteProjects: state.projectFavorites,
       usageByProject: state.usageByProject,
       projectStats,
+      skipPresentation: true,
     });
     if (openRingDir) {
       const targetId = dirIdentity(openRingDir);
@@ -561,11 +532,53 @@ export function createSessionController(deps) {
       openedButton.setAttribute('aria-pressed', String(openedOnly));
       openedButton.title = openedOnly ? '显示已导入项目的历史会话' : '只显示已打开的会话';
     }
+    syncActiveHighlight();
     refreshFoldState(projectStats);
     if (syncPicker) paneController?.setSessionOptions?.(snapshot);
-    agentController.renderUnreadMarks();
-    syncActiveHighlight();
     onVisibilityChange?.();
+  }
+
+  function attachLaunchedTerminal({ token, label, dir, provider, paneId, announceNormalExit = false, configureAbnormal }) {
+    state.sessionProviders.set(token, provider);
+    state.sessionNames.set(token, label);
+    state.sessionDirs.set(token, dir);
+    const showOpts = paneId ? { paneId } : {};
+    const earlyExit = terminalController.consumeEarlyExit?.(token) || null;
+    const preExisting = state.terminals.get(token);
+    if (!preExisting) {
+      if (earlyExit && !earlyExit.abnormal) {
+        if (announceNormalExit) setStatus('会话已退出: ' + label, 'warn');
+        renderNavigation();
+        return 'exited';
+      }
+      terminalController.openTab(token, label);
+    } else {
+      preExisting.name = label;
+      preExisting.labelText = label;
+    }
+    const terminal = state.terminals.get(token);
+    if (terminal) { terminal.dir = dir; terminal.provider = provider; }
+    if (earlyExit) {
+      terminalController.handleExit(token, earlyExit);
+      if (state.terminals.get(token)?.exited) showTerminal(token, showOpts);
+      renderNavigation();
+      return 'exited';
+    }
+    if (terminal?.exited) {
+      if (!terminal.exitInfo?.abnormal) {
+        terminalController.disposeSession(token);
+        if (announceNormalExit) setStatus(formatGlobalExitStatus(terminal), 'warn');
+        renderNavigation();
+        return 'exited';
+      }
+      configureAbnormal(terminal);
+      terminalController.refreshExitBanner?.(token);
+      showTerminal(token, showOpts);
+      renderNavigation();
+      setStatus(formatGlobalExitStatus(terminal), 'warn');
+      return 'exited';
+    }
+    return 'running';
   }
 
   async function startNew(dir, provider = 'claude', options = {}) {
@@ -575,58 +588,22 @@ export function createSessionController(deps) {
     const targetPaneId = options.paneId || paneController?.getTargetPaneId?.();
     try {
       if (provider === 'claude' && typeof backend.ListSessionsForProviders === 'function' && !await history.preflightClaude()) return false;
-      const token = provider === 'claude'
-        ? await backend.StartNew(dir)
-        : await backend.StartNewAgent(provider, dir);
+      const token = await backend.StartNewAgent(provider, dir);
       if (lifecycle !== identities.getGeneration() || state.closedTokens.has(token)) {
         await Promise.resolve(backend.TermKill?.(token)).catch(() => {});
         return false;
       }
       const providerName = providers.find((item) => item.id === provider)?.name || provider;
       const label = (provider === 'claude' ? '' : providerName + ' ') + '新会话 ' + (++newCounter) + ' · ' + leafOf(dir);
-      state.sessionProviders.set(token, provider);
-      state.sessionNames.set(token, label);
-      state.sessionDirs.set(token, dir);
-      const earlyExit = terminalController.consumeEarlyExit?.(token) || null;
-      const preExisting = state.terminals.get(token);
-      if (!preExisting) {
-        if (earlyExit && !earlyExit.abnormal) {
-          setStatus('会话已退出: ' + label, 'warn');
-          renderNavigation();
-          return true;
-        }
-        terminalController.openTab(token, label);
-      } else {
-        preExisting.name = label;
-        preExisting.labelText = label;
-      }
-      const terminal = state.terminals.get(token);
-      if (terminal) { terminal.dir = dir; terminal.provider = provider; }
-      if (earlyExit) {
-        terminalController.handleExit(token, earlyExit);
-        const afterExit = state.terminals.get(token);
-        if (afterExit?.exited) {
-          showTerminal(token, targetPaneId ? { paneId: targetPaneId } : {});
-        }
-        renderNavigation();
-        return true;
-      }
-      if (terminal?.exited) {
-        if (!terminal.exitInfo?.abnormal) {
-          terminalController.disposeSession(token);
-          setStatus(formatGlobalExitStatus(terminal), 'warn');
-          renderNavigation();
-          return true;
-        }
-        if (!terminal.reopenId && !terminal.reviewRetryBlocked && dir) {
-          terminal.reopenNew = { dir, provider };
-        }
-        terminalController.refreshExitBanner?.(token);
-        showTerminal(token, targetPaneId ? { paneId: targetPaneId } : {});
-        renderNavigation();
-        setStatus(formatGlobalExitStatus(terminal), 'warn');
-        return true;
-      }
+      const outcome = attachLaunchedTerminal({
+        token, label, dir, provider, paneId: targetPaneId, announceNormalExit: true,
+        configureAbnormal: (terminal) => {
+          if (!terminal.reopenId && !terminal.reviewRetryBlocked && dir) {
+            terminal.reopenNew = { dir, provider };
+          }
+        },
+      });
+      if (outcome === 'exited') return true;
       state.pendingNew.push({ token, dir, provider, name: label, updatedAtMs: nowFn() });
       if (provider === 'codex') identities.refreshObservations();
       if (provider !== 'claude') renderSessions(history.getRows());
@@ -651,50 +628,21 @@ export function createSessionController(deps) {
     const token = rec.runtimeToken;
     const label = '审核 · ' + (rec.parentName || '原会话');
     state.reviewSessions = [...(state.reviewSessions || []).filter(v => v.id !== rec.id), rec];
-    state.sessionProviders.set(token, rec.provider);
-    state.sessionNames.set(token, label);
-    state.sessionDirs.set(token, rec.dir);
-    const earlyExit = terminalController.consumeEarlyExit?.(token) || null;
-    const preExisting = state.terminals.get(token);
-    if (!preExisting) {
-      if (earlyExit && !earlyExit.abnormal) {
-        renderNavigation();
-        return;
-      }
-      terminalController.openTab(token, label);
-    } else {
-      preExisting.name = label;
-      preExisting.labelText = label;
-    }
-    const terminal = state.terminals.get(token);
-    if (terminal) { terminal.dir = rec.dir; terminal.provider = rec.provider; }
-    if (earlyExit) {
-      terminalController.handleExit(token, earlyExit);
-      if (state.terminals.get(token)?.exited) showTerminal(token);
-      renderNavigation();
-      return;
-    }
-    if (terminal?.exited) {
-      if (!terminal.exitInfo?.abnormal) {
-        terminalController.disposeSession(token);
-        renderNavigation();
-        return;
-      }
-      delete terminal.reopenNew;
-      if (rec.childId) {
-        terminal.reopenId = rec.childId;
-        terminal.reviewRetryBlocked = false;
-      } else {
-        delete terminal.reopenId;
-        terminal.reviewRetryBlocked = true;
-        terminal.reviewParentName = rec.parentName || '';
-      }
-      terminalController.refreshExitBanner?.(token);
-      showTerminal(token);
-      renderNavigation();
-      setStatus(formatGlobalExitStatus(terminal), 'warn');
-      return;
-    }
+    const outcome = attachLaunchedTerminal({
+      token, label, dir: rec.dir, provider: rec.provider,
+      configureAbnormal: (terminal) => {
+        delete terminal.reopenNew;
+        if (rec.childId) {
+          terminal.reopenId = rec.childId;
+          terminal.reviewRetryBlocked = false;
+        } else {
+          delete terminal.reopenId;
+          terminal.reviewRetryBlocked = true;
+          terminal.reviewParentName = rec.parentName || '';
+        }
+      },
+    });
+    if (outcome === 'exited') return;
     if (rec.provider !== 'claude') state.pendingNew.push({token, dir: rec.dir, provider: rec.provider, name: label, updatedAtMs: nowFn()});
     state.collapsedDirs.delete(dirIdentity(rec.dir));
     if (rec.provider === 'codex') identities.refreshObservations();
@@ -736,6 +684,19 @@ export function createSessionController(deps) {
     contextMenu.appendChild(item);
   }
 
+  function sessionPermissions(target, { requireDirForReview = false } = {}) {
+    const provider = state.agentProviders?.get(target.provider || 'claude');
+    const canReview = Boolean(!target.temporary && !target.reviewParentId && !target.reviewContext
+      && (!requireDirForReview || target.dir) && onReview);
+    const canReviewFeedback = Boolean(target.reviewId && !target.deletionPending && onReviewFeedback);
+    const canDeleteReview = Boolean(target.reviewId && !target.temporary && onDeleteReview);
+    const canSyncAntigravity = Boolean(target.temporary && target.provider === 'antigravity' && identities.canSyncAntigravity(target.id));
+    const restrictedTemporary = Boolean(target.temporary && (!provider?.hasLocalRename || !antigravityRenameKey(target)));
+    const canRename = Boolean(!restrictedTemporary && !target.deletionPending && (provider?.hasLocalRename || provider?.hasRename !== false));
+    const canArchive = Boolean(!target.temporary && !target.deletionPending);
+    return { canReview, canReviewFeedback, canDeleteReview, canSyncAntigravity, restrictedTemporary, canRename, canArchive };
+  }
+
   function showContextMenu(x, y, target) {
     if (workspaceRoot?.inert) return;
     agentRing.close();
@@ -749,19 +710,17 @@ export function createSessionController(deps) {
         addContextItem('移除项目', () => removeProject(target), true);
       }
     } else if (target.type === 'session') {
-      const provider = state.agentProviders?.get(target.provider || 'claude');
-      if (target.reviewId && !target.deletionPending && onReviewFeedback) addContextItem('审核结果与反馈…', () => onReviewFeedback(target));
-      if (target.reviewId && !target.temporary && onDeleteReview) addContextItem('删除会话（Agent 原生）…', () => onDeleteReview(target), true);
-      if (!target.temporary && !target.reviewParentId && !target.reviewContext && onReview) addContextItem('审核…', () => onReview(target));
-      const canSyncAntigravity = Boolean(target.temporary && target.provider === 'antigravity' && identities.canSyncAntigravity(target.id));
-      if (canSyncAntigravity) addContextItem('同步会话', () => syncAntigravitySession(target));
-      const restrictedTemporary = target.temporary && (!provider?.hasLocalRename || !antigravityRenameKey(target));
-      if (restrictedTemporary && !target.reviewId && !canSyncAntigravity) {
+      const perms = sessionPermissions(target);
+      if (perms.canReviewFeedback) addContextItem('审核结果与反馈…', () => onReviewFeedback(target));
+      if (perms.canDeleteReview) addContextItem('删除会话（Agent 原生）…', () => onDeleteReview(target), true);
+      if (perms.canReview) addContextItem('审核…', () => onReview(target));
+      if (perms.canSyncAntigravity) addContextItem('同步会话', () => syncAntigravitySession(target));
+      if (perms.restrictedTemporary && !target.reviewId && !perms.canSyncAntigravity) {
         hideContextMenu();
         return;
       }
-      if (!restrictedTemporary && !target.deletionPending && (provider?.hasLocalRename || provider?.hasRename !== false)) addContextItem('重命名…', () => renameSession(target));
-      if (!target.temporary && !target.deletionPending) addContextItem('归档（不再显示）', () => deleteSession(target), true);
+      if (perms.canRename) addContextItem('重命名…', () => renameSession(target));
+      if (perms.canArchive) addContextItem('归档（不再显示）', () => deleteSession(target), true);
     }
     if (!contextMenu.children.length) {
       hideContextMenu();
@@ -1002,7 +961,22 @@ export function createSessionController(deps) {
     setEyeIcon(state.eyeGlobalOff);
   }
 
+  let globalDismissBound = false;
+  function bindGlobalDismiss() {
+    if (globalDismissBound) return;
+    globalDismissBound = true;
+    documentRef.addEventListener('click', onContextMenuDismiss);
+    windowRef.addEventListener('blur', onContextMenuDismiss);
+  }
+  function unbindGlobalDismiss() {
+    if (!globalDismissBound) return;
+    globalDismissBound = false;
+    documentRef.removeEventListener?.('click', onContextMenuDismiss);
+    windowRef.removeEventListener?.('blur', onContextMenuDismiss);
+  }
+
   function start() {
+    bindGlobalDismiss();
     if (history.isStarted()) return;
     identities.start();
     archive.start();
@@ -1010,6 +984,7 @@ export function createSessionController(deps) {
   }
 
   function stop() {
+    unbindGlobalDismiss();
     agentRing.stop();
     hideContextMenu();
     syncingAntigravity.clear();
@@ -1036,8 +1011,7 @@ export function createSessionController(deps) {
   });
   paintEye();
   bindProjectButton();
-  documentRef.addEventListener('click', onContextMenuDismiss);
-  windowRef.addEventListener('blur', onContextMenuDismiss);
+  bindGlobalDismiss();
 
   async function reopenSession(session) {
     if (!session) return false;
@@ -1102,14 +1076,7 @@ export function createSessionController(deps) {
         target.reviewParentId = reviewRec.parentId;
       }
     }
-    const provider = state.agentProviders?.get(target.provider || 'claude');
-    const canReview = Boolean(!target.temporary && !target.reviewParentId && !target.reviewContext && target.dir && onReview);
-    const canReviewFeedback = Boolean(target.reviewId && !target.deletionPending && onReviewFeedback);
-    const canDeleteReview = Boolean(target.reviewId && !target.temporary && onDeleteReview);
-    const canSyncAntigravity = Boolean(target.temporary && target.provider === 'antigravity' && identities.canSyncAntigravity(target.id));
-    const restrictedTemporary = Boolean(target.temporary && (!provider?.hasLocalRename || !antigravityRenameKey(target)));
-    const canRename = Boolean(!restrictedTemporary && !target.deletionPending && (provider?.hasLocalRename || provider?.hasRename !== false));
-    const canArchive = Boolean(!target.temporary && !target.deletionPending);
+    const { canReview, canReviewFeedback, canDeleteReview, canSyncAntigravity, canRename, canArchive } = sessionPermissions(target, { requireDirForReview: true });
     const parentSession = target.reviewParentId
       ? snapshot.find((item) => item.id === target.reviewParentId && !item.reviewContext) || null
       : null;

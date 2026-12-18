@@ -1,10 +1,5 @@
 package antigravity
 
-import (
-	"encoding/json"
-	"io"
-)
-
 func (p *Adapter) ClaimRuntimeClose(token, id string) bool {
 	p.mu.Lock()
 	r := p.runtimes[token]
@@ -16,19 +11,12 @@ func (p *Adapter) ClaimRuntimeClose(token, id string) bool {
 	defer r.refreshMu.Unlock()
 	// Hold a fresh snapshot's shared file lock through the claim. Busy, partial
 	// or unreadable snapshots cannot authorize closing from cached identity.
-	unlock, err := lockAntigravitySnapshot(r.snapshotPath, false)
+	snapshot, _, unlock, err := readLockedAntigravitySnapshot(r.snapshotPath)
 	if err != nil {
 		return false
 	}
 	defer unlock()
-	file, err := openAntigravitySnapshot(r.snapshotPath)
-	if err != nil {
-		return false
-	}
-	data, err := io.ReadAll(io.LimitReader(file, antigravitySnapshotLimit+1))
-	_ = file.Close()
-	var snapshot antigravitySnapshot
-	if err != nil || len(data) > antigravitySnapshotLimit || json.Unmarshal(data, &snapshot) != nil || snapshot.ConversationID != id {
+	if snapshot.ConversationID != id {
 		return false
 	}
 	p.mu.Lock()

@@ -83,7 +83,7 @@ func TestReviewAutoCloseCleanupAndExitCompleteBeforeNativeDeleteAndRestart(t *te
 	a.Shutdown(context.Background())
 	restarted := NewAppWithStore(s)
 	doc, err := restarted.LoadReviewState()
-	if err != nil || len(doc.Sessions) != 0 || len(restarted.GetOpenSessions()) != 0 {
+	if err != nil || len(doc.Sessions) != 0 || len(restarted.testOpenSessions()) != 0 {
 		t.Fatal(doc, err)
 	}
 }
@@ -159,7 +159,7 @@ func TestReviewAutoCloseCanceledWaitDoesNotDeleteOrLetRecoveryBypassCleanup(t *t
 	restarted := NewAppWithStore(s)
 	restarted.providers = a.providers
 	doc, err = restarted.LoadReviewState()
-	if err != nil || len(doc.Sessions) != 1 || len(doc.Deletions) != 0 || p.calls != 0 || len(restarted.GetOpenSessions()) != 0 {
+	if err != nil || len(doc.Sessions) != 1 || len(doc.Deletions) != 0 || p.calls != 0 || len(restarted.testOpenSessions()) != 0 {
 		t.Fatal(doc, err, p.calls)
 	}
 }

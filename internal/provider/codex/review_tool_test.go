@@ -16,7 +16,7 @@ func TestReviewToolNativeRegistrationAndCallback(t *testing.T) {
 	relay, wire := testRelay(t)
 	dialRelay(t, relay)
 	source.relay = relay
-	host := newNativeReferenceRuntime(p, source, relay)
+	host := newNativeReviewRuntime(p, source, relay)
 	defer host.Close()
 	raw := []byte(`{"id":1,"method":"thread/start","params":{}}`)
 	source.id = ""
@@ -29,7 +29,7 @@ func TestReviewToolNativeRegistrationAndCallback(t *testing.T) {
 		}
 		return reviewtool.Result{Status: "accepted"}
 	}
-	if data, err := host.client(raw); err != nil || !strings.Contains(string(data), "theone_review") || !strings.Contains(string(data), "submit_feedback") || !strings.Contains(string(data), "theone_threads") {
+	if data, err := host.client(raw); err != nil || !strings.Contains(string(data), "theone_review") || !strings.Contains(string(data), "submit_feedback") {
 		t.Fatal(string(data), err)
 	}
 	source.id = "01900000-0000-7000-8000-000000000099"

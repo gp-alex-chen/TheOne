@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 )
@@ -23,11 +22,6 @@ type Session struct {
 	Text   string
 	Name   string
 	IsSide bool
-}
-
-type project struct {
-	Name     string
-	Sessions []Session
 }
 
 var (
@@ -64,11 +58,6 @@ func decodeDir(enc string) string {
 		}
 	}
 	return simple
-}
-
-func parseSession(path, fallbackDir string) *Session {
-	s, _ := parseSessionDetailed(path, fallbackDir)
-	return s
 }
 
 func parseSessionDetailed(path, fallbackDir string) (*Session, error) {
@@ -189,52 +178,6 @@ func messageText(msg json.RawMessage) string {
 	return ""
 }
 
-func ScanAll() []*Session {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil
-	}
-	root := filepath.Join(home, ".claude", "projects")
-	// Compatibility helper: callers that need incremental caching and warning
-	// delivery should keep one Catalog instance, as App does.
-	return NewCatalog(root).Snapshot()
-}
-
-// groupSessions 按目录分组。组按目录名升序（不区分大小写）；
-// 组内会话按修改时间降序（最近使用在前，同刻按 ID 兜底保证稳定）。
-func groupSessions(list []*Session) []*project {
-	m := map[string]*project{}
-	var order []string
-	for _, s := range list {
-		p, ok := m[s.Dir]
-		if !ok {
-			p = &project{Name: s.Dir}
-			m[s.Dir] = p
-			order = append(order, s.Dir)
-		}
-		p.Sessions = append(p.Sessions, *s)
-	}
-	sort.Slice(order, func(i, j int) bool {
-		a, b := strings.ToLower(order[i]), strings.ToLower(order[j])
-		if a == b {
-			return order[i] < order[j]
-		}
-		return a < b
-	})
-	out := make([]*project, 0, len(order))
-	for _, k := range order {
-		p := m[k]
-		sort.SliceStable(p.Sessions, func(i, j int) bool {
-			if p.Sessions[i].Time.Equal(p.Sessions[j].Time) {
-				return p.Sessions[i].ID < p.Sessions[j].ID
-			}
-			return p.Sessions[i].Time.After(p.Sessions[j].Time)
-		})
-		out = append(out, p)
-	}
-	return out
-}
-
 // displayName 会话显示名：ai-title -> 首条消息摘要（≤48 字符）
 func DisplayName(s *Session) string {
 	if s.Name != "" {
@@ -249,18 +192,4 @@ func DisplayName(s *Session) string {
 		t = string(r[:48]) + "…"
 	}
 	return t
-}
-
-// leafLabel 项目组显示名：默认只显示末端目录名（项目名）；存在同名目录时
-// 追加父目录名消歧，避免 C:\a\app 与 D:\b\app 都显示成 "app"。
-// 完整路径在界面悬浮提示中展示。
-func leafLabel(dir string, count map[string]int) string {
-	leaf := filepath.Base(dir)
-	if count[leaf] > 1 {
-		parent := filepath.Base(filepath.Dir(dir))
-		if parent != "" && parent != "." && parent != leaf {
-			return leaf + " · " + parent
-		}
-	}
-	return leaf
 }

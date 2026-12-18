@@ -8,7 +8,7 @@
 - **跨 Agent 会话与项目管理**支持导入项目目录、收藏置顶、搜索、来源筛选与归档。侧栏与分屏快捷选择器按项目分组，同名项目用上级目录区分。组内会话和归档列表按「已打开优先 → 跨 Agent 更新时间倒序」排列，正常退出或更新后自动恢复已确认的会话。
 - **状态感知与系统提醒**：会话图标实时显示执行中、待审批/待输入、失败、中断与未读动态；Windows 任务栏支持待审批叹号与完成数量角标，并可在「设置 → 通知」接入自定义外部程序或外设灯。
 - **Token 用量与订阅额度**：窗格标题栏展示会话累计 Token 与请求/缓存明细；侧栏底部支持跟随当前会话或固定查看 Claude / Codex / Antigravity 订阅额度（Codex 支持按需查看和使用重置卡）。
-- **原生重命名与会话引用**：Claude / Codex 重命名直接同步原生历史（Antigravity 使用本地别名）；支持把已有 Codex 会话拖入新建 Codex 终端进行原生引用。
+- **原生重命名与会话引用**：Claude / Codex 重命名直接同步原生历史（Antigravity 使用本地别名）；支持在 Claude / Codex / Antigravity 之间任意互拖导出会话 Markdown 快照引用。
 - **独立会话审核**支持跨 Agent 审核、继续复审、保存常用要求、双向流光提示、报告版本确认和原生删除。当原会话是 Codex 时，可直接在 Antigravity 或新建的 Codex 审核会话中说「按刚才讨论的意见反馈给他」，由审核模型调用 [TheOne 回传接口](docs/session-review.md#在审核会话中直接回传)。
 - **外观、命令面板与在线更新**：支持日间/夜间 UI、8 套终端主题、动画总开关、`cmd` / `pwsh` 切换与 `Alt+X` 全局命令面板；应用内更新仅检查 GitHub Releases 的 `v*-wails` 正式版本（最新变更见 [v2.0.0 更新说明](docs/releases/v2.0.0-wails.md)）。
 
@@ -93,7 +93,7 @@ go run -tags "webview2 production devtools" .
 - [维护、架构与发版手册](docs/maintenance.md)：目录结构、数据流、状态文件、测试与 CI 发版规则
 - [Antigravity 接入说明](docs/antigravity.md)：安装、状态回调、ACP 历史、用量统计与恢复边界
 - [会话审核与交接闭环](docs/session-review.md)：发起审核、报告交付流光、继续复审与原生删除
-- [拖入会话引用](docs/session-references.md)：Codex 拖拽引用与动态工具说明
+- [拖入会话引用](docs/session-references.md)：Claude / Codex / Antigravity 跨 Agent 拖拽引用说明
 - [原生重命名](docs/native-rename.md)：Claude / Codex 原生重命名机制与依赖
 - [自定义通知程序](docs/custom-notifications.md) / [Magic Bay Light 接入](docs/magic-bay-notifications.md)：外部通知协议与外设灯示例
 - [历史版本更新说明](docs/releases)：按 tag 归档的中文发布日志

@@ -27,7 +27,3 @@ type ReviewMessageReceipt struct {
 type ReviewMessageSender interface {
 	SendReviewMessage(context.Context, string, string, string, func() error) (ReviewMessageReceipt, error)
 }
-
-type ReviewResumeVerifier interface {
-	VerifyReviewResume(context.Context, string, string) error
-}

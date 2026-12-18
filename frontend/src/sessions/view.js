@@ -1,4 +1,5 @@
-import { leafOf } from '../utils.js';
+import { dirIdentity, leafOf } from '../utils.js';
+import { providerDisplayName } from '../agents/capabilities.js';
 import { formatProjectUsage, formatProjectUsageTitle } from '../usage/format.js';
 import { paintProviderStatusIcon, renderProviderBadge } from './provider-icons.js';
 import { beginReferenceDrag, endReferenceDrag, isDraggableReferenceProvider } from './reference-drag.js';
@@ -12,25 +13,6 @@ import {
 } from './presentation.js';
 import { orderProjectGroups } from './order.js';
 import { mountReviewConnections, updateReviewConnections } from '../reviews/flow.js';
-
-export function dirIdentity(dir) {
-  if (typeof dir !== 'string') return '';
-  let normalized = dir.trim().replaceAll('\\', '/');
-  if (!normalized) return '';
-
-  const unc = normalized.startsWith('//');
-  normalized = unc
-    ? '//' + normalized.slice(2).replace(/\/+/g, '/')
-    : normalized.replace(/\/+/g, '/');
-  if (normalized === '/') return normalized;
-  if (/^[A-Za-z]:\/$/.test(normalized)) return normalized.toLowerCase();
-  normalized = normalized.replace(/\/+$/, '');
-  if (!normalized) return '/';
-  if (/^[A-Za-z]:\//.test(normalized) || normalized.startsWith('//')) {
-    return normalized.toLowerCase();
-  }
-  return normalized;
-}
 
 function projectUsage(usageByProject, dir, identity = dirIdentity(dir)) {
   if (!usageByProject || typeof usageByProject.get !== 'function') return undefined;
@@ -128,6 +110,7 @@ export function renderSessionList({
   usageByProject = new Map(),
   forceExpanded = false,
   projectStats = projectNavigationStats(list, state, { identify: dirIdentity, classify: id => agentController.classifyAgent(id) }),
+  skipPresentation = false,
 }) {
   for (const session of list) {
     state.sessionNames.set(session.id, session.name);
@@ -234,7 +217,7 @@ export function renderSessionList({
     listRoot.appendChild(group);
   }
   mountReviewConnections({ listRoot, state, agentController });
-  updateNavigationPresentation({ listRoot, state, agentController, projectStats });
+  if (!skipPresentation) updateNavigationPresentation({ listRoot, state, agentController, projectStats });
 }
 
 export function updateNavigationPresentation({ listRoot, state, agentController, projectStats, historyIncomplete = false }) {
@@ -312,7 +295,7 @@ function renderSessionRow({
 }) {
   const item = el('div', 'session-item');
   const provider = session.provider || 'claude';
-  const providerName = state.agentProviders?.get(provider)?.name || provider[0].toUpperCase() + provider.slice(1);
+  const providerName = providerDisplayName(state, provider);
   item.dataset.id = session.id;
   item.dataset.provider = provider;
   item.dataset.name = session.name || '';

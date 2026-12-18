@@ -21,6 +21,25 @@ export function leafOf(dir) {
   return parts[parts.length - 1] || dir;
 }
 
+export function dirIdentity(dir) {
+  if (typeof dir !== 'string') return '';
+  let normalized = dir.trim().replaceAll('\\', '/');
+  if (!normalized) return '';
+
+  const unc = normalized.startsWith('//');
+  normalized = unc
+    ? '//' + normalized.slice(2).replace(/\/+/g, '/')
+    : normalized.replace(/\/+/g, '/');
+  if (normalized === '/') return normalized;
+  if (/^[A-Za-z]:\/$/.test(normalized)) return normalized.toLowerCase();
+  normalized = normalized.replace(/\/+$/, '');
+  if (!normalized) return '/';
+  if (/^[A-Za-z]:\//.test(normalized) || normalized.startsWith('//')) {
+    return normalized.toLowerCase();
+  }
+  return normalized;
+}
+
 export function clampProgress(value) {
   return Math.max(0, Math.min(100, Number(value) || 0));
 }

@@ -1,7 +1,7 @@
 import {isLiveTerminal} from './identity.js';
 import {sessionTimestamp} from './order.js';
 import {pairPendingSessions, terminalForSession} from './pairing.js';
-import {dirIdentity} from './view.js';
+import {dirIdentity} from '../utils.js';
 
 export function createSessionIdentities({
   state, backend, terminalController, paneController, setStatus, onPair, onAntigravitySyncNeeded, nowFn = Date.now,

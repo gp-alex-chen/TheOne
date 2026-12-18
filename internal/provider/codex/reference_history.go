@@ -11,6 +11,18 @@ import (
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
 )
 
+type ReferenceText struct {
+	Role   string `json:"role"`
+	Text   string `json:"text"`
+	TurnID string `json:"turnId,omitempty"`
+}
+
+type ReferencePage struct {
+	Messages   []ReferenceText `json:"messages"`
+	NextCursor *string         `json:"nextCursor"`
+	Truncated  bool            `json:"truncated"`
+}
+
 func (c *RPC) ReadConversation(parent context.Context, id, cursor string) (ReferencePage, error) {
 	if err := provider.ValidateRef(provider.SessionRef{Provider: provider.Codex, ID: id}); err != nil {
 		return ReferencePage{}, err

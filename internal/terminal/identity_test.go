@@ -135,3 +135,38 @@ func TestCloseAllOptionsCaptureRequiresSaveFirstAndSnapshotWork(t *testing.T) {
 		t.Fatal("extra entries alone recreated a snapshot", err, captures, saves)
 	}
 }
+
+func TestWhileIdentityCurrentSerializesWithKillAndReplacement(t *testing.T) {
+	m := NewManagerWithStart(Callbacks{}, func([]string) error { return nil }, func(string, string, int, int, []string) (Pty, error) {
+		return &fakePty{read: make(chan struct{})}, nil
+	})
+	t.Cleanup(m.CloseAll)
+	if err := m.Start("rev-1", "fixture", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t1, ok := m.CaptureIdentity("rev-1")
+	if !ok {
+		t.Fatal("expected live identity ticket")
+	}
+	called := 0
+	if !m.WhileIdentityCurrent(t1, func() { called++ }) || called != 1 {
+		t.Fatalf("live ticket rejected: called=%d", called)
+	}
+	m.Kill("rev-1")
+	if m.WhileIdentityCurrent(t1, func() { called++ }) || called != 1 {
+		t.Fatalf("killed ticket ran callback: called=%d", called)
+	}
+	if err := m.Start("rev-1", "fixture", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	t2, ok := m.CaptureIdentity("rev-1")
+	if !ok || t2 == t1 {
+		t.Fatalf("expected distinct replacement ticket: t1=%+v t2=%+v ok=%v", t1, t2, ok)
+	}
+	if m.WhileIdentityCurrent(t1, func() { called++ }) || called != 1 {
+		t.Fatalf("replaced ticket ran callback: called=%d", called)
+	}
+	if !m.WhileIdentityCurrent(t2, func() { called++ }) || called != 2 {
+		t.Fatalf("replacement ticket rejected: called=%d", called)
+	}
+}

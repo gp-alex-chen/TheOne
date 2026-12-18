@@ -151,12 +151,6 @@ func (r *ptyRef) naturalExitInfo() ExitInfo {
 	return r.exitInfo
 }
 
-func (r *ptyRef) Closed() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.closed
-}
-
 // Alive reports whether the child process has neither exited nor been closed.
 // During post-exit output draining, Alive is false while Closed remains false
 // so readLoop can finish draining trailing output without keeping the terminal
@@ -878,7 +872,10 @@ func (m *Manager) newOutputBatcher(token string) *outputBatcher {
 }
 
 func (m *Manager) readLoop(token string, r *ptyRef) {
-	batcher := r.attachBatcher(m.newOutputBatcher(token))
+	batcher := r.batcher
+	if batcher == nil {
+		batcher = r.attachBatcher(m.newOutputBatcher(token))
+	}
 	go func() {
 		buf := make([]byte, 16384)
 		for {
@@ -962,6 +959,22 @@ func (m *Manager) IdentityCurrent(ticket IdentityTicket) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return ticket.manager == m && ticket.runtime != nil && m.terms[ticket.token] == ticket.runtime && ticket.runtime.Alive()
+}
+
+// WhileIdentityCurrent invokes fn while holding lifecycleMu if and only if
+// ticket still refers to the currently alive terminal instance. Because Start,
+// Kill, CloseAll and natural-exit teardown serialize on lifecycleMu, fn cannot
+// interleave with closing or replacing that exact terminal instance.
+func (m *Manager) WhileIdentityCurrent(ticket IdentityTicket, fn func()) bool {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	if !m.IdentityCurrent(ticket) {
+		return false
+	}
+	if fn != nil {
+		fn()
+	}
+	return true
 }
 
 // IdentityBound requires an explicit, successfully persisted binding. The

@@ -221,11 +221,8 @@ export function createSessionHistory({
 
   async function readHistory(ids, readStartupHistory = null, onResult = null, fresh = false) {
     const listByProvider = fresh ? backend.RefreshSessionsForProviders ?? backend.ListSessionsForProviders : backend.ListSessionsForProviders;
-    // Older wrappers retain their combined request contract. The current
-    // boundary supports isolated requests with a single frontend run owner.
-    if (typeof backend.BeginSessionRestore !== 'function' || typeof listByProvider !== 'function') {
-      const response = typeof listByProvider === 'function' ? await listByProvider(ids) : await backend.ListSessions();
-      const result = historyResponse(response, ids);
+    if (typeof backend.BeginSessionRestore !== 'function') {
+      const result = historyResponse(await listByProvider(ids), ids);
       await onResult?.(result, ids);
       return result;
     }

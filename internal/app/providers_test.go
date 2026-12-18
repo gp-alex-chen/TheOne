@@ -54,7 +54,7 @@ func TestSharedProviderShutdownPersistStartupRestore(t *testing.T) {
 		if a.terms.IsRunning(key) {
 			t.Error("server closed before terminal snapshot/close")
 		}
-		if got := a.GetOpenSessions(); !reflect.DeepEqual(got, []string{key}) {
+		if got := a.testOpenSessions(); !reflect.DeepEqual(got, []string{key}) {
 			t.Errorf("identity not persisted: %v", got)
 		}
 	}
@@ -66,7 +66,7 @@ func TestSharedProviderShutdownPersistStartupRestore(t *testing.T) {
 	if p.begin != 2 {
 		t.Fatal("service lifecycle not restarted")
 	}
-	if _, err := a.StartSession(a.GetOpenSessions()[0], dir); err != nil {
+	if _, err := a.StartSession(a.testOpenSessions()[0], dir); err != nil {
 		t.Fatal(err)
 	}
 	a.Shutdown(context.Background())
@@ -90,7 +90,7 @@ func TestSharedProviderUpdateClosesAfterPersistenceAndReopensOnFailure(t *testin
 		if a.terms.IsRunning(key) {
 			t.Error("service closed before PTY")
 		}
-		if got := a.GetOpenSessions(); !reflect.DeepEqual(got, []string{key}) {
+		if got := a.testOpenSessions(); !reflect.DeepEqual(got, []string{key}) {
 			t.Errorf("update did not persist identity: %v", got)
 		}
 	}
@@ -104,7 +104,7 @@ func TestSharedProviderUpdateClosesAfterPersistenceAndReopensOnFailure(t *testin
 	if !errors.Is(err, failure) || p.begin != 1 {
 		t.Fatalf("failed update did not reopen service lifecycle: %v %d", err, p.begin)
 	}
-	if _, err := a.StartSession(a.GetOpenSessions()[0], dir); err != nil {
+	if _, err := a.StartSession(a.testOpenSessions()[0], dir); err != nil {
 		t.Fatal(err)
 	}
 	a.Shutdown(context.Background())
@@ -154,14 +154,14 @@ func TestCodexHistoryAndLocalMutationsStaySeparateFromClaude(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := "codex:" + id
-	list := a.ListSessions()
+	list := a.testListSessions()
 	if len(list) != 1 || list[0].ID != key || list[0].Provider != "codex" || list[0].RawID != id || list[0].Name != "Native Codex title" {
 		t.Fatalf("list: %#v", list)
 	}
 	if err := a.DeleteSession(key); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.ListSessions()) != 0 || len(a.ListHiddenSessions()) != 1 {
+	if len(a.testListSessions()) != 0 || len(a.testListHiddenSessions()) != 1 {
 		t.Fatal("local hide failed")
 	}
 	st, err := store.Load()
@@ -171,7 +171,7 @@ func TestCodexHistoryAndLocalMutationsStaySeparateFromClaude(t *testing.T) {
 	if err := a.UnhideSession(key); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.ListSessions()) != 1 {
+	if len(a.testListSessions()) != 1 {
 		t.Fatal("local restore failed")
 	}
 	if got := a.GetUsageSummary(key, `C:\work`); got.SessionFound || got.ProjectFound || len(got.Warnings) == 0 {
@@ -197,10 +197,10 @@ func TestMixedProviderShutdownPersistStartupRestore(t *testing.T) {
 	installTestCodex(restored, fakeCodexHistory{})
 	var commands []string
 	restored.launch.startPTYFn = func(_, cmd, _ string) error { commands = append(commands, cmd); return nil }
-	if !reflect.DeepEqual(restored.GetOpenSessions(), keys) {
-		t.Fatalf("persisted: %v", restored.GetOpenSessions())
+	if !reflect.DeepEqual(restored.testOpenSessions(), keys) {
+		t.Fatalf("persisted: %v", restored.testOpenSessions())
 	}
-	for _, key := range restored.GetOpenSessions() {
+	for _, key := range restored.testOpenSessions() {
 		if _, err := restored.StartSession(key, `C:\work`); err != nil {
 			t.Fatal(err)
 		}

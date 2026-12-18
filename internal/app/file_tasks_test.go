@@ -28,8 +28,16 @@ func (p *fileTaskProvider) PrepareLaunch(context.Context, provider.OpenRequest) 
 	return provider.LaunchSpec{}, errors.New("file tasks must never start a terminal")
 }
 
-func (p *fileTaskProvider) Descriptor() provider.Descriptor { return provider.Descriptor{ID: p.kind} }
-func (p *fileTaskProvider) ValidateSessionID(string) error  { return nil }
+func (p *fileTaskProvider) Descriptor() provider.Descriptor {
+	mode := "rpc"
+	if p.kind == provider.Antigravity {
+		mode = "terminal_guarded"
+	} else if p.kind == provider.Claude {
+		mode = "manual"
+	}
+	return provider.Descriptor{ID: p.kind, FileSendMode: mode}
+}
+func (p *fileTaskProvider) ValidateSessionID(string) error { return nil }
 func (p *fileTaskProvider) Status(context.Context) ([]agent.AgentInfo, error) {
 	return []agent.AgentInfo{{SessionID: p.id, RuntimeToken: p.token, Cwd: p.dir, State: p.state}}, nil
 }

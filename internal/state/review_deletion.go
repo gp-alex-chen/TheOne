@@ -1,10 +1,6 @@
 package state
 
-import (
-	"encoding/json"
-	"errors"
-	"path/filepath"
-)
+import "errors"
 
 type ReviewDeletion struct {
 	ReviewID string `json:"reviewId"`
@@ -72,7 +68,6 @@ func (s *Store) FinishReviewDeletion(id, target string) error {
 			}
 		}
 		doc.Sessions = records
-		cancelQueuedReviewFeedback(doc, id)
 		ops := doc.Deletions[:0]
 		for _, op := range doc.Deletions {
 			if op.ReviewID != id {
@@ -103,21 +98,15 @@ func (s *Store) ForgetSessionReferences(id string) error {
 func (s *Store) ForgetOpenSession(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var doc struct {
-		IDs []string `json:"ids"`
-	}
-	if _, err := loadJSON(s.openPath(), &doc); err != nil {
+	ids, _, err := s.loadOpenLocked()
+	if err != nil {
 		return err
 	}
-	out := []string{}
-	for _, v := range doc.IDs {
+	out := make([]string, 0, len(ids))
+	for _, v := range ids {
 		if v != id {
 			out = append(out, v)
 		}
 	}
-	data, err := json.Marshal(map[string][]string{"ids": out})
-	if err != nil {
-		return err
-	}
-	return atomicWrite(filepath.Join(s.dir, "open-sessions.json"), data)
+	return s.saveOpenLocked(out)
 }

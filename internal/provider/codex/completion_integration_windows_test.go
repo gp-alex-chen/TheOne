@@ -16,8 +16,66 @@ import (
 	"testing"
 	"time"
 
+	"github.com/UserExistsError/conpty"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 )
+
+type nativePreviewTerminal struct {
+	spec   provider.LaunchSpec
+	pty    *conpty.ConPty
+	output *integrationDiagnostics
+}
+
+func (t *nativePreviewTerminal) Close() { t.pty.Close(); t.spec.Close() }
+
+func startNativePreviewTerminal(t *testing.T, ctx context.Context, live *Live, env []string, req provider.OpenRequest, changed chan<- struct{}, configure ...func(*preparedLaunch)) *nativePreviewTerminal {
+	t.Helper()
+	prepared, err := live.prepareLaunch(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, configureSpec := range configure {
+		configureSpec(&prepared)
+	}
+	spec := prepared.spec
+	childEnv := []string{}
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		if !strings.EqualFold(key, "PATH") && !strings.EqualFold(key, "TERM") {
+			childEnv = append(childEnv, entry)
+		}
+	}
+	childEnv = append(childEnv, spec.Env...)
+	childEnv = append(childEnv, "TERM=xterm-256color")
+	pty, err := conpty.Start("cmd /d /c codex "+strings.Join(spec.Args, " "), conpty.ConPtyWorkDir(req.Dir), conpty.ConPtyDimensions(120, 35), conpty.ConPtyEnv(childEnv))
+	if err != nil {
+		spec.Close()
+		t.Fatal(err)
+	}
+	terminal := &nativePreviewTerminal{spec, pty, &integrationDiagnostics{}}
+	go func() {
+		buf := make([]byte, 8192)
+		for {
+			n, err := pty.Read(buf)
+			if err != nil {
+				return
+			}
+			terminal.output.Write(buf[:n])
+			text := string(buf[:n])
+			if strings.Contains(text, "\x1b[6n") {
+				pty.Write([]byte("\x1b[1;1R"))
+			}
+			if strings.Contains(text, "\x1b[c") {
+				pty.Write([]byte("\x1b[?1;2c"))
+			}
+			select {
+			case changed <- struct{}{}:
+			default:
+			}
+		}
+	}()
+	return terminal
+}
 
 // Run one user turn and wait for the native TUI's real title-generation
 // turn to finish too. The final sidebar status must still describe the user
@@ -67,7 +125,12 @@ func TestCodexCompletedUserTurnRemainsIdleAfterNativeTitleIntegration(t *testing
 				Turn     struct{ Status string }
 			}
 			json.Unmarshal(msg.Params, &params)
-			o := live.referenceSource("completion-fixture")
+			live.mu.Lock()
+			o := live.records["completion-fixture"]
+			live.mu.Unlock()
+			if o == nil {
+				return
+			}
 			o.mu.Lock()
 			foreign := o.id != "" && params.ThreadID != o.id
 			o.mu.Unlock()

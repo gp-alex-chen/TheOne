@@ -2,7 +2,7 @@ import { paintProviderStatusIcon } from '../sessions/provider-icons.js';
 import { terminalForSession } from '../sessions/pairing.js';
 import { sessionPresentation, sidebarIndicator, paintSessionIndicator, syncSessionRowTitle } from '../sessions/presentation.js';
 import { updateReviewConnections } from '../reviews/flow.js';
-import {providerCapabilities} from './capabilities.js';
+import {providerCapabilities, providerDisplayName} from './capabilities.js';
 
 const BUSY_STATES = new Set(['working', 'queued']);
 
@@ -189,7 +189,7 @@ export function createAgentController(deps) {
 
   function describeBadge(badge, description) {
     const provider = badge.dataset.provider || state.sessionProviders.get(badge.dataset.id) || 'claude';
-    const name = state.agentProviders.get(provider)?.name || provider[0].toUpperCase() + provider.slice(1);
+    const name = providerDisplayName(state, provider);
     const note = providerCapabilities(state, provider).temporarySessionNote;
     badge.title = name + ' · ' + description + (badge.dataset.temporary === 'true' && note ? ' · ' + note : '');
     badge.setAttribute('role', 'img');
@@ -308,14 +308,6 @@ export function createAgentController(deps) {
 
     renderUnreadMarks();
     refreshFoldState?.();
-    repaintAllBadges();
-  }
-
-  function repaintAllBadges() {
-    if (!listRoot) return;
-    for (const badge of listRoot.querySelectorAll('.badge')) {
-      repaintBadge(badge);
-    }
   }
 
   async function refreshAgents() {

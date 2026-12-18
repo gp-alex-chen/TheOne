@@ -45,7 +45,7 @@ func (a *App) newProviderRegistry(withCodex bool) *provider.Registry {
 	})
 	if withCodex {
 		lookup := func(name string) (string, error) { return a.lookPath(name) }
-		codex := codexprovider.NewSharedLive(lookup, nil, a.store)
+		codex := codexprovider.NewSharedLive(lookup, nil)
 		codex.SetEventSink(a.acceptProviderEvent)
 		_ = r.Register(codex)
 		userSettings := ""

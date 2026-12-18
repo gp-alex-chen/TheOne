@@ -24,16 +24,11 @@ TheOne 支持在 **Claude / Codex / Antigravity** 三家 Agent 之间任意互�
 - **结构与体积控制**：快照包含元信息头（Agent、会话 ID、原项目目录、导出时间、导出范围）、**对话轮次目录**与按轮组织的 `## 第 K 轮` 正文；单条消息上限 16 KiB，正文总预算 160 KiB，超长会话自动保留首部（约 25%）与尾部（约 75%）核心轮次并在正文显式标注省略轮次范围，同时在顶部目录保留完整话题脉络。再次拖入同一会话会覆盖刷新快照为最新内容。
 - **文件系统与终端安全**：目标项目目录由后端从存活终端 `terminal.Manager.Dir(token)` 权威取得；写入通过 `reviewfs.WriteRef` 的 Windows 相对句柄与 `OBJ_DONT_REPARSE` 校验，拒绝 `.theone`、`.theone/refs` 或目标文件的符号链接/联接点重定向；插入草稿的文本严格过滤控制字符与换行，防止终端序列注入，且复用既有的晚到响应保护（目标终端关闭、切换或身份变化时丢弃粘贴）。
 
----
-
-## 附：Codex 原生动态工具后端能力（`ReferenceCodexSession`）
-
-后端仍保留了针对 Codex 0.162.0 官方 app-server 动态工具命名空间 `theone_threads`（`list_references` / `read_thread` / `send_message_to_thread`）及 `ReferenceCodexSession(token, key)` 能力与回归测试；前端拖入交互已统一采用上述三家一致的 Markdown 快照路径。
+## 验证
 
 回归测试使用临时目录、伪造历史与合成凭据，不读取真实用户会话，也不调用外部模型：
 
 ```powershell
 go test ./internal/reviewfs ./internal/terminal ./internal/provider/... ./internal/app ./internal/state
 npm test --prefix frontend
-go test -tags integration ./internal/provider/... -run 'TestCodexReferenceNativeDeliveryIntegration|TestCodexNativeTools|TestNativeToolSends|TestCodexShared' -count=1 -timeout=120s
 ```

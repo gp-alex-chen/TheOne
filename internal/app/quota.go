@@ -9,7 +9,8 @@ import (
 // GetAccountQuota reads the CLI's current login, independently of history and
 // token totals. The frontend selects the provider from the focused terminal.
 func (a *App) GetAccountQuota(id string, force bool) (provider.QuotaSnapshot, error) {
-	if _, err := a.providers.Lookup(provider.ID(id)); err != nil {
+	p, err := a.providers.Lookup(provider.ID(id))
+	if err != nil {
 		return provider.QuotaSnapshot{}, err
 	}
 	a.lifecycle.mu.Lock()
@@ -22,10 +23,9 @@ func (a *App) GetAccountQuota(id string, force bool) (provider.QuotaSnapshot, er
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if provider.ID(id) == provider.Antigravity {
-		// A local observation already has its own collection time and lifetime.
-		// Do not hide new callbacks or closed terminals behind account caching.
-		return a.providers.AccountQuota(ctx, provider.Antigravity)
+	if p.Descriptor().QuotaPush {
+		// Push-driven local observations carry their own collection time and lifetime.
+		return a.providers.AccountQuota(ctx, provider.ID(id))
 	}
 	return a.quotaCache.Read(ctx, provider.ID(id), force), nil
 }

@@ -10,17 +10,9 @@ import (
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
 )
 
-// SetHistoryChanged installs the catalog callback before the provider is used.
-func (p *Live) SetHistoryChanged(changed func()) {
-	p.historyChanged = changed
-}
-
 func (p *Live) notifyHistoryChanged() {
 	p.invalidateHistory()
 	p.emit(provider.Event{Kind: provider.EventHistoryChanged})
-	if p.historyChanged != nil {
-		p.historyChanged()
-	}
 }
 
 // Watch this app-server generation. A later history query or terminal launch

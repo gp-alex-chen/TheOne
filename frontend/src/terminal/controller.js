@@ -1,9 +1,5 @@
 import { b64ToBytes, bytesToB64 } from '../utils.js';
-import {
-  DEFAULT_TERMINAL_FONT_SIZE,
-  TERMINAL_FONT_SIZE_STEP,
-  normalizeTerminalFontSize,
-} from './options.js';
+import { normalizeTerminalFontSize } from './options.js';
 import { peekReferenceDrag, takeReferenceDrag, referenceText } from '../sessions/reference-drag.js';
 import { createPathLinkProvider, createTerminalLinkHandler } from './path-links.js';
 import { createPathMenu } from './path-menu.js';
@@ -45,7 +41,6 @@ export function createTerminalController(deps) {
   const fontFitTargets = new Set();
   const launching = new Map();
   const earlyExits = new Map();
-  const legacyVisibility = deps.layoutManaged !== true;
   const pathMenu = documentRef?.body && typeof backend.OpenTerminalPath === 'function'
     ? createPathMenu(documentRef, backend.OpenTerminalPath, setStatus, (text) => clipboardWriter(text), workspaceRoot)
     : null;
@@ -111,10 +106,6 @@ export function createTerminalController(deps) {
       setStatus?.('复制失败: ' + error, 'warn');
       return false;
     }
-  }
-
-  function stepFontSize(delta) {
-    return applyFontSize(delta === 0 ? DEFAULT_TERMINAL_FONT_SIZE : getFontSize() + delta);
   }
 
   function attachScrollOverlay(session) {
@@ -607,12 +598,6 @@ export function createTerminalController(deps) {
         void copySelectionFromTerm(session);
         return false;
       }
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && (event.key === '=' || event.key === '+' || event.key === '-' || event.key === '0')) {
-        event.preventDefault();
-        event.stopPropagation?.();
-        stepFontSize(event.key === '0' ? 0 : event.key === '-' ? -TERMINAL_FONT_SIZE_STEP : TERMINAL_FONT_SIZE_STEP);
-        return false;
-      }
       if ((event.ctrlKey || event.metaKey) && key === 'v') {
         event.preventDefault();
         pasteIntoTerm(session);
@@ -663,26 +648,7 @@ export function createTerminalController(deps) {
   }
 
   function activate(token) {
-    const session = state.terminals.get(token);
-    if (!session) return;
-    if (!legacyVisibility) {
-      focusSession(token);
-      return;
-    }
-    state.activeToken = token;
-    if (legacyVisibility) {
-      for (const [currentToken, current] of state.terminals) {
-        const visible = currentToken === token;
-        if (!visible) pathMenu?.close(current);
-        current.host.classList.toggle('active', visible);
-        current.visible = visible;
-      }
-    }
-    state.unreadSessions.delete(token);
-    onActivate?.(token);
-    if (!session.term) makeTerminal(session);
-    fitAndSync(session);
-    session.term.focus();
+    focusSession(token);
   }
 
   function focusSession(token, options = {}) {
@@ -706,18 +672,6 @@ export function createTerminalController(deps) {
     disposeDetachedSession(session);
   }
 
-  function pickNextAfter(token) {
-    const remaining = [...state.terminals.keys()];
-    if (state.activeToken !== token) return;
-    if (remaining.length) {
-      activate(remaining[remaining.length - 1]);
-    } else {
-      state.activeToken = null;
-      onActivate?.(null);
-      setStatus?.('未运行 — 点击左侧会话恢复，或点分组行的新建会话按钮', '');
-    }
-  }
-
   function clearNewMapping(token) {
     const real = state.newToReal.get(token);
     if (real) {
@@ -739,7 +693,6 @@ export function createTerminalController(deps) {
     clearNewMapping(token);
     if (!session) return;
     disposeSession(token);
-    if (legacyVisibility) pickNextAfter(token);
   }
 
   function resizeVisible(tokens = null) {
@@ -837,7 +790,6 @@ export function createTerminalController(deps) {
       state.realToNew.delete(real);
       if (!exitInfo.abnormal || !session) {
         disposeSession(token);
-        if (legacyVisibility) pickNextAfter(token);
         onExit?.(token);
         return;
       }
@@ -855,7 +807,6 @@ export function createTerminalController(deps) {
       }
       if (!exitInfo.abnormal) {
         disposeSession(token);
-        if (legacyVisibility) pickNextAfter(token);
         onExit?.(token);
         return;
       }
@@ -925,7 +876,6 @@ export function createTerminalController(deps) {
     mountSession,
     notifyCommittedExit,
     openTab,
-    pasteIntoTerm,
     focusSession,
     refreshExitBanner,
     resizeActive,

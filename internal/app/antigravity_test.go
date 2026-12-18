@@ -66,7 +66,7 @@ func TestAntigravityStartsWithStalePathReportsStatusAndDoesNotPersistUnverifiedI
 		t.Fatal("unverified resume accepted")
 	}
 	a.Shutdown(context.Background())
-	if got := a.GetOpenSessions(); len(got) != 0 {
+	if got := a.testOpenSessions(); len(got) != 0 {
 		t.Fatalf("unverified native ID persisted: %v", got)
 	}
 	if _, err := os.Stat(filepath.Dir(snapshot)); !os.IsNotExist(err) {
@@ -142,7 +142,7 @@ func TestAntigravityKnownHistoryShutdownPersistStartupAndManualReopen(t *testing
 	if _, err := a.StartSession(key, root); err != nil {
 		t.Fatal("same unbound native runtime was mistaken for a switched session", err)
 	}
-	if got := a.GetOpenSessions(); len(got) != 0 {
+	if got := a.testOpenSessions(); len(got) != 0 {
 		t.Fatal("canonical token briefly persisted", got)
 	}
 	var snapshot string
@@ -179,7 +179,7 @@ func TestAntigravityKnownHistoryShutdownPersistStartupAndManualReopen(t *testing
 		t.Fatal(err)
 	}
 	restarted.Shutdown(context.Background())
-	if len(restarted.GetOpenSessions()) != 0 {
+	if len(restarted.testOpenSessions()) != 0 {
 		t.Fatal("manual reopen unexpectedly entered automatic restore list")
 	}
 }
@@ -298,7 +298,7 @@ func TestAntigravityClosingDuringHistoryPreflightCannotStartOrphanTerminal(t *te
 			t.Fatal("canceled launch leaked runtime", entry.Name())
 		}
 	}
-	if len(a.GetOpenSessions()) != 0 {
+	if len(a.testOpenSessions()) != 0 {
 		t.Fatal("canceled launch persisted")
 	}
 }
@@ -472,7 +472,7 @@ func TestAntigravityReopenWaitsForCanceledPreparationCleanup(t *testing.T) {
 		t.Fatal("replacement did not acquire the cleaned runtime", err)
 	}
 	a.TermKill(key)
-	if p.owned.Load() || len(a.GetOpenSessions()) != 0 {
+	if p.owned.Load() || len(a.testOpenSessions()) != 0 {
 		t.Fatal("replacement resource leaked or entered recovery")
 	}
 }
@@ -481,7 +481,10 @@ func TestAntigravityQueuedReplacementsRemainCancellableAndDoNotAffectOtherTokens
 	a, _, _, _ := testApp(t)
 	begin := func(token string) *pendingAgentLaunch {
 		t.Helper()
-		pending, err := a.beginAgentLaunch(token, context.Background())
+		a.lifecycle.mu.Lock()
+		gen := a.lifecycle.id
+		a.lifecycle.mu.Unlock()
+		pending, err := a.beginAgentLaunchForSession(token, context.Background(), gen, "")
 		if err != nil {
 			t.Fatal(err)
 		}

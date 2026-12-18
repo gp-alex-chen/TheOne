@@ -2,12 +2,6 @@ package provider
 
 import "context"
 
-type SessionReference struct {
-	Reference string `json:"reference"`
-	SessionID string `json:"sessionId"`
-	Name      string `json:"name"`
-}
-
 // ConversationMessage is one normalized plain-text message ("user" or
 // "assistant") extracted locally from an agent's official native history.
 type ConversationMessage struct {

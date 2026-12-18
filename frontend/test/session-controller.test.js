@@ -53,12 +53,38 @@ function makeFixture(options = {}) {
     removeEventListener: (name, handler) => { if (windowListeners.get(name) === handler) windowListeners.delete(name); },
   };
   const terminals = new Map();
+  const stagedLaunches = new Map();
+  state.agentProviders = new Map([['claude', { id: 'claude', name: 'Claude', hasStatus: true, hasUsage: true, newSessionRestorable: true }]]);
   const terminalController = {
     openTab(token, name) {
       const terminal = { token, labelText: name, exited: false };
       terminals.set(token, terminal);
       state.terminals.set(token, terminal);
       return terminal;
+    },
+    beginLaunch(token, name, metadata = {}) {
+      state.closedTokens.delete(token);
+      const staged = { token, labelText: name, exited: false, ...metadata };
+      stagedLaunches.set(token, staged);
+      return staged;
+    },
+    isLaunchActive(token, staged) {
+      return Boolean(staged) && stagedLaunches.get(token) === staged;
+    },
+    abortLaunch(token, staged) {
+      if (stagedLaunches.get(token) === staged) {
+        stagedLaunches.delete(token);
+        terminalController.aborted.push(token);
+      }
+    },
+    aborted: [],
+    commitLaunch(token, staged) {
+      if (!staged || stagedLaunches.get(token) !== staged) return null;
+      stagedLaunches.delete(token);
+      if (state.terminals.has(token)) terminalController.disposeSession(token);
+      terminals.set(token, staged);
+      state.terminals.set(token, staged);
+      return staged;
     },
     activate(token) { terminalController.activations.push(token); },
     activations: [],
@@ -69,6 +95,8 @@ function makeFixture(options = {}) {
     },
     disposed: [],
     closeTab(token) {
+      state.closedTokens.add(token);
+      stagedLaunches.delete(token);
       terminalController.closeChecks?.(token);
       terminals.delete(token);
       state.terminals.delete(token);
@@ -98,30 +126,42 @@ function makeFixture(options = {}) {
   const projectResults = options.projectResults || [[]];
   const favoriteResults = options.favoriteResults || [[]];
   const backend = {
-    ListSessions: async () => {
+    ListSessionsForProviders: options.ListSessionsForProviders || (async (ids) => {
       listCalls.push(true);
       if (options.listWait) return options.listWait;
       const result = listResults[Math.min(listIndex++, listResults.length - 1)];
       if (result instanceof Error) throw result;
-      return result;
-    },
-    ListHiddenSessions: options.ListHiddenSessions || (async () => []),
-    ListSessionsForProviders: options.ListSessionsForProviders,
+      return { sessions: result, succeededProviders: ids, warnings: [] };
+    }),
     RefreshSessionsForProviders: options.RefreshSessionsForProviders,
-    ListHiddenSessionsForProviders: options.ListHiddenSessionsForProviders,
+    ListHiddenSessionsForProviders: options.ListHiddenSessionsForProviders || (async (ids) => {
+      const rows = options.ListHiddenSessions ? await options.ListHiddenSessions() : [];
+      return Array.isArray(rows) ? { sessions: rows, succeededProviders: ids, warnings: [] } : rows;
+    }),
     RenameSession: options.RenameSession || (async () => {}),
     DeleteSession: options.DeleteSession || (async () => {}),
     UnhideSession: async () => {},
     StartSession: options.StartSession || (async () => {}),
-	TermKill: options.TermKill,
-    StartNew: options.StartNew || (async () => 'new-1'),
-    StartNewAgent: options.StartNewAgent,
+    TermKill: options.TermKill,
+    StartNewAgent: options.StartNewAgent || (async (provider, dir) => {
+      if (provider === 'claude' && options.StartNew) return options.StartNew(dir);
+      return provider === 'claude' ? 'new-1' : `new-${provider}-1`;
+    }),
     ListAgentProviders: options.ListAgentProviders,
     AdoptSession: options.AdoptSession || (async (token, realId) => {
       adoptionCalls.push([token, realId]);
     }),
-    GetOpenSessions: options.GetOpenSessions || (async () => { openCalls.push(true); return []; }),
-    GetOpenSessionRefs: options.GetOpenSessionRefs,
+    GetOpenSessionRefs: options.GetOpenSessionRefs || (async () => {
+      if (options.GetOpenSessions) {
+        const ids = await options.GetOpenSessions();
+        return ids.map(id => ({
+          id,
+          provider: id.startsWith('codex:') ? 'codex' : id.startsWith('antigravity:') ? 'antigravity' : 'claude',
+        }));
+      }
+      openCalls.push(true);
+      return [];
+    }),
     BeginSessionRestore: options.BeginSessionRestore,
     RestoreSession: options.RestoreSession,
     EndSessionRestore: options.EndSessionRestore,
@@ -208,19 +248,14 @@ function makeFixture(options = {}) {
 // Deliver a synthetic history response through the actual controller entry point;
 // never set the owner's cached rows through a test-only facade method.
 async function publishHistory(fixture, rows) {
-  const previous = fixture.backend.ListSessions;
   const previousFiltered = fixture.backend.ListSessionsForProviders;
-  fixture.backend.ListSessions = async () => rows;
-  if (typeof previousFiltered === 'function') {
-    fixture.backend.ListSessionsForProviders = async ids => ({
-      sessions: rows.filter(row => ids.includes(row.provider || 'claude')),
-      succeededProviders: ids, warnings: [],
-    });
-  }
+  fixture.backend.ListSessionsForProviders = async ids => ({
+    sessions: rows.filter(row => ids.includes(row.provider || 'claude')),
+    succeededProviders: ids, warnings: [],
+  });
   try {
     assert.equal(await fixture.controller.loadSessions(), true);
   } finally {
-    fixture.backend.ListSessions = previous;
     fixture.backend.ListSessionsForProviders = previousFiltered;
   }
 }
@@ -1693,7 +1728,10 @@ test('Codex temporary terminals remain visible without adopting new history', as
   assert.equal(f.state.pendingNew[0].provider, 'codex');
   const row = f.listRoot.children[0].children[1].children[0];
   assert.equal(row.dataset.id, 'new-codex-1');
-  f.backend.ListSessions = async () => [{ id: 'codex:real', provider: 'codex', dir: 'C:/work', name: 'Native history' }];
+  f.backend.ListSessionsForProviders = async (ids) => ({
+    sessions: [{ id: 'codex:real', provider: 'codex', dir: 'C:/work', name: 'Native history' }],
+    succeededProviders: ids, warnings: [],
+  });
   await f.controller.loadSessions();
   assert.equal(f.state.sessionNames.get('codex:real'), 'Native history');
   assert.equal(f.state.newToReal.has('new-codex-1'), false);
@@ -1981,10 +2019,11 @@ test('openFromList activates existing, preserves exited on reopen failure, clean
   assert.equal(fixture.state.terminals.get('bad'), exited);
   assert.deepEqual(fixture.terminalController.disposed, []);
 
-  // Failed fresh start still cleans up its tentative tab.
+  // Failed fresh start aborts its staged launch without inserting a live terminal.
   assert.equal(await fixture.controller.openFromList(session('fresh-bad')), false);
   assert.equal(fixture.state.terminals.has('fresh-bad'), false);
-  assert.deepEqual(fixture.terminalController.disposed, ['fresh-bad']);
+  assert.deepEqual(fixture.terminalController.aborted, ['bad', 'fresh-bad']);
+  assert.deepEqual(fixture.terminalController.disposed, []);
 
   // Successful reopen of an exited terminal replaces it with a fresh live session.
   const exitedGood = fixture.terminalController.openTab('good', 'Good');
@@ -1993,7 +2032,7 @@ test('openFromList activates existing, preserves exited on reopen failure, clean
   assert.notEqual(fixture.state.terminals.get('good'), exitedGood);
   assert.equal(fixture.state.terminals.get('good').exited, false);
   assert.equal(fixture.state.terminals.get('good').dir, 'work');
-  assert.deepEqual(fixture.terminalController.disposed, ['fresh-bad', 'good']);
+  assert.deepEqual(fixture.terminalController.disposed, ['good']);
 });
 
 test('pane-aware opening assigns sessions without using the legacy single-terminal activation', async () => {
@@ -2110,6 +2149,7 @@ test('async new session opening keeps the pane chosen before backend startup', a
 
   const pending = fixture.controller.startNew('work');
   targetPane = 'pane-1';
+  await settleAsync();
   resolveStart();
   await pending;
 
@@ -2271,7 +2311,7 @@ test('periodic refresh skips unchanged signatures, guards reentry, and recovers 
   await concurrent.controller.initialize();
   const initialCalls = concurrent.listCalls.length;
   const initialRenders = concurrent.renderCount;
-  concurrent.backend.ListSessions = async () => { concurrent.listCalls.push(true); return pending; };
+  concurrent.backend.ListSessionsForProviders = async () => { concurrent.listCalls.push(true); return pending; };
   const firstRequest = tickHistory(concurrent);
   const secondRequest = tickHistory(concurrent);
   assert.equal(concurrent.listCalls.length - initialCalls, 1);

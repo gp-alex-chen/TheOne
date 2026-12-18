@@ -384,7 +384,7 @@ button.toast-body:focus-visible, .toast-close:focus-visible { outline: 2px solid
 .settings-theme-card:hover,
 .settings-shell-card:hover { border-color: var(--border-strong); background: var(--menu-hover); }
 .settings-theme-card[aria-pressed="true"],
-.settings-shell-card[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.settings-shell-card[aria-pressed="true"],
 .settings-theme-card.cur,
 .settings-shell-card.cur { border-color: var(--accent); color: var(--accent); }
 .settings-theme-preview { display: inline-flex; gap: 3px; flex-shrink: 0; }
@@ -496,7 +496,7 @@ button.toast-body:focus-visible, .toast-close:focus-visible { outline: 2px solid
   transition: border-color 90ms cubic-bezier(.2, 0, 0, 1), background 90ms cubic-bezier(.2, 0, 0, 1), color 90ms cubic-bezier(.2, 0, 0, 1);
 }
 .update-action:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
-.update-action:disabled { opacity: .55; cursor: wait; }
+.update-action:disabled,
 .update-action.disabled { opacity: .55; cursor: wait; }
 .update-progress-region {
   position: relative;
@@ -657,21 +657,22 @@ textarea.notification-input { min-height: 76px; resize: vertical; font-family: m
 }
 .agent-ring-item, .agent-ring-hub {
   position: absolute;
-  top: 50%;
   left: 50%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   padding: 0;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border);
   border-radius: 50%;
-  color: var(--text);
-  background: var(--menu-bg);
   cursor: pointer;
 }
 .agent-ring-item {
+  top: 50%;
   width: 44px;
   height: 44px;
+  border-color: var(--border-strong);
+  color: var(--text);
+  background: var(--menu-bg);
   box-shadow: 0 3px 9px var(--shadow-lg);
   transform: translate(calc(-50% + var(--agent-ring-x)), calc(-50% + var(--agent-ring-y)));
   transition: border-color 100ms ease, background 100ms ease;
@@ -692,7 +693,6 @@ textarea.notification-input { min-height: 76px; resize: vertical; font-family: m
   height: 30px;
   top: calc(50% - 8px);
   transform: translate(-50%, -50%);
-  border-color: var(--border);
   color: var(--text-dim);
   background: var(--btn-bg);
   transition: color 100ms, background 100ms;

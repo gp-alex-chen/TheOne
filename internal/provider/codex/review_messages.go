@@ -10,26 +10,6 @@ import (
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 )
 
-func (p *Live) VerifyReviewResume(ctx context.Context, id, dir string) error {
-	if err := provider.ValidateRef(provider.SessionRef{Provider: provider.Codex, ID: id}); err != nil {
-		return err
-	}
-	reader, ok := p.History.(interface {
-		FindNativeSessionForDelete(context.Context, string) (provider.Session, bool, error)
-	})
-	if !ok {
-		return errors.New("完整原生历史核验不可用")
-	}
-	session, found, err := reader.FindNativeSessionForDelete(ctx, id)
-	if err != nil {
-		return err
-	}
-	if !found || session.Ref.ID != id || session.Ref.Provider != provider.Codex || !strings.EqualFold(filepath.Clean(session.Dir), filepath.Clean(dir)) {
-		return errors.New("原生会话不存在或项目目录不匹配")
-	}
-	return nil
-}
-
 func (p *Live) ReadReviewText(ctx context.Context, id, dir string) (provider.ReviewText, error) {
 	reader, ok := p.History.(interface {
 		ReadConversation(context.Context, string, string) (ReferencePage, error)

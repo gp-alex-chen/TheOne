@@ -109,6 +109,7 @@ export function createApplication(deps) {
     onDeleted: result => sessionController?.forgetDeletedReview?.(result),
     onChange: async () => {await reviewController.load();await sessionController?.loadSessions?.({quiet:true});}});
   const reviewFeedbackController = createReviewFeedbackController({state,backend,documentRef,el,setStatus,workspaceRoot:nodes.app,
+    writeClipboard: text => runtime.ClipboardSetText(text),
     onFileFeedback: ({session,file,instruction,message}) => fileInstructionController.open(session,{file,instruction,message}),
     onFocusParent: id => {
       const token = resolveLiveSessionToken(state, id);
@@ -190,7 +191,6 @@ export function createApplication(deps) {
     state,
     GetUsageSummary: backend.GetUsageSummary,
     view: usageView,
-    surfaces: paneController.view.paneSurfaces(),
     getVisibleAssignments: () => {
       const visible = new Set(paneController?.getVisiblePaneIds?.() || []);
       return state.panes.filter((pane) => visible.has(pane.id) && pane.token);
@@ -208,8 +208,6 @@ export function createApplication(deps) {
   sessionController = createSession({
     state,
     backend: {
-      ListSessions: backend.ListSessions,
-      ListHiddenSessions: backend.ListHiddenSessions,
       ListSessionsForProviders: backend.ListSessionsForProviders,
       RefreshSessionsForProviders: backend.RefreshSessionsForProviders,
       ListHiddenSessionsForProviders: backend.ListHiddenSessionsForProviders,
@@ -218,11 +216,9 @@ export function createApplication(deps) {
       UnhideSession: backend.UnhideSession,
       AdoptSession: backend.AdoptSession,
       StartSession: backend.StartSession,
-      StartNew: backend.StartNew,
       StartNewAgent: backend.StartNewAgent,
       ListAgentProviders: backend.ListAgentProviders,
       OpenFolder: backend.OpenFolder,
-      GetOpenSessions: backend.GetOpenSessions,
       GetOpenSessionRefs: backend.GetOpenSessionRefs,
       BeginSessionRestore: backend.BeginSessionRestore,
       RestoreSession: backend.RestoreSession,
@@ -301,7 +297,6 @@ export function createApplication(deps) {
     settingsMenu: nodes['settings-menu'],
     settingsDialog: nodes['settings-dialog'],
     settingsClose: nodes['settings-close'],
-    settingsNav: nodes['settings-nav'],
     settingsVersion: nodes['settings-version'],
     workspaceRoot: nodes.app,
     categoryButtons: [
@@ -317,7 +312,6 @@ export function createApplication(deps) {
       update: nodes['settings-panel-update'],
     },
     documentRef,
-    windowRef,
     storage: preferences,
     el,
     setStatus,

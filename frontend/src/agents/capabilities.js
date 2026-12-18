@@ -16,6 +16,18 @@ const LEGACY = {
     temporarySessionNote: '退出时确认保存后恢复', statusKeyMode: 'runtime', statusMode: 'runtime', name: 'AG', shortName: 'AG'},
 };
 
+const PROVIDER_NAMES = {
+  claude: 'Claude',
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+};
+
+export function providerDisplayName(state, provider) {
+  return state?.agentProviders?.get(provider)?.name
+    || PROVIDER_NAMES[provider]
+    || (provider ? provider[0].toUpperCase() + provider.slice(1) : 'Agent');
+}
+
 export function providerCapabilities(state, provider) {
   const descriptor = state?.agentProviders?.get(provider);
   const fallback = {...DEFAULTS, ...LEGACY[provider]};

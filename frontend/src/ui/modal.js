@@ -17,11 +17,6 @@ export function registerModalDismissal(workspaceRoot, callback) {
   };
 }
 
-export function hasOpenModal(workspaceRoot) {
-  if (workspaceRoot?.inert) return true;
-  return openStack.some((entry) => entry.isOpen() && (!workspaceRoot || entry.workspaceRoot === workspaceRoot));
-}
-
 function dismissTransientFor(workspaceRoot) {
   const set = workspaceRoot && modalDismissers.get(workspaceRoot);
   if (!set) return;

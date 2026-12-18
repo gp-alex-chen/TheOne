@@ -49,7 +49,7 @@ test('history supersedes UI commits while retaining every startup partial callba
 
 test('history stop and restart own one timer and reject a late read from the old request generation', async () => {
   const pending = deferred();
-  const f = historyFixture({ListSessions: () => pending.promise});
+  const f = historyFixture({ListSessionsForProviders: () => pending.promise});
   f.history.initializeFilter();f.history.start();f.history.start();assert.equal(f.timers.size, 1);
   const read = f.history.loadSessions();
   f.history.pause();f.history.stop();f.advanceGeneration();f.history.invalidateRequests();
@@ -113,16 +113,4 @@ test('restore reserves separate panes and auto-focuses only the first successful
     loadHistorySnapshot: async options => {assert.equal(options.readStartupHistory, null);await options.onHistory({sessions: rows, succeededProviders: ['claude']});}});
   await f.restore.initialize();assert.deepEqual(f.opened.map(([id, options]) => [id, options.paneId, options.focus]), [['one', 'pane-0', false], ['two', 'pane-1', false]]);
   assert.deepEqual(f.focused, ['focus']);assert.equal(f.restore.isInitializing(), false);assert.deepEqual(f.restore.getRestoringIDs(), []);
-});
-
-test('legacy ID-only startup restore does not infer an Antigravity lease from an untyped key', async () => {
-  const row = {id: 'antigravity:legacy', provider: 'claude'};
-  const f = restoreFixture({GetOpenSessions: async () => [row.id]}, {
-    loadHistorySnapshot: async options => {
-      assert.equal(options.readStartupHistory, null);
-      await options.onHistory({sessions: [row], succeededProviders: ['claude']});
-    }});
-  await f.restore.initialize();
-  assert.deepEqual(f.opened.map(([id]) => id), [row.id]);
-  assert.equal(f.opened[0][1].restoreToken, undefined);
 });

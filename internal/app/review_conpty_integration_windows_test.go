@@ -264,7 +264,7 @@ func reviewConPTYScenario(t *testing.T, native, ending string) {
 	if ending == "delete" {
 		expectedRecords = 0
 	}
-	if err != nil || len(doc.Sessions) != expectedRecords || (expectedRecords == 1 && doc.Sessions[0].Requirement != requirement) || len(restarted.GetOpenSessions()) != 0 {
+	if err != nil || len(doc.Sessions) != expectedRecords || (expectedRecords == 1 && doc.Sessions[0].Requirement != requirement) || len(restarted.GetOpenSessionRefs()) != 0 {
 		t.Fatal("pending review persistence changed", doc, err)
 	}
 	fmt.Println("review ConPTY " + ending + ": argv, TTY, input, resize, descendants, cleanup passed")

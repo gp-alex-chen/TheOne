@@ -16,10 +16,6 @@ type pendingAgentLaunch struct {
 	predecessor <-chan struct{}
 }
 
-func (a *App) startAntigravityPTY(token string, ref *provider.SessionRef, dir string) error {
-	return a.startAntigravityPTYWithHistory(token, ref, dir, nil, nil)
-}
-
 func (a *App) startAntigravityPTYWithHistory(token string, ref *provider.SessionRef, dir string, history provider.StartupHistory, preparation context.Context) error {
 	return a.startAntigravityPTYWithReview(token, ref, dir, history, preparation, nil)
 }
@@ -115,18 +111,6 @@ func (a *App) startAntigravityPTYWithReview(token string, ref *provider.SessionR
 	})
 	transferred = err == nil
 	return err
-}
-
-func (a *App) beginAgentLaunch(token string, parent context.Context, generations ...uint64) (*pendingAgentLaunch, error) {
-	var generation uint64
-	if len(generations) > 0 {
-		generation = generations[0]
-	} else {
-		a.lifecycle.mu.Lock()
-		generation = a.lifecycle.id
-		a.lifecycle.mu.Unlock()
-	}
-	return a.beginAgentLaunchForSession(token, parent, generation, "")
 }
 
 func (a *App) beginAgentLaunchForSession(token string, parent context.Context, generation uint64, targetID string) (*pendingAgentLaunch, error) {
@@ -233,6 +217,10 @@ func (a *App) prepareAgentLaunchCommand(id provider.ID, spec *provider.LaunchSpe
 // its pending commit; ordinary launches remain serialized by launch.mu.
 // Ownership of spec.Close transfers only on successful registration.
 func (a *App) startPreparedAgentPTY(token string, id provider.ID, command, dir string, spec provider.LaunchSpec, review bool) error {
+	var baselines map[string]reviewBaselineSnapshot
+	if !review {
+		baselines = a.captureReviewBaselinesForToken(token)
+	}
 	var err error
 	switch {
 	case id == provider.Antigravity:
@@ -251,6 +239,9 @@ func (a *App) startPreparedAgentPTY(token string, id provider.ID, command, dir s
 		}
 	}
 	if err == nil {
+		if len(baselines) > 0 {
+			a.bindReviewLaunchBaselines(token, baselines)
+		}
 		a.noteStartupSessionStarted(token)
 	}
 	return err

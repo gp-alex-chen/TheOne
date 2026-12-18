@@ -7,14 +7,17 @@ import (
 	"time"
 )
 
+var (
+	beepMessageProc = badgeUser32.NewProc("MessageBeep")
+	beepKernel32    = syscall.NewLazyDLL("kernel32.dll")
+	beepToneProc    = beepKernel32.NewProc("Beep")
+)
+
 func Beep() {
 	go func() {
-		user32 := syscall.NewLazyDLL("user32.dll")
-		user32.NewProc("MessageBeep").Call(0x40)
-		k32 := syscall.NewLazyDLL("kernel32.dll")
-		beep := k32.NewProc("Beep")
+		beepMessageProc.Call(0x40)
 		for _, f := range []int{880, 1108, 1319} {
-			beep.Call(uintptr(f), 140)
+			beepToneProc.Call(uintptr(f), 140)
 			time.Sleep(30 * time.Millisecond)
 		}
 	}()

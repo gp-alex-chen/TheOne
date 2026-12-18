@@ -1,5 +1,5 @@
 // A Storage-compatible cache backed by application JSON, shared by controllers.
-export const PREFERENCE_KEYS = [
+const PREFERENCE_KEYS = [
   'ui-theme', 'ui-animations', 'term-theme', 'term-font-size', 'terminal-layout-mode',
   'terminal-layout-split-ratios', 'update-last-check-date',
   'session-provider-filter', 'quota-source',

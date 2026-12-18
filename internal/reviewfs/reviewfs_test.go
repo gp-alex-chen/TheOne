@@ -188,18 +188,6 @@ func TestReviewFSRejectsMaterialSymlink(t *testing.T) {
 	}
 }
 
-func TestLegacyPublicationRejectsRedirectedDirectory(t *testing.T) {
-	root, outside := t.TempDir(), t.TempDir()
-	makeReviewJunction(t, filepath.Join(root, "review-materials"), outside)
-	if dir, err := OpenLegacy(root, "legacy", true); err == nil {
-		dir.Close()
-		t.Fatal("legacy publication followed a reparse point")
-	}
-	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
-		t.Fatal("automatic publication created redirected material", err)
-	}
-}
-
 func TestReportPublicationDoesNotReadRedirectedReceiptOrReport(t *testing.T) {
 	const id, body = "fixture", "outside report"
 	hash := sha256.Sum256([]byte(body))

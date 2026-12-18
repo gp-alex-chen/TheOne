@@ -1,9 +1,7 @@
 package claude
 
 import (
-	"bytes"
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,9 +16,6 @@ import (
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	"github.com/gp-alex-chen/claude-session-manager/internal/winproc"
 )
-
-//go:embed claude_quota_helper.cjs
-var claudeQuotaHelper []byte
 
 func ResolveExecutable(lookPath func(string) (string, error)) (string, error) {
 	path, err := lookPath("claude")
@@ -70,11 +65,11 @@ func runClaudeQuotaHelper(ctx context.Context, node, cli string, env []string) (
 		return provider.QuotaSnapshot{}, err
 	}
 	defer os.RemoveAll(dir) // Only this invocation's newly created temporary directory.
-	helper := filepath.Join(dir, "quota.cjs")
-	if err = os.WriteFile(helper, claudeQuotaHelper, 0600); err != nil {
+	helper := filepath.Join(dir, "helper.cjs")
+	if err = os.WriteFile(helper, claudeHelper, 0600); err != nil {
 		return provider.QuotaSnapshot{}, err
 	}
-	payload, _ := json.Marshal(map[string]string{"executable": cli, "cwd": dir})
+	payload, _ := json.Marshal(map[string]string{"operation": "quota", "executable": cli, "cwd": dir})
 	cmd := exec.CommandContext(ctx, node, helper, string(payload))
 	cmd.Env = env
 	winproc.ConfigureHidden(cmd)
@@ -86,8 +81,8 @@ func runClaudeQuotaHelper(ctx context.Context, node, cli string, env []string) (
 	// EOF lets the helper abort and close its SDK child before Go's hard deadline.
 	cmd.Cancel = func() error { return stdin.Close() }
 	cmd.WaitDelay = 4 * time.Second
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
+	stdout := provider.NewBoundedBuffer(claudeHelperOutputLimit, "Claude 额度输出超过限制")
+	cmd.Stdout = stdout
 	job, err := winproc.NewJob()
 	if err != nil {
 		return provider.QuotaSnapshot{}, err

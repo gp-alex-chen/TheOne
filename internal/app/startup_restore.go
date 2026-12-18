@@ -158,6 +158,7 @@ func (a *App) RestoreSession(token, id string) (string, error) {
 	if err := a.startAntigravityPTYWithHistory(id, &ref, row.Dir, history, ctx); err != nil {
 		return "", err
 	}
+	a.review.signalWatch()
 	return id, nil
 }
 
@@ -172,7 +173,6 @@ func (c *restoreCoordinator) end(token string) {
 		delete(c.batches, token)
 	}
 }
-func (a *App) invalidateSessionRestores() { a.invalidateSessionRestoreGenerations(0, true, true) }
 func (a *App) invalidateSessionRestoreGenerations(generation uint64, older, all bool) {
 	a.restore.invalidateGenerations(generation, older, all)
 }

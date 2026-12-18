@@ -8,6 +8,7 @@ import (
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/agent"
 	"github.com/gp-alex-chen/claude-session-manager/internal/notify"
+	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -57,14 +58,70 @@ type adoptionTracker struct {
 	cancelled map[string]struct{}
 }
 
+type fileMeta struct {
+	exists  bool
+	size    int64
+	modTime time.Time
+}
+
+type reviewBaselineSnapshot struct {
+	known        bool
+	hasPub       bool
+	sha256       string
+	unreadable   bool
+	reportSHA256 string
+	reportMeta   fileMeta
+	receiptMeta  fileMeta
+	capturedAt   time.Time
+}
+
+type reviewLaunchBaseline struct {
+	ticket terminal.IdentityTicket
+	snap   reviewBaselineSnapshot
+}
+
+type reviewWatchCancel struct {
+	ticket terminal.IdentityTicket
+	cancel context.CancelFunc
+}
+
 type reviewCoordinator struct {
 	deleteMu          sync.Mutex
 	closeTasks        sync.Map
 	manualReports     sync.Map
-	workflowMu        sync.Mutex
+	launching         sync.Map
+	watchMu           sync.Mutex
+	launchBaselines   map[string]reviewLaunchBaseline
+	activeCancels     map[string][]reviewWatchCancel
 	feedbackWake      chan struct{}
 	agReceiptTimeout  time.Duration
 	agReceiptInterval time.Duration
+}
+
+func (c *reviewCoordinator) markLaunching(id string, active bool) {
+	if id == "" {
+		return
+	}
+	if active {
+		c.launching.Store(id, struct{}{})
+		return
+	}
+	c.launching.Delete(id)
+}
+
+func (c *reviewCoordinator) isLaunching(id string) bool {
+	if id == "" {
+		return false
+	}
+	_, ok := c.launching.Load(id)
+	return ok
+}
+
+func (c *reviewCoordinator) signalWatch() {
+	select {
+	case c.feedbackWake <- struct{}{}:
+	default:
+	}
 }
 
 func (c *reviewCoordinator) noteManualReport(id string) {
@@ -73,11 +130,11 @@ func (c *reviewCoordinator) noteManualReport(id string) {
 	}
 }
 
-func (c *reviewCoordinator) isManualReport(id string) bool {
+func (c *reviewCoordinator) takeManualReport(id string) bool {
 	if id == "" {
 		return false
 	}
-	_, ok := c.manualReports.Load(id)
+	_, ok := c.manualReports.LoadAndDelete(id)
 	return ok
 }
 

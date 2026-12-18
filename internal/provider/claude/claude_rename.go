@@ -15,8 +15,8 @@ import (
 	"github.com/gp-alex-chen/claude-session-manager/internal/winproc"
 )
 
-//go:embed claude_rename_helper.cjs
-var claudeRenameHelper []byte
+//go:embed claude_helper.cjs
+var claudeHelper []byte
 
 const claudeHelperOutputLimit = 1 << 20
 
@@ -53,7 +53,7 @@ func runClaudeHelper(parent context.Context, lookPath func(string) (string, erro
 	}
 	cmd := exec.CommandContext(ctx, node, "-", string(data))
 	winproc.ConfigureHidden(cmd)
-	cmd.Stdin = bytes.NewReader(claudeRenameHelper)
+	cmd.Stdin = bytes.NewReader(claudeHelper)
 	stdout := provider.NewBoundedBuffer(stdoutLimit, overflowMsg)
 	cmd.Stdout = stdout
 	stderr := provider.NewBoundedBuffer(stderrLimit, overflowMsg)

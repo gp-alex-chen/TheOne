@@ -1,10 +1,14 @@
 package state
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 type ReviewRule struct {
@@ -33,13 +37,48 @@ type ReviewSession struct {
 	ReportPath   string `json:"reportPath,omitempty"`
 	CreatedAt    string `json:"createdAt"`
 }
+type ReviewReport struct {
+	ID        string `json:"id"`
+	ReviewID  string `json:"reviewId"`
+	Body      string `json:"body"`
+	Source    string `json:"source"`
+	SourceID  string `json:"sourceId,omitempty"`
+	Hash      string `json:"hash"`
+	CreatedAt string `json:"createdAt"`
+}
 type ReviewState struct {
-	Rules     []ReviewRule             `json:"rules"`
-	Sessions  []ReviewSession          `json:"sessions"`
-	Defaults  map[string]ReviewDefault `json:"defaults,omitempty"`
-	Deletions []ReviewDeletion         `json:"deletions,omitempty"`
-	Reports   []ReviewReport           `json:"reports,omitempty"`
-	Feedback  []ReviewFeedback         `json:"feedback,omitempty"`
+	Rules          []ReviewRule             `json:"rules"`
+	Sessions       []ReviewSession          `json:"sessions"`
+	Defaults       map[string]ReviewDefault `json:"defaults,omitempty"`
+	Deletions      []ReviewDeletion         `json:"deletions,omitempty"`
+	Reports        []ReviewReport           `json:"reports,omitempty"`
+	LegacyFeedback json.RawMessage          `json:"feedback,omitempty"`
+}
+
+func ReviewTextHash(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+func validReviewText(text string, limit int) bool {
+	return strings.TrimSpace(text) != "" && len(text) <= limit && utf8.ValidString(text) && !strings.ContainsRune(text, 0)
+}
+
+func reviewExists(doc *ReviewState, id string) bool {
+	for _, rec := range doc.Sessions {
+		if rec.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func selectReviewReport(doc *ReviewState, reviewID, reportID string) {
+	for i := range doc.Sessions {
+		if doc.Sessions[i].ID == reviewID {
+			doc.Sessions[i].ReportID = reportID
+		}
+	}
 }
 
 var reviewID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
@@ -65,16 +104,12 @@ func (s *Store) Reviews() (ReviewState, error) {
 // Windows a reader of the old file can otherwise block MoveFileEx, even
 // with delete sharing. Take the existing document lease for the short
 // read only; this does not claim the dispatch lease or keep a lock idle.
-func (s *Store) ReviewDispatchSnapshot() (doc ReviewState, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	doc = ReviewState{Rules: []ReviewRule{}, Sessions: []ReviewSession{}}
-	err = s.withDocumentLock(".reviews.lock", func() error {
-		var readErr error
-		doc, readErr = s.reviewsLocked()
-		return readErr
-	})
-	return doc, err
+func (s *Store) ReviewDispatchSnapshot() (ReviewState, error) {
+	doc, err := readDocumentSnapshot(s, ".reviews.lock", s.reviewsLocked)
+	if err != nil {
+		return ReviewState{Rules: []ReviewRule{}, Sessions: []ReviewSession{}}, err
+	}
+	return doc, nil
 }
 func (s *Store) mutateReviews(fn func(*ReviewState) error) error {
 	return updateJSONDocument(s, ".reviews.lock", "reviews.json", s.reviewsLocked, fn)
@@ -159,7 +194,6 @@ func (s *Store) DeleteReviewSession(id string) error {
 			}
 		}
 		doc.Sessions = records
-		cancelQueuedReviewFeedback(doc, id)
 		return nil
 	})
 }
@@ -187,4 +221,73 @@ func (s *Store) BindReviewRuntime(token, key string) error {
 		}
 		return nil
 	})
+}
+
+// Reports are immutable snapshots. Re-reading identical native output reuses
+// the existing version.
+func (s *Store) PutReviewReport(report ReviewReport) (ReviewReport, error) {
+	report, _, err := s.putReviewReport(report, nil)
+	return report, err
+}
+
+// PublishReviewReport is the automatic, version-confirmed delivery boundary.
+// Unlike deliberate manual selection it never reselects a historical report.
+func (s *Store) PublishReviewReport(expected ReviewSession, report ReviewReport) (ReviewReport, bool, error) {
+	return s.putReviewReport(report, &expected)
+}
+
+func (s *Store) putReviewReport(report ReviewReport, expected *ReviewSession) (ReviewReport, bool, error) {
+	if !reviewID.MatchString(report.ID) || !validReviewText(report.Body, 64<<10) || len(report.SourceID) > 512 || len(report.Source) > 80 {
+		return ReviewReport{}, false, errors.New("审核报告为空、过长或格式无效（最多64 KiB）")
+	}
+	report.Hash = ReviewTextHash(report.Body)
+	added := false
+	err := mutateJSONDocument(s, ".reviews.lock", "reviews.json", s.reviewsLocked, func(doc *ReviewState) (bool, error) {
+		if expected != nil {
+			matched := false
+			for _, rec := range doc.Sessions {
+				matched = matched || rec.ID == report.ReviewID && rec.ID == expected.ID && rec.ParentID == expected.ParentID &&
+					rec.RuntimeToken == expected.RuntimeToken && rec.Provider == expected.Provider && rec.Dir == expected.Dir &&
+					rec.ReportPath == expected.ReportPath
+			}
+			for _, op := range doc.Deletions {
+				if op.ReviewID == report.ReviewID {
+					report = ReviewReport{}
+					return false, nil
+				}
+			}
+			if !matched {
+				report = ReviewReport{}
+				return false, nil
+			}
+		}
+		if !reviewExists(doc, report.ReviewID) {
+			return false, errors.New("审核会话不存在")
+		}
+		versions := 0
+		for _, old := range doc.Reports {
+			if old.ReviewID == report.ReviewID {
+				versions++
+				if old.Hash == report.Hash && (expected != nil || old.SourceID == report.SourceID) {
+					report = old
+					if expected != nil {
+						return false, nil
+					}
+					selectReviewReport(doc, report.ReviewID, report.ID)
+					return true, nil
+				}
+			}
+			if old.ID == report.ID {
+				return false, errors.New("报告标识已存在，不能覆盖历史版本")
+			}
+		}
+		if versions >= 50 {
+			return false, errors.New("每个审核最多保存50版报告")
+		}
+		doc.Reports = append(doc.Reports, report)
+		selectReviewReport(doc, report.ReviewID, report.ID)
+		added = true
+		return true, nil
+	})
+	return report, added && err == nil, err
 }

@@ -3,18 +3,14 @@ package state
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/gp-alex-chen/claude-session-manager/internal/winwatch"
 )
 
 type FileTask struct {
 	ID          string `json:"id"`
 	ReviewID    string `json:"reviewId,omitempty"`
 	Target      string `json:"target"`
-	Name        string `json:"name"`
 	Dir         string `json:"dir"`
 	Path        string `json:"path"`
 	Hash        string `json:"hash"`
@@ -41,25 +37,12 @@ func (s *Store) FileTasks() ([]FileTask, error) {
 
 // FileTaskSnapshot takes the document lease only for a consistent read.
 // A concurrent instance may atomically replace the journal at any phase.
-func (s *Store) FileTaskSnapshot() (items []FileTask, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	err = s.withDocumentLock(".file-tasks.lock", func() error {
-		var readErr error
-		items, readErr = s.fileTasksLocked()
-		return readErr
-	})
-	return
+func (s *Store) FileTaskSnapshot() ([]FileTask, error) {
+	return readDocumentSnapshot(s, ".file-tasks.lock", s.fileTasksLocked)
 }
 
 func (s *Store) WatchFileTaskChanges(ctx context.Context) (<-chan struct{}, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(s.dir, 0700); err != nil {
-		return nil, err
-	}
-	return winwatch.WatchDir(ctx, s.dir, func(filename string) bool { return strings.EqualFold(filename, "file-tasks.json") })
+	return s.watchDocumentChanges(ctx, func(filename string) bool { return strings.EqualFold(filename, "file-tasks.json") })
 }
 
 func (s *Store) mutateFileTasks(fn func(*[]FileTask) (bool, error)) error {

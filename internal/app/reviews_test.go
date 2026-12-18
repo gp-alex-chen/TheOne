@@ -38,7 +38,7 @@ func TestReviewLaunchPersistsSnapshotAndRestoresWithoutResending(t *testing.T) {
 	if rec.ChildID == "" || rec.RuntimeToken != rec.ChildID {
 		t.Fatal(rec)
 	}
-	if len(a.GetOpenSessions()) != 0 {
+	if len(a.testOpenSessions()) != 0 {
 		t.Fatal("preallocated ID persisted before native history")
 	}
 	p, _ := a.providers.Lookup(provider.Claude)
@@ -57,7 +57,7 @@ func TestReviewLaunchPersistsSnapshotAndRestoresWithoutResending(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.Shutdown(context.Background())
-	if ids := a.GetOpenSessions(); len(ids) != 1 || ids[0] != rec.ChildID {
+	if ids := a.testOpenSessions(); len(ids) != 1 || ids[0] != rec.ChildID {
 		t.Fatal("saved review not restored", ids)
 	}
 	restored := NewAppWithStore(store)
@@ -113,7 +113,7 @@ func TestReviewAntigravityIdentitySurvivesCloseBeforeAnyFrontendPoll(t *testing.
 	if err != nil || len(doc.Sessions) != 1 || doc.Sessions[0].ChildID != "antigravity:"+nativeID {
 		t.Fatal("review identity lost on close", doc, err)
 	}
-	if len(restored.GetOpenSessions()) != 0 {
+	if len(restored.testOpenSessions()) != 0 {
 		t.Fatal("explicitly closed review was reopened")
 	}
 }
@@ -152,7 +152,7 @@ func TestReviewCodexKeepsFirstChildAcrossNewThreadShutdownAndRestart(t *testing.
 	if err != nil || doc.Sessions[0].ChildID != "codex:"+first {
 		t.Fatal(doc, err)
 	}
-	open := restored.GetOpenSessions()
+	open := restored.testOpenSessions()
 	if len(open) != 1 || open[0] != "codex:"+second {
 		t.Fatal("current native thread not restored", open, rec)
 	}

@@ -81,42 +81,6 @@ func TestReviewMessageJournalFailureWritesNothing(t *testing.T) {
 	}
 }
 
-type reviewResumeHistory struct {
-	row   provider.Session
-	found bool
-	err   error
-}
-
-func (h reviewResumeHistory) ListSessions(context.Context) ([]provider.Session, error) {
-	return []provider.Session{h.row}, h.err
-}
-func (h reviewResumeHistory) FindNativeSessionForDelete(context.Context, string) (provider.Session, bool, error) {
-	return h.row, h.found, h.err
-}
-
-func TestReviewResumeRequiresFreshNativeIdentityAndDirectory(t *testing.T) {
-	for _, scenario := range []string{"valid", "missing", "directory", "identity", "unavailable"} {
-		t.Run(scenario, func(t *testing.T) {
-			h := reviewResumeHistory{row: provider.Session{Ref: provider.SessionRef{Provider: provider.Codex, ID: telemetryID}, Dir: `C:\fixture`}, found: true}
-			switch scenario {
-			case "missing":
-				h.found = false
-			case "directory":
-				h.row.Dir = `C:\other`
-			case "identity":
-				h.row.Ref.ID = "other"
-			case "unavailable":
-				h.err = errors.New("history failed")
-			}
-			p := NewLive(New(h), nil, nil)
-			err := p.VerifyReviewResume(context.Background(), telemetryID, `C:\fixture`)
-			if (err == nil) != (scenario == "valid") {
-				t.Fatalf("scenario=%s err=%v", scenario, err)
-			}
-		})
-	}
-}
-
 type pagedConversationHistory struct {
 	pages map[string]ReferencePage
 }

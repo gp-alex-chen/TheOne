@@ -20,22 +20,17 @@ type RelayFactory func(context.Context, string, func([]byte), func([]byte), func
 
 type Live struct {
 	*Adapter
-	open              preparedRelayFactory
-	changed           func()
-	historyChanged    func()
-	eventSink         provider.EventSink
-	mu                sync.Mutex
-	records           map[string]*codexObservation
-	sequence          uint64
-	nativeTools       bool
-	nativeToolState   NativeToolState
-	nativeCatalogs    map[string]string
-	persistedCatalogs map[string]bool
-	catalogMu         sync.Mutex
-	referenceMu       sync.Mutex
-	shared            *sharedCodexOwner
-	restorationMu     sync.Mutex
-	restorationQuery  *restorationHistoryQuery
+	open             preparedRelayFactory
+	changed          func()
+	eventSink        provider.EventSink
+	mu               sync.Mutex
+	records          map[string]*codexObservation
+	sequence         uint64
+	nativeTools      bool
+	referenceMu      sync.Mutex
+	shared           *sharedCodexOwner
+	restorationMu    sync.Mutex
+	restorationQuery *restorationHistoryQuery
 }
 
 // NewLive accepts a launch-only factory for injected terminal transports.
@@ -97,7 +92,7 @@ func (p *Live) prepareLaunch(ctx context.Context, req provider.OpenRequest) (pre
 	}
 	o.mu.Unlock()
 	if p.nativeTools && prepared.relay != nil {
-		host := newNativeReferenceRuntime(p, o, prepared.relay)
+		host := newNativeReviewRuntime(p, o, prepared.relay)
 		host.review = req.ReviewFeedback
 		prepared.relay.transformClient = host.client
 		prepared.relay.consumeServer = host.server
@@ -269,7 +264,7 @@ func (p *Live) RestorableSessions(ctx context.Context, force bool) ([]string, er
 	if ctx.Err() != nil {
 		return out, ctx.Err()
 	}
-	return out, errors.Join(err, p.persistNativeCatalogs(out))
+	return out, err
 }
 
 func (p *Live) RestorationIdentities() []provider.RestorationIdentity {
@@ -374,12 +369,10 @@ type codexObservation struct {
 	total, last                                                      *usage.Usage
 	usageWarning                                                     string
 	relay                                                            *codexRelay
-	references                                                       map[string]provider.SessionReference
 	nativeTurns                                                      map[string]nativeTurnReservation
 	internalSend                                                     bool
 	referenceEpoch                                                   uint64
 	restorationRevision                                              uint64
-	nativeTools                                                      bool
 	turnRevision                                                     uint64
 	generation                                                       uint64
 }
@@ -388,9 +381,8 @@ type nativeTurnReservation struct {
 	revision uint64
 }
 type codexIdentityRequest struct {
-	expected    string
-	sequence    uint64
-	nativeTools bool
+	expected string
+	sequence uint64
 }
 type observedMessage struct {
 	ID     json.RawMessage `json:"id"`
@@ -452,9 +444,7 @@ func (o *codexObservation) client(data []byte) {
 		o.identitySequence++
 		o.referenceEpoch++
 		o.restorationRevision++
-		o.references = nil
-		o.nativeTools = false
-		o.pending[string(m.ID)] = codexIdentityRequest{params.ThreadID, o.identitySequence, hasNativeReferenceTools(m.Params)}
+		o.pending[string(m.ID)] = codexIdentityRequest{params.ThreadID, o.identitySequence}
 	}
 	o.mu.Unlock()
 }
@@ -463,10 +453,6 @@ func (o *codexObservation) server(data []byte) {
 	if json.Unmarshal(data, &m) != nil {
 		return
 	}
-	var identity struct{ Thread struct{ ID string } }
-	json.Unmarshal(m.Result, &identity)
-	knownCatalog := o.owner.nativeCatalogKnown(identity.Thread.ID)
-	registeredID := ""
 	observedID := ""
 	o.owner.referenceMu.Lock()
 	o.mu.Lock()
@@ -513,7 +499,6 @@ func (o *codexObservation) server(data []byte) {
 			o.restorationRevision++
 			if o.id != result.Thread.ID {
 				usageChanged = o.total != nil || o.usageWarning != ""
-				o.references = nil
 				o.nativeTurns = nil
 				o.saved = false
 				o.total = nil
@@ -521,10 +506,6 @@ func (o *codexObservation) server(data []byte) {
 				o.turnID = ""
 				o.turnStatus = ""
 				o.usageWarning = ""
-			}
-			o.nativeTools = request.nativeTools || knownCatalog
-			if request.nativeTools {
-				registeredID = result.Thread.ID
 			}
 			o.id = result.Thread.ID
 			observedID = o.id
@@ -558,9 +539,6 @@ func (o *codexObservation) server(data []byte) {
 	usageID := o.id
 	o.mu.Unlock()
 	o.owner.referenceMu.Unlock()
-	if registeredID != "" {
-		o.owner.rememberNativeCatalog(registeredID)
-	}
 	if observedID != "" {
 		o.owner.emit(provider.Event{Kind: provider.EventIdentityObserved, RuntimeToken: o.token, SessionID: observedID})
 	}
@@ -726,7 +704,6 @@ func (o *codexObservation) disconnected() {
 	usageChanged := o.connected && (o.total != nil || o.usageWarning != "")
 	id := o.id
 	o.connected = false
-	o.references = nil
 	o.state = "unknown"
 	o.status = "unknown"
 	o.waiting = ""
@@ -744,7 +721,6 @@ func (o *codexObservation) finished() {
 	o.mu.Lock()
 	o.active = false
 	o.connected = false
-	o.references = nil
 	o.mu.Unlock()
 	o.owner.notify()
 }

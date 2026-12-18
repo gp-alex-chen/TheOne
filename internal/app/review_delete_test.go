@@ -87,7 +87,7 @@ func TestReviewNativeDeleteOnlyRemovesTargetAndSurvivesRestart(t *testing.T) {
 	if fav.Aliases[rec.ParentID] != "父标题" || len(fav.Ids) != 1 || fav.Ids[0] != rec.ParentID {
 		t.Fatal(fav)
 	}
-	for _, id := range restarted.GetOpenSessions() {
+	for _, id := range restarted.testOpenSessions() {
 		if id == rec.ChildID {
 			t.Fatal("deleted review restored")
 		}
@@ -206,7 +206,7 @@ func TestReviewNativeDeleteDuplicateRequestAndUnknownRestartNeverReplay(t *testi
 	if err != nil || len(doc.Sessions) != 1 || len(doc.Deletions) != 0 || p.calls != 1 {
 		t.Fatal(doc, err, p.calls)
 	}
-	for _, id := range restarted.GetOpenSessions() {
+	for _, id := range restarted.testOpenSessions() {
 		if id == rec.ChildID {
 			t.Fatal("uncertain deletion restored automatically")
 		}

@@ -3,7 +3,7 @@ import { terminalForSession } from '../sessions/pairing.js';
 
 const WIDTH_KEY = 'sidebar-width';
 const COLLAPSED_KEY = 'sidebar-collapsed';
-export function sidebarWidth(value) {
+function sidebarWidth(value) {
   const number = Number(value);
   return Number.isFinite(number) && value !== null && value !== ''
     ? Math.round(Math.max(220, Math.min(360, number))) : 242;

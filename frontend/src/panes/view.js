@@ -217,11 +217,7 @@ export function createPaneView(deps) {
     layoutButton.textContent = '布局 · ' + preset.label;
     layoutButton.title = '选择终端布局，当前为' + preset.label;
     terminalRoot.dataset.layoutMode = normalized;
-    terminalRoot.classList?.forEach?.((name) => {
-      if (name.startsWith('layout-mode-')) terminalRoot.classList.remove(name);
-    });
-    terminalRoot.classList?.add('layout-mode-' + normalized);
-    const visible = new Set(allPresets().find((item) => item.mode === normalized).visiblePaneIds);
+    const visible = new Set(preset.visiblePaneIds);
     for (const [paneId, pane] of panes) {
       const isVisible = visible.has(paneId);
       pane.root.classList?.toggle('is-visible', isVisible);
@@ -354,10 +350,6 @@ export function createPaneView(deps) {
     return panes.get(paneId)?.usageSummary || null;
   }
 
-  function paneUsageDetails(paneId) {
-    return panes.get(paneId)?.usageDetails || null;
-  }
-
   function divider(axis) {
     return dividers.get(axis) || null;
   }
@@ -389,14 +381,11 @@ export function createPaneView(deps) {
     closeLayoutMenu,
     hostPool,
     divider,
-    layoutButton,
-    layoutMenu,
     paneBody,
     paneBodies,
     paneRoot,
     paneSelector,
     paneSurfaces,
-    paneUsageDetails,
     paneUsageSummary,
     setDividerDragging,
     setSessionDragging,

@@ -15,21 +15,16 @@ export function GetReviewHandoff(key, dir) { return window['go']['app']['App']['
 export function ChooseReviewArtifact() { return window['go']['app']['App']['ChooseReviewArtifact'](); }
 export function GetReviewFeedbackView(id) { return window['go']['app']['App']['GetReviewFeedbackView'](id); }
 export function CaptureReviewReport(id) { return window['go']['app']['App']['CaptureReviewReport'](id); }
-export function QueueReviewFeedback(request) { return window['go']['app']['App']['QueueReviewFeedback'](request); }
-export function CancelReviewFeedback(id) { return window['go']['app']['App']['CancelReviewFeedback'](id); }
 export function GetNotificationConfig() { return window['go']['app']['App']['GetNotificationConfig'](); }
 export function SetNotificationConfig(config) { return window['go']['app']['App']['SetNotificationConfig'](config); }
 export function GetNotificationStatus() { return window['go']['app']['App']['GetNotificationStatus'](); }
 export function TestNotification(event) { return window['go']['app']['App']['TestNotification'](event); }
-export function GetOpenSessions() { return window['go']['app']['App']['GetOpenSessions'](); }
 export function GetOpenSessionRefs() { return window['go']['app']['App']['GetOpenSessionRefs'](); }
 export function GetShell() { return window['go']['app']['App']['GetShell'](); }
 export function ShellInstalled(name) { return window['go']['app']['App']['ShellInstalled'](name); }
 export function SetShell(name) { return window['go']['app']['App']['SetShell'](name); }
 export function NotifyBeep() { return window['go']['app']['App']['NotifyBeep'](); }
 export function DebugLog(msg) { return window['go']['app']['App']['DebugLog'](msg); }
-export function ListSessions() { return window['go']['app']['App']['ListSessions'](); }
-export function ListHiddenSessions() { return window['go']['app']['App']['ListHiddenSessions'](); }
 export function ListSessionsForProviders(providers) { return window['go']['app']['App']['ListSessionsForProviders'](providers); }
 export function RefreshSessionsForProviders(providers) { return window['go']['app']['App']['RefreshSessionsForProviders'](providers); }
 export function ListHiddenSessionsForProviders(providers) { return window['go']['app']['App']['ListHiddenSessionsForProviders'](providers); }
@@ -37,7 +32,6 @@ export function RenameSession(id, name) { return window['go']['app']['App']['Ren
 export function DeleteSession(id) { return window['go']['app']['App']['DeleteSession'](id); }
 export function UnhideSession(id) { return window['go']['app']['App']['UnhideSession'](id); }
 export function AdoptSession(runtimeToken, sessionID) { return window['go']['app']['App']['AdoptSession'](runtimeToken, sessionID); }
-export function StartNew(dir) { return window['go']['app']['App']['StartNew'](dir); }
 export function StartNewAgent(provider, dir) { return window['go']['app']['App']['StartNewAgent'](provider, dir); }
 export function ListAgentProviders() { return window['go']['app']['App']['ListAgentProviders'](); }
 export function BeginSessionRestore(provider) { return window['go']['app']['App']['BeginSessionRestore'](provider); }
@@ -62,10 +56,8 @@ export function SetProjectFavorite(dir, favorite) { return window['go']['app']['
 export function ChooseProjectDir() { return window['go']['app']['App']['ChooseProjectDir'](); }
 export function AddProject(dir) { return window['go']['app']['App']['AddProject'](dir); }
 export function DeleteProject(dir) { return window['go']['app']['App']['DeleteProject'](dir); }
-export function SetCompletionBadge(count, force) { return window['go']['app']['App']['SetCompletionBadge'](count, force); }
 export function SetTaskbarStatus(count, attention, force) { return window['go']['app']['App']['SetTaskbarStatus'](count, attention, force); }
 export function SetNotificationAttention(count, waiting, force) { return window['go']['app']['App']['SetNotificationAttention'](count, waiting, force); }
-export function ReferenceCodexSession(token, key) { return window['go']['app']['App']['ReferenceCodexSession'](token, key); }
 export function ExportSessionReference(token, key, sourceDir, sourceName) { return window['go']['app']['App']['ExportSessionReference'](token, key, sourceDir, sourceName); }
 export function GetCodexResetCredits() { return window['go']['app']['App']['GetCodexResetCredits'](); }
 export function ConsumeCodexResetCredit(offerToken, creditId) { return window['go']['app']['App']['ConsumeCodexResetCredit'](offerToken, creditId); }

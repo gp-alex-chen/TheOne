@@ -81,17 +81,6 @@ func (a *App) UnhideSession(id string) error {
 	return a.store.SetHidden(id, false)
 }
 
-// GetOpenSessions 返回上次关闭时仍打开着（有存活终端）的会话 ID 集合，
-// 启动时前端据此把所有这些会话全部恢复。集合由后端在会话打开/关闭时
-// 由终端 Manager 自动维护，前端启动时读取 GetOpenSessionRefs。
-func (a *App) GetOpenSessions() []string {
-	ids, err := a.store.LoadOpen()
-	if err != nil {
-		a.DebugLog("读取 open-sessions.json 失败: " + err.Error())
-	}
-	return ids
-}
-
 type OpenSessionRef struct {
 	ID       string `json:"id"`
 	Provider string `json:"provider"`
@@ -179,8 +168,12 @@ func (a *App) cancelledAdoptionTokensLocked() []string {
 	return a.adoptions.cancelledAdoptionTokensLocked()
 }
 
-func validateSessionID(id string) error {
-	return session.ValidateID(id)
+func (a *App) LoadPreferences() (map[string]string, error) {
+	return a.store.Preferences()
+}
+
+func (a *App) SetPreference(key, value string) error {
+	return a.store.SetPreference(key, value)
 }
 
 // GetShell 当前底层 Shell（cmd / pwsh，默认 cmd）。

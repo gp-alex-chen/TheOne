@@ -85,8 +85,8 @@ export function createGitDiffView(deps) {
   let treeCollapsed = false;
   let popoverOpen = false;
   let dragState = null;
+  let activeTreeDragCleanup = null;
   let rangeDrag = null;
-  let currentRows = [];
   let lastRenderedDiffPath = '';
 
   // DOM refs
@@ -289,6 +289,7 @@ export function createGitDiffView(deps) {
 
   function startTreeResize(event) {
     if (treeCollapsed || event.button !== 0 || !Number.isFinite(event.clientX)) return;
+    activeTreeDragCleanup?.();
     const width = sidebar.getBoundingClientRect?.().width || 248;
     dragState = { startX: event.clientX, startWidth: width, pointerId: event.pointerId };
     resizer.classList.add('is-dragging');
@@ -298,16 +299,21 @@ export function createGitDiffView(deps) {
       root.style?.setProperty?.('--gitdiff-tree-width', `${next}px`);
       e.preventDefault?.();
     };
-    const onUp = () => {
-      if (!dragState) return;
-      const finalWidth = Math.round(sidebar.getBoundingClientRect?.().width || dragState.startWidth);
+    const cleanup = () => {
+      activeTreeDragCleanup = null;
       dragState = null;
-      resizer.classList.remove('is-dragging');
+      resizer?.classList?.remove('is-dragging');
       documentRef.removeEventListener?.('pointermove', onMove);
       documentRef.removeEventListener?.('pointerup', onUp);
       documentRef.removeEventListener?.('pointercancel', onUp);
+    };
+    const onUp = () => {
+      if (!dragState) return;
+      const finalWidth = Math.round(sidebar.getBoundingClientRect?.().width || dragState.startWidth);
+      cleanup();
       onTreeWidthChange?.(finalWidth);
     };
+    activeTreeDragCleanup = cleanup;
     documentRef.addEventListener?.('pointermove', onMove);
     documentRef.addEventListener?.('pointerup', onUp);
     documentRef.addEventListener?.('pointercancel', onUp);
@@ -613,7 +619,6 @@ export function createGitDiffView(deps) {
     const preserveBodyScroll = Boolean(vm.diff?.path && vm.diff.path === lastRenderedDiffPath && !vm.loadingDiff);
 
     body.replaceChildren?.();
-    currentRows = [];
 
     if (vm.loadingDiff) {
       lastRenderedDiffPath = '';
@@ -704,7 +709,6 @@ export function createGitDiffView(deps) {
     const rowsWrap = el('div', `gitdiff-rows mode-${vm.viewMode} ${vm.softWrap ? 'wrap-on' : 'wrap-off'}`);
     const baseRows = vm.diffModel?.rows || [];
     const renderRows = vm.viewMode === 'unified' ? buildUnifiedRows(baseRows) : baseRows;
-    currentRows = renderRows;
 
     const annotatedRightLines = new Set();
     const annotatedLeftLines = new Set();
@@ -985,9 +989,11 @@ export function createGitDiffView(deps) {
   }
 
   function stop() {
+    activeTreeDragCleanup?.();
     dragState = null;
     rangeDrag = null;
     lastRenderedDiffPath = '';
+    built = false;
     while (cleanupListeners.length) cleanupListeners.pop()();
   }
 
@@ -999,6 +1005,5 @@ export function createGitDiffView(deps) {
     scrollToAnnotation,
     revealSelectedFile,
     stop,
-    getRowsCount: () => currentRows.length,
   };
 }

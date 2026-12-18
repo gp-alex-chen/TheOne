@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/gp-alex-chen/claude-session-manager/internal/winproc"
 )
 
 var sharedListenLine = regexp.MustCompile(`(?m)^[ \t]*listening on:[ \t]*(ws://127\.0\.0\.1:[1-9][0-9]*)[ \t]*\r?\n`)
@@ -61,7 +62,11 @@ func startSharedCodexProcess(parent context.Context, bin, dir string, env, args 
 	address := &sharedAddressWriter{ready: make(chan string, 1)}
 	cmd.Stderr = address
 	cmd.WaitDelay = 2 * time.Second
-	stop, err := startSharedCodexCommand(cmd)
+	stop, err := winproc.StartSuspendedInJob(cmd)
+	var resumeErr *winproc.ResumeError
+	if errors.As(err, &resumeErr) {
+		err = fmt.Errorf("启动共享 Codex 失败: %w", resumeErr)
+	}
 	if err != nil {
 		cancel()
 		return nil, err

@@ -90,8 +90,8 @@ test('controller-driven classes and states remain represented in split styles', 
     .map(read)
     .join('\n');
   for (const selector of [
-    'active', 'fold-hidden', 'collapsed', 'off', 'idle', 'open', 'running',
-    'blocked', 'working', 'ended-anim', 'unread', 'show', 'cur',
+    'active', 'fold-hidden', 'collapsed', 'off', 'idle', 'open',
+    'working', 'ended-anim', 'show', 'cur',
     'has-update', 'disabled', 'hidden', 'ok', 'warn',
   ]) {
     assert.match(css, new RegExp('\\.' + selector + '\\b|#status-bar\\.' + selector));

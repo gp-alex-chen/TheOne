@@ -10,8 +10,6 @@ export function createSessionRestore({
   const activeRestoreTokens = new Set();
 
   function providerForID(id) {
-    // Older GetOpenSessions returns IDs only; do not infer native leases from
-    // their keys without structured provider metadata.
     return providerForSession(state, id, {inferLegacyKey: false});
   }
   async function initialize() {
@@ -44,16 +42,14 @@ export function createSessionRestore({
       if (!isCurrent()) return;
       let open;
       try {
-        if (typeof backend.GetOpenSessionRefs === 'function') {
-          const refs = await backend.GetOpenSessionRefs();
-          if (!isCurrent()) return;
-          open = [];
-          for (const ref of Array.isArray(refs) ? refs : []) {
-            if (!state.agentProviders.has(ref.provider)) continue;
-            state.sessionProviders.set(ref.id, ref.provider);
-            open.push(ref.id);
-          }
-        } else open = await backend.GetOpenSessions();
+        const refs = await backend.GetOpenSessionRefs();
+        if (!isCurrent()) return;
+        open = [];
+        for (const ref of Array.isArray(refs) ? refs : []) {
+          if (!state.agentProviders.has(ref.provider)) continue;
+          state.sessionProviders.set(ref.id, ref.provider);
+          open.push(ref.id);
+        }
       } catch (error) {
         if (!isCurrent()) return;
         open = [];

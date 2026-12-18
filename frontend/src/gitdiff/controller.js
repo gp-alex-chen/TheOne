@@ -1,6 +1,5 @@
-import { leafOf } from '../utils.js';
-import { dirIdentity } from '../sessions/view.js';
-import { providerCapabilities } from '../agents/capabilities.js';
+import { dirIdentity, leafOf } from '../utils.js';
+import { providerCapabilities, providerDisplayName } from '../agents/capabilities.js';
 import { resolveLiveSessionToken } from '../sessions/identity.js';
 import { buildChangeGroups, collectAllDirKeys, flattenGroupFiles } from './tree.js';
 import { buildDiffViewModel, extractCodeAnchor, formatDiffNotesMarkdown } from './diff-model.js';
@@ -15,13 +14,6 @@ const PREF_TREE_WIDTH = 'gitdiff-tree-width';
 
 const DEFAULT_NOTE_INSTRUCTION = '按文件中的 Diff 标注逐条修改代码，并在当前会话说明处理结果。';
 const DEFAULT_NOTE_INSTRUCTION_WITH_OVERALL = '按文件中的 Diff 标注和总体要求逐条修改代码，并在当前会话说明处理结果。';
-
-function providerLabel(id) {
-  if (id === 'codex') return 'Codex';
-  if (id === 'antigravity') return 'Antigravity';
-  if (id === 'claude') return 'Claude';
-  return id || 'Agent';
-}
 
 function sameDir(a, b) {
   const left = dirIdentity(a);
@@ -171,7 +163,8 @@ export function createGitDiffController({
 
       const provider = terminal.provider || state.sessionProviders?.get?.(realId) || 'claude';
       const caps = providerCapabilities(state, provider);
-      const name = terminal.labelText || terminal.name || state.sessionNames?.get?.(realId) || providerLabel(provider);
+      const providerName = providerDisplayName(state, provider);
+      const name = terminal.labelText || terminal.name || state.sessionNames?.get?.(realId) || providerName;
       const canDirectSend = !isTemporary && (caps.fileSendMode === 'rpc' || caps.fileSendMode === 'terminal_guarded');
       const modeTag = !isTemporary && caps.fileSendMode === 'rpc'
         ? '直发'
@@ -188,7 +181,7 @@ export function createGitDiffController({
         dir,
         fileSendMode: canDirectSend ? caps.fileSendMode : 'manual',
         isActive: token === state.activeToken,
-        label: `${name} · ${providerLabel(provider)} (${modeTag})`,
+        label: `${name} · ${providerName} (${modeTag})`,
       });
     };
 
@@ -233,21 +226,22 @@ export function createGitDiffController({
     if (!chosen) {
       return { mode: 'unavailable', target: null, label: '目标已关闭，请重选' };
     }
+    const providerName = providerDisplayName(state, chosen.provider);
     if (chosen.fileSendMode === 'rpc') {
-      return { mode: 'rpc', target: chosen, label: `发给 ${providerLabel(chosen.provider)} (${count})` };
+      return { mode: 'rpc', target: chosen, label: `发给 ${providerName} (${count})` };
     }
     if (chosen.fileSendMode === 'terminal_guarded') {
-      return { mode: 'guarded', target: chosen, label: `发给 ${providerLabel(chosen.provider)} (${count})…` };
+      return { mode: 'guarded', target: chosen, label: `发给 ${providerName} (${count})…` };
     }
-    return { mode: 'copy', target: chosen, label: `复制指令给 ${providerLabel(chosen.provider)} (${count})` };
+    return { mode: 'copy', target: chosen, label: `复制指令给 ${providerName} (${count})` };
   }
 
-  function buildViewModel() {
+  function buildViewModel({ includeDiff = true } = {}) {
     const changes = statusData?.changes || [];
     const groups = buildChangeGroups(changes, { groupByDir, showUntracked });
     const visibleFiles = flattenGroupFiles(groups);
     const selectedFileIndex = visibleFiles.findIndex((f) => f.path === selectedPath);
-    const diffModel = diffData
+    const diffModel = includeDiff && diffData
       ? buildDiffViewModel(diffData, { collapseUnchanged, expandedBlocks })
       : { rows: [], totalHunks: 0 };
     const annotations = currentAnnotations();
@@ -320,22 +314,22 @@ export function createGitDiffController({
     onToggleGroup: (groupId) => {
       if (collapsedGroups.has(groupId)) collapsedGroups.delete(groupId);
       else collapsedGroups.add(groupId);
-      view.renderTree(buildViewModel());
+      view.renderTree(buildViewModel({ includeDiff: false }));
     },
     onToggleDir: (dirKey) => {
       if (collapsedDirs.has(dirKey)) collapsedDirs.delete(dirKey);
       else collapsedDirs.add(dirKey);
-      view.renderTree(buildViewModel());
+      view.renderTree(buildViewModel({ includeDiff: false }));
     },
     onExpandAllDirs: () => {
       collapsedDirs.clear();
       collapsedGroups.clear();
-      view.renderTree(buildViewModel());
+      view.renderTree(buildViewModel({ includeDiff: false }));
     },
     onCollapseAllDirs: () => {
       const groups = buildChangeGroups(statusData?.changes || [], { groupByDir, showUntracked });
       for (const key of collectAllDirKeys(groups)) collapsedDirs.add(key);
-      view.renderTree(buildViewModel());
+      view.renderTree(buildViewModel({ includeDiff: false }));
     },
     onToggleGroupByDir: () => {
       groupByDir = !groupByDir;
@@ -454,7 +448,7 @@ export function createGitDiffController({
       selectedTargetKey = key;
       selectedTargetExplicit = true;
       targetUnavailable = false;
-      view.renderSendBar(buildViewModel());
+      view.renderSendBar(buildViewModel({ includeDiff: false }));
     },
     onDispatchAnnotations: () => void dispatchAnnotations(),
   });
@@ -987,10 +981,9 @@ export function createGitDiffController({
     close,
     toggle,
     refresh,
-    refreshBadge,
     isOpen: () => openState,
     onContextChanged: () => {
-      if (openState) view.renderSendBar(buildViewModel());
+      if (openState) view.renderSendBar(buildViewModel({ includeDiff: false }));
       else void refreshBadge();
     },
   };

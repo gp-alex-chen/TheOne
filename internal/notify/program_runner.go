@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
+	"github.com/gp-alex-chen/claude-session-manager/internal/winproc"
 )
 
 const programErrorLimit = 4096
@@ -44,7 +46,6 @@ func runProgram(ctx context.Context, c state.NotificationConfig, payload []byte)
 	stderr := &limitedError{}
 	cmd.Stderr = stderr
 	cmd.WaitDelay = time.Second
-	configureProgramProcess(cmd)
 	err := runProgramCommand(cmd)
 	if cmd.ProcessState != nil {
 		result.ExitCode = cmd.ProcessState.ExitCode()
@@ -70,4 +71,13 @@ func runProgram(ctx context.Context, c state.NotificationConfig, payload []byte)
 	}
 	result.Success = err == nil && ctx.Err() == nil
 	return result
+}
+
+func runProgramCommand(cmd *exec.Cmd) error {
+	err := winproc.RunSuspendedInJob(cmd)
+	var resumeErr *winproc.ResumeError
+	if errors.As(err, &resumeErr) {
+		return fmt.Errorf("启动通知程序失败: %w", resumeErr)
+	}
+	return err
 }

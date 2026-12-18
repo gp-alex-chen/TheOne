@@ -96,12 +96,8 @@ func TestRegistrySnapshotRequiresExplicitMemoryCapabilityAndKeepsActiveStatus(t 
 	if err := registry.Register(memory); err != nil {
 		t.Fatal(err)
 	}
-	rows, warnings := registry.StatusSnapshots(context.Background())
-	if len(warnings) != 0 || len(rows) != 1 || rows[0].Provider != "memory-fixture" || active.reads != 0 {
-		t.Fatal("snapshot fell back to an active source or required Status", rows, warnings, active.reads)
-	}
-	rows, warnings = registry.Status(context.Background())
-	if len(warnings) != 0 || len(rows) != 1 || rows[0].Provider != "active-fixture" || active.reads != 1 {
-		t.Fatal("explicit active Status changed", rows, warnings, active.reads)
+	rows, succeeded, warnings := registry.QueryStatusSnapshots(context.Background())
+	if len(warnings) != 0 || len(succeeded) != 1 || succeeded[0] != "memory-fixture" || len(rows) != 1 || rows[0].Provider != "memory-fixture" || active.reads != 0 {
+		t.Fatal("snapshot fell back to an active source or required Status", rows, succeeded, warnings, active.reads)
 	}
 }

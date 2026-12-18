@@ -577,25 +577,7 @@ func (s *Service) GetFileDiff(ctx context.Context, dir, relPath string, opts Dif
 			result.Notice = "二进制文件暂不支持文本对比"
 			return result, nil
 		}
-		newLines := splitLines(workBytes)
-		if len(newLines) > MaxLineCount {
-			result.TooLarge = true
-			result.Notice = fmt.Sprintf("新增文件共 %d 行（超过 %d 行上限），已跳过内联预览", len(newLines), MaxLineCount)
-			return result, nil
-		}
-		result.FullFile = true
-		result.OldLines = []string{}
-		result.NewLines = newLines
-		result.Additions = len(newLines)
-		if len(newLines) > 0 {
-			result.Hunks = []Hunk{{
-				OldStart: 0,
-				OldCount: 0,
-				NewStart: 1,
-				NewCount: len(newLines),
-			}}
-		}
-		return result, nil
+		return populateSingleSideDiff(result, workBytes, false, true), nil
 	}
 
 	// Read base version from HEAD (distinguishing absent path from git read errors).
@@ -625,46 +607,10 @@ func (s *Service) GetFileDiff(ctx context.Context, dir, relPath string, opts Dif
 
 	// Fast path: pure addition (staged new file not in HEAD) or pure deletion.
 	if !headExists && workExists {
-		if workTooLarge {
-			result.TooLarge = true
-			result.Notice = "新增文件超过 512 KiB，已跳过内联预览"
-			return result, nil
-		}
-		newLines := splitLines(workBytes)
-		if len(newLines) > MaxLineCount {
-			result.TooLarge = true
-			result.Notice = fmt.Sprintf("新增文件共 %d 行（超过 %d 行上限），已跳过内联预览", len(newLines), MaxLineCount)
-			return result, nil
-		}
-		result.FullFile = true
-		result.OldLines = []string{}
-		result.NewLines = newLines
-		result.Additions = len(newLines)
-		if len(newLines) > 0 {
-			result.Hunks = []Hunk{{OldStart: 0, OldCount: 0, NewStart: 1, NewCount: len(newLines)}}
-		}
-		return result, nil
+		return populateSingleSideDiff(result, workBytes, workTooLarge, true), nil
 	}
 	if headExists && !workExists {
-		if headTooLarge {
-			result.TooLarge = true
-			result.Notice = "已删除文件超过 512 KiB，已跳过内联预览"
-			return result, nil
-		}
-		oldLines := splitLines(headBytes)
-		if len(oldLines) > MaxLineCount {
-			result.TooLarge = true
-			result.Notice = fmt.Sprintf("已删除文件共 %d 行（超过 %d 行上限），已跳过内联预览", len(oldLines), MaxLineCount)
-			return result, nil
-		}
-		result.FullFile = true
-		result.OldLines = oldLines
-		result.NewLines = []string{}
-		result.Deletions = len(oldLines)
-		if len(oldLines) > 0 {
-			result.Hunks = []Hunk{{OldStart: 1, OldCount: len(oldLines), NewStart: 0, NewCount: 0}}
-		}
-		return result, nil
+		return populateSingleSideDiff(result, headBytes, headTooLarge, false), nil
 	}
 	if !headExists && !workExists {
 		result.Notice = "文件在 HEAD 与工作区均不存在"
@@ -1002,6 +948,41 @@ func splitLines(data []byte) []string {
 		lines[i] = strings.TrimSuffix(line, "\r")
 	}
 	return lines
+}
+
+func populateSingleSideDiff(result FileDiffResult, raw []byte, tooLarge, isAdd bool) FileDiffResult {
+	label := "已删除文件"
+	if isAdd {
+		label = "新增文件"
+	}
+	if tooLarge {
+		result.TooLarge = true
+		result.Notice = label + "超过 512 KiB，已跳过内联预览"
+		return result
+	}
+	lines := splitLines(raw)
+	if len(lines) > MaxLineCount {
+		result.TooLarge = true
+		result.Notice = fmt.Sprintf("%s共 %d 行（超过 %d 行上限），已跳过内联预览", label, len(lines), MaxLineCount)
+		return result
+	}
+	result.FullFile = true
+	if isAdd {
+		result.OldLines = []string{}
+		result.NewLines = lines
+		result.Additions = len(lines)
+		if len(lines) > 0 {
+			result.Hunks = []Hunk{{OldStart: 0, OldCount: 0, NewStart: 1, NewCount: len(lines)}}
+		}
+	} else {
+		result.OldLines = lines
+		result.NewLines = []string{}
+		result.Deletions = len(lines)
+		if len(lines) > 0 {
+			result.Hunks = []Hunk{{OldStart: 1, OldCount: len(lines), NewStart: 0, NewCount: 0}}
+		}
+	}
+	return result
 }
 
 func firstNonEmpty(values ...string) string {

@@ -12,33 +12,40 @@ import (
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	"github.com/gp-alex-chen/claude-session-manager/internal/reviewfs"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
+	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
+	"golang.org/x/sys/windows"
 )
 
-func publicationFixture(t *testing.T, kind provider.ID, legacy bool) (*App, state.ReviewSession, string) {
+func publicationFixture(t *testing.T, kind provider.ID) (*App, string, state.ReviewSession, string) {
 	t.Helper()
-	a, store, _, _ := testApp(t)
-	rec := state.ReviewSession{ID: "review-publication", ParentID: "12345678-abcd-ef01-2345-6789abcdef01", RuntimeToken: "review-runtime", ChildID: "01900000-0000-7000-8000-000000000001", Dir: t.TempDir(), Provider: string(kind), Requirement: "check"}
+	storeDir := t.TempDir()
+	store := state.NewStore(storeDir)
+	a := NewAppWithStore(store)
+	a.debugLog = func(string) {}
+	a.terms = terminal.NewManagerWithStart(terminal.Callbacks{}, store.SaveOpen, func(string, string, int, int, []string) (terminal.Pty, error) {
+		return newShutdownPty(), nil
+	})
+	t.Cleanup(func() { a.terms.CloseAll() })
+	rec := state.ReviewSession{
+		ID: "review-publication", ParentID: "12345678-abcd-ef01-2345-6789abcdef01",
+		RuntimeToken: "review-runtime", ChildID: "01900000-0000-7000-8000-000000000001",
+		Dir: t.TempDir(), Provider: string(kind), Requirement: "check",
+	}
 	if kind != provider.Claude {
 		rec.ChildID = string(kind) + ":" + rec.ChildID
 	}
-	if !legacy {
-		var err error
-		rec.ReportPath, err = reviewfs.Path(rec.Dir, rec.ID, "report.md")
-		if err != nil {
-			t.Fatal(err)
-		}
+	var err error
+	rec.ReportPath, err = reviewfs.Path(rec.Dir, rec.ID, "report.md")
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err := store.PutReviewSession(rec); err != nil {
 		t.Fatal(err)
 	}
-	path, err := a.reviewReportPath(rec)
-	if err != nil {
+	if err = os.MkdirAll(filepath.Dir(rec.ReportPath), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
-	return a, rec, path
+	return a, storeDir, rec, rec.ReportPath
 }
 
 func writePublicationFile(t *testing.T, path, text string) {
@@ -77,7 +84,7 @@ func writeMinimalPublicationReceipt(t *testing.T, path, id string) {
 }
 
 func TestReviewPublicationMinimalReceiptConfirmsAndTracksEdits(t *testing.T) {
-	a, rec, path := publicationFixture(t, provider.Antigravity, false)
+	a, _, rec, path := publicationFixture(t, provider.Antigravity)
 	d := a.currentEvents()
 	observer := newReviewReportObserver(a, context.Background(), d, rec, false)
 	receiptPath := filepath.Join(filepath.Dir(path), "report.ready.json")
@@ -103,13 +110,11 @@ func TestReviewPublicationMinimalReceiptConfirmsAndTracksEdits(t *testing.T) {
 	if err != nil || len(doc.Reports) != 1 || doc.Reports[0].Body != v1 || len(events) != 1 {
 		t.Fatalf("minimal receipt did not deliver V1: %+v %+v %v", doc.Reports, events, err)
 	}
-	// Repeated scan does not replay.
 	observer.scan()
 	if len(publicationEvents(d)) != 0 {
 		t.Fatal("minimal receipt replayed V1")
 	}
 
-	// Updating report.md without rewriting receipt does not confirm draft.
 	const v2 = "# 精简回执报告 V2\n"
 	t2 := t1.Add(2 * time.Second)
 	writePublicationFile(t, path, v2)
@@ -121,7 +126,6 @@ func TestReviewPublicationMinimalReceiptConfirmsAndTracksEdits(t *testing.T) {
 		t.Fatal("stale minimal receipt confirmed newer report draft")
 	}
 
-	// Rewriting minimal receipt confirms V2 and triggers one delivery event.
 	writeMinimalPublicationReceipt(t, path, rec.ID)
 	if err := os.Chtimes(receiptPath, t2, t2); err != nil {
 		t.Fatal(err)
@@ -137,7 +141,7 @@ func TestReviewPublicationMinimalReceiptConfirmsAndTracksEdits(t *testing.T) {
 func TestReviewPublicationConfirmsExactNewContentIndependentlyOfAgent(t *testing.T) {
 	for _, kind := range []provider.ID{provider.Claude, provider.Codex, provider.Antigravity} {
 		t.Run(string(kind), func(t *testing.T) {
-			a, rec, path := publicationFixture(t, kind, false)
+			a, _, rec, path := publicationFixture(t, kind)
 			d := a.currentEvents()
 			observer := newReviewReportObserver(a, context.Background(), d, rec, false)
 			const v1 = "\ufeff# 完整报告 V1\n核验通过。\n"
@@ -150,13 +154,13 @@ func TestReviewPublicationConfirmsExactNewContentIndependentlyOfAgent(t *testing
 					t.Fatalf("unconfirmed report became a delivery: %+v, %v", doc.Reports, err)
 				}
 			}
-			assertNone() // Ordinary writes do not assert delivery.
+			assertNone()
 			writePublicationFile(t, filepath.Join(filepath.Dir(path), "report.ready.json"), `{"reviewId":`)
 			assertNone()
 			writePublicationReceipt(t, path, "another-review", state.ReviewTextHash(v1))
 			assertNone()
 			writePublicationReceipt(t, path, rec.ID, state.ReviewTextHash(strings.TrimPrefix(v1, "\ufeff")))
-			assertNone() // The receipt must hash exact bytes, including a BOM.
+			assertNone()
 			writePublicationReceipt(t, path, rec.ID, strings.ToUpper(state.ReviewTextHash(v1)))
 			observer.scan()
 			doc, err := a.store.Reviews()
@@ -193,37 +197,33 @@ func TestReviewPublicationConfirmsExactNewContentIndependentlyOfAgent(t *testing
 	}
 }
 
-func TestReviewPublicationRecoversLegacyAndProjectReportsWithoutReplaying(t *testing.T) {
-	for _, legacy := range []bool{false, true} {
-		a, rec, path := publicationFixture(t, provider.Codex, legacy)
-		writePublicationFile(t, path, "valid before startup")
-		writePublicationReceipt(t, path, rec.ID, state.ReviewTextHash("valid before startup"))
-		d := a.currentEvents()
-		newReviewReportObserver(a, context.Background(), d, rec, true).scan()
-		doc, err := a.store.Reviews()
-		if err != nil || len(doc.Reports) != 1 || len(publicationEvents(d)) != 0 {
-			t.Fatal("startup did not recover silently", doc, err)
-		}
-		// A fresh Store must read the persisted version, not just an in-memory dedupe flag.
-		legacyPath, _ := a.store.ReviewMaterialPath(rec.ID, "report")
-		a = NewAppWithStore(state.NewStore(filepath.Dir(filepath.Dir(filepath.Dir(legacyPath)))))
-		d = a.currentEvents()
-		observer := newReviewReportObserver(a, context.Background(), d, rec, true)
-		observer.scan()
-		if len(publicationEvents(d)) != 0 {
-			t.Fatal("persisted receipt replayed")
-		}
-		writePublicationFile(t, path, "new after startup")
-		writePublicationReceipt(t, path, rec.ID, state.ReviewTextHash("new after startup"))
-		observer.scan()
-		if len(publicationEvents(d)) != 1 {
-			t.Fatal("new delivery after startup was lost")
-		}
+func TestReviewPublicationRecoversProjectReportsWithoutReplaying(t *testing.T) {
+	a, storeDir, rec, path := publicationFixture(t, provider.Codex)
+	writePublicationFile(t, path, "valid before startup")
+	writePublicationReceipt(t, path, rec.ID, state.ReviewTextHash("valid before startup"))
+	d := a.currentEvents()
+	newReviewReportObserver(a, context.Background(), d, rec, true).scan()
+	doc, err := a.store.Reviews()
+	if err != nil || len(doc.Reports) != 1 || len(publicationEvents(d)) != 0 {
+		t.Fatal("startup did not recover silently", doc, err)
+	}
+	a = NewAppWithStore(state.NewStore(storeDir))
+	d = a.currentEvents()
+	observer := newReviewReportObserver(a, context.Background(), d, rec, true)
+	observer.scan()
+	if len(publicationEvents(d)) != 0 {
+		t.Fatal("persisted receipt replayed")
+	}
+	writePublicationFile(t, path, "new after startup")
+	writePublicationReceipt(t, path, rec.ID, state.ReviewTextHash("new after startup"))
+	observer.scan()
+	if len(publicationEvents(d)) != 1 {
+		t.Fatal("new delivery after startup was lost")
 	}
 }
 
 func TestReviewPublicationRejectsInvalidContentAndDoesNotRepeatManualCapture(t *testing.T) {
-	a, rec, path := publicationFixture(t, provider.Claude, false)
+	a, _, rec, path := publicationFixture(t, provider.Claude)
 	d := a.currentEvents()
 	observer := newReviewReportObserver(a, context.Background(), d, rec, false)
 	for _, body := range []string{"", " \n", "bad\x00text", "\xff", strings.Repeat("a", (64<<10)+1)} {
@@ -257,13 +257,12 @@ func TestReviewPublicationRejectsInvalidContentAndDoesNotRepeatManualCapture(t *
 
 func TestReviewPublicationRequiresDurableCommitAndRetainsStartupBaselineOnRetry(t *testing.T) {
 	for _, historical := range []bool{false, true} {
-		a, rec, path := publicationFixture(t, provider.Antigravity, false)
+		a, storeDir, rec, path := publicationFixture(t, provider.Antigravity)
 		d := a.currentEvents()
 		observer := newReviewReportObserver(a, context.Background(), d, rec, historical)
 		writePublicationFile(t, path, "confirmed report")
 		writePublicationReceipt(t, path, rec.ID, state.ReviewTextHash("confirmed report"))
-		legacyPath, _ := a.store.ReviewMaterialPath(rec.ID, "report")
-		docPath := filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(legacyPath))), "reviews.json")
+		docPath := filepath.Join(storeDir, "reviews.json")
 		valid, err := os.ReadFile(docPath)
 		if err != nil {
 			t.Fatal(err)
@@ -287,7 +286,7 @@ func TestReviewPublicationRequiresDurableCommitAndRetainsStartupBaselineOnRetry(
 
 func TestReviewPublicationCannotCommitForDeletedOrPendingDeletion(t *testing.T) {
 	for _, pending := range []bool{false, true} {
-		a, rec, path := publicationFixture(t, provider.Codex, false)
+		a, _, rec, path := publicationFixture(t, provider.Codex)
 		d := a.currentEvents()
 		observer := newReviewReportObserver(a, context.Background(), d, rec, false)
 		writePublicationFile(t, path, "new report")
@@ -309,13 +308,30 @@ func TestReviewPublicationCannotCommitForDeletedOrPendingDeletion(t *testing.T) 
 	}
 }
 
-func TestReviewPublicationWatcherAutomaticallyConfirmsAndStops(t *testing.T) {
-	a, rec, path := publicationFixture(t, provider.Antigravity, false)
+func TestReviewPublicationWatcherOnlyWatchesActiveReviewsAndStopsOnClose(t *testing.T) {
+	a, _, rec, path := publicationFixture(t, provider.Antigravity)
+	// Start live terminal for rec so it is actively watched.
+	if err := a.terms.Start(rec.RuntimeToken, "fixture", rec.Dir); err != nil {
+		t.Fatal(err)
+	}
+	// Add a closed historical review whose terminal is NOT running.
+	closedRec := rec
+	closedRec.ID = "closed-historical-review"
+	closedRec.RuntimeToken = "closed-runtime"
+	closedRec.ChildID = "antigravity:01900000-0000-7000-8000-000000000009"
+	closedRec.ReportPath, _ = reviewfs.Path(closedRec.Dir, closedRec.ID, "report.md")
+	if err := reviewfs.Ensure(closedRec.Dir, closedRec.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.store.PutReviewSession(closedRec); err != nil {
+		t.Fatal(err)
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	a.lifecycle.ctx = ctx
 	d := a.currentEvents()
 	done := make(chan struct{})
-	go func() { defer close(done); a.runReviewFeedback(ctx) }()
+	go func() { defer close(done); a.runReviewWatches(ctx) }()
 	defer func() {
 		cancel()
 		select {
@@ -324,7 +340,6 @@ func TestReviewPublicationWatcherAutomaticallyConfirmsAndStops(t *testing.T) {
 			t.Fatal("publication worker failed to stop")
 		}
 	}()
-	// The existing review journal's initial invalidation establishes the scan.
 	select {
 	case <-d.wake:
 		_ = d.take()
@@ -347,11 +362,15 @@ func TestReviewPublicationWatcherAutomaticallyConfirmsAndStops(t *testing.T) {
 			}
 		}
 	}
-	// The first new publication of an already saved review must animate too.
+	// External edits to a closed historical review must NOT be watched or auto-committed.
+	writePublicationFile(t, closedRec.ReportPath, "external edit on closed review")
+	writePublicationReceipt(t, closedRec.ReportPath, closedRec.ID, state.ReviewTextHash("external edit on closed review"))
+	// Active review delivers automatically.
 	writePublicationFile(t, path, "first delivery after startup")
 	writePublicationReceipt(t, path, rec.ID, state.ReviewTextHash("first delivery after startup"))
 	waitReceipt(rec.ID)
-	// Publish on a newly added review, not a historical startup receipt.
+
+	// Start a new active review and verify delivery.
 	newRec := rec
 	newRec.ID = "new-review"
 	newRec.RuntimeToken = "new-review-runtime"
@@ -360,38 +379,47 @@ func TestReviewPublicationWatcherAutomaticallyConfirmsAndStops(t *testing.T) {
 	if err := reviewfs.Ensure(newRec.Dir, newRec.ID, true); err != nil {
 		t.Fatal(err)
 	}
+	if err := a.terms.Start(newRec.RuntimeToken, "fixture", newRec.Dir); err != nil {
+		t.Fatal(err)
+	}
 	if err := a.store.PutReviewSession(newRec); err != nil {
 		t.Fatal(err)
 	}
+	a.review.signalWatch()
 	writePublicationFile(t, newRec.ReportPath, "automatically published")
 	writePublicationReceipt(t, newRec.ReportPath, newRec.ID, state.ReviewTextHash("automatically published"))
 	waitReceipt(newRec.ID)
+
 	writePublicationFile(t, path, "second delivery after startup")
 	writePublicationReceipt(t, path, rec.ID, state.ReviewTextHash("second delivery after startup"))
 	waitReceipt(rec.ID)
-}
 
-func TestReviewPublicationEmitsReturnEventWhenAnotherInstancePersistedReportFirst(t *testing.T) {
-	a1, rec, path := publicationFixture(t, provider.Codex, false)
-	legacyPath, err := a1.store.ReviewMaterialPath(rec.ID, "report")
+	// Verify closed historical review still has zero committed reports.
+	doc, err := a.store.Reviews()
 	if err != nil {
 		t.Fatal(err)
 	}
-	storeDir := filepath.Dir(filepath.Dir(filepath.Dir(legacyPath)))
+	for _, r := range doc.Reports {
+		if r.ReviewID == closedRec.ID {
+			t.Fatalf("closed historical review unexpectedly committed external report: %+v", r)
+		}
+	}
+}
+
+func TestReviewPublicationEmitsReturnEventWhenAnotherInstancePersistedReportFirst(t *testing.T) {
+	a1, storeDir, rec, path := publicationFixture(t, provider.Codex)
 	a2 := NewAppWithStore(state.NewStore(storeDir))
 	a2.providers = a2.newProviderRegistry(false)
 
 	d1, d2 := a1.currentEvents(), a2.currentEvents()
 	obs1 := newReviewReportObserver(a1, context.Background(), d1, rec, true)
 	obs2 := newReviewReportObserver(a2, context.Background(), d2, rec, true)
-	// Initial baseline scan with no report yet.
 	obs1.scan()
 	obs2.scan()
 	if len(publicationEvents(d1)) != 0 || len(publicationEvents(d2)) != 0 {
 		t.Fatal("empty startup scan emitted report event")
 	}
 
-	// Reviewer writes report + receipt; background instance a1 wins PublishReviewReport.
 	const v1 = "# Multi-instance report\n"
 	writePublicationFile(t, path, v1)
 	writePublicationReceipt(t, path, rec.ID, state.ReviewTextHash(v1))
@@ -401,15 +429,643 @@ func TestReviewPublicationEmitsReturnEventWhenAnotherInstancePersistedReportFirs
 		t.Fatalf("winning instance did not emit report event: %+v", ev1)
 	}
 
-	// Foreground instance a2 scans afterwards (added == false), yet must still emit once.
 	obs2.scan()
 	ev2 := publicationEvents(d2)
 	if len(ev2) != 1 || ev2[0] != ev1[0] {
 		t.Fatalf("second instance lost return event after cross-instance commit: got=%+v want=%+v", ev2, ev1)
 	}
-	// Repeating scan on a2 must not replay.
 	obs2.scan()
 	if len(publicationEvents(d2)) != 0 {
 		t.Fatal("second instance replayed already announced report")
 	}
+}
+
+func TestReviewPublicationReopenedTerminalIgnoresExternalEditsMadeWhileClosed(t *testing.T) {
+	a, _, rec, path := publicationFixture(t, provider.Antigravity)
+	if err := a.terms.Start(rec.RuntimeToken, "fixture", rec.Dir); err != nil {
+		t.Fatal(err)
+	}
+	// Also seed a historical review that is already closed at watcher startup.
+	closedRec := rec
+	closedRec.ID = "closed-at-startup"
+	closedRec.RuntimeToken = "closed-at-startup-runtime"
+	closedRec.ChildID = "antigravity:01900000-0000-7000-8000-000000000010"
+	closedRec.ReportPath, _ = reviewfs.Path(closedRec.Dir, closedRec.ID, "report.md")
+	if err := reviewfs.Ensure(closedRec.Dir, closedRec.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.store.PutReviewSession(closedRec); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d := a.currentEvents()
+	watches := newReviewReportWatches(a, ctx, d)
+	defer watches.close()
+
+	observe := func() {
+		t.Helper()
+		doc, err := a.store.Reviews()
+		if err != nil {
+			t.Fatal(err)
+		}
+		watches.observe(doc)
+	}
+
+	// Startup: rec is active, closedRec is closed.
+	observe()
+	if len(watches.watches) != 1 {
+		t.Fatalf("expected 1 active watch at startup, got %d", len(watches.watches))
+	}
+
+	// Close rec's terminal so neither review has an active watch.
+	a.terms.Kill(rec.RuntimeToken)
+	observe()
+	if len(watches.watches) != 0 {
+		t.Fatalf("expected 0 watches after closing review terminal, got %d", len(watches.watches))
+	}
+
+	// External edits while both review terminals are closed (test both minimal and explicit-hash receipts).
+	const externalActive = "# External edit while closed (previously active)\n"
+	writePublicationFile(t, path, externalActive)
+	writeMinimalPublicationReceipt(t, path, rec.ID)
+
+	const externalStartupClosed = "# External edit while closed (closed at startup)\n"
+	writePublicationFile(t, closedRec.ReportPath, externalStartupClosed)
+	writePublicationReceipt(t, closedRec.ReportPath, closedRec.ID, state.ReviewTextHash(externalStartupClosed))
+
+	// Reopen both review terminals via their persisted ChildIDs.
+	if err := a.terms.Start(rec.ChildID, "fixture", rec.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.terms.Start(closedRec.ChildID, "fixture", closedRec.Dir); err != nil {
+		t.Fatal(err)
+	}
+	observe()
+
+	// Neither reopened review may auto-commit or broadcast the external edits made while closed.
+	doc, err := a.store.Reviews()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Reports) != 0 {
+		t.Fatalf("reopening closed review terminals unexpectedly committed external edits: %+v", doc.Reports)
+	}
+	if events := publicationEvents(d); len(events) != 0 {
+		t.Fatalf("reopening closed review terminals unexpectedly emitted report events: %+v", events)
+	}
+
+	waitReceipt := func(reviewID string) deliveryChange {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case <-d.wake:
+				for _, receipt := range publicationEvents(d) {
+					if receipt.ReviewID == reviewID && receipt.ReportID != "" {
+						return receipt
+					}
+				}
+			case <-deadline:
+				t.Fatalf("no automatic report delivery after active write for %s", reviewID)
+			}
+		}
+	}
+
+	// Subsequent publications while the reopened terminals are active MUST deliver normally.
+	const activeV2 = "# Fresh report written by reopened active review\n"
+	writePublicationFile(t, path, activeV2)
+	writePublicationReceipt(t, path, rec.ID, state.ReviewTextHash(activeV2))
+	ev1 := waitReceipt(rec.ID)
+
+	const closedV2 = "# Fresh report written after opening historical review\n"
+	writePublicationFile(t, closedRec.ReportPath, closedV2)
+	writePublicationReceipt(t, closedRec.ReportPath, closedRec.ID, state.ReviewTextHash(closedV2))
+	ev2 := waitReceipt(closedRec.ID)
+
+	doc, err = a.store.Reviews()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Reports) != 2 {
+		t.Fatalf("expected exactly 2 active reports (excluding external edits), got %+v", doc.Reports)
+	}
+	seenBodies := map[string]string{}
+	for _, r := range doc.Reports {
+		seenBodies[r.ReviewID] = r.Body
+	}
+	if seenBodies[rec.ID] != activeV2 || seenBodies[closedRec.ID] != closedV2 {
+		t.Fatalf("unexpected persisted report bodies: %+v", seenBodies)
+	}
+	if ev1.ReportID == "" || ev2.ReportID == "" {
+		t.Fatalf("missing report ids in events: %+v %+v", ev1, ev2)
+	}
+}
+
+func openExclusiveWindowsFile(t *testing.T, path string) windows.Handle {
+	t.Helper()
+	ptr, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(ptr, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatalf("exclusive open %s: %v", path, err)
+	}
+	return h
+}
+
+func waitReviewReportReceipt(t *testing.T, d *eventDispatcher, reviewID string) deliveryChange {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case <-d.wake:
+			for _, receipt := range publicationEvents(d) {
+				if receipt.ReviewID == reviewID && receipt.ReportID != "" {
+					return receipt
+				}
+			}
+		case <-deadline:
+			t.Fatalf("no automatic report delivery for %s", reviewID)
+		}
+	}
+}
+
+func TestReviewPublicationReopenCapturesPreOpenBaselineBeforeObserve(t *testing.T) {
+	t.Run("first report written before observe after reopen is delivered", func(t *testing.T) {
+		a, _, rec, path := publicationFixture(t, provider.Claude)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		d := a.currentEvents()
+		watches := newReviewReportWatches(a, ctx, d)
+		defer watches.close()
+
+		observe := func() {
+			t.Helper()
+			doc, err := a.store.Reviews()
+			if err != nil {
+				t.Fatal(err)
+			}
+			watches.observe(doc)
+		}
+
+		// Confirm closed state first.
+		observe()
+		if len(watches.watches) != 0 {
+			t.Fatalf("expected 0 watches while closed, got %d", len(watches.watches))
+		}
+
+		// Reopen via real StartSession, then write V1 + minimal receipt BEFORE observe runs.
+		if _, err := a.StartSession(rec.ChildID, rec.Dir); err != nil {
+			t.Fatal(err)
+		}
+		if !a.isReviewTerminalActive(rec) {
+			t.Fatal("expected reopened review terminal to be active")
+		}
+		const v1 = "# First report written before observe\n"
+		writePublicationFile(t, path, v1)
+		writeMinimalPublicationReceipt(t, path, rec.ID)
+
+		// Now outer loop processes the wake. V1 MUST be delivered, not swallowed.
+		observe()
+		doc, err := a.store.Reviews()
+		if err != nil || len(doc.Reports) != 1 || doc.Reports[0].Body != v1 {
+			t.Fatalf("V1 written before observe was lost: reports=%+v err=%v", doc.Reports, err)
+		}
+		if events := publicationEvents(d); len(events) != 1 || events[0].ReviewID != rec.ID {
+			t.Fatalf("expected 1 review_report event for V1, got %+v", events)
+		}
+
+		// Subsequent V2 also delivers normally.
+		const v2 = "# Second report after reopen\n"
+		t2 := time.Now().Add(2 * time.Second)
+		writePublicationFile(t, path, v2)
+		_ = os.Chtimes(path, t2, t2)
+		writeMinimalPublicationReceipt(t, path, rec.ID)
+		_ = os.Chtimes(filepath.Join(filepath.Dir(path), reviewfs.ReportReceiptName), t2, t2)
+		waitReviewReportReceipt(t, d, rec.ID)
+		doc, err = a.store.Reviews()
+		if err != nil || len(doc.Reports) != 2 || doc.Reports[1].Body != v2 {
+			t.Fatalf("V2 did not deliver: reports=%+v err=%v", doc.Reports, err)
+		}
+	})
+
+	t.Run("pre-open external edit ignored while post-open overwrite before observe delivers", func(t *testing.T) {
+		a, _, rec, path := publicationFixture(t, provider.Claude)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		d := a.currentEvents()
+		watches := newReviewReportWatches(a, ctx, d)
+		defer watches.close()
+
+		observe := func() {
+			t.Helper()
+			doc, err := a.store.Reviews()
+			if err != nil {
+				t.Fatal(err)
+			}
+			watches.observe(doc)
+		}
+
+		observe()
+
+		// External write while closed.
+		const ext1 = "# External edit 1 while closed\n"
+		writePublicationFile(t, path, ext1)
+		writeMinimalPublicationReceipt(t, path, rec.ID)
+
+		if _, err := a.StartSession(rec.ChildID, rec.Dir); err != nil {
+			t.Fatal(err)
+		}
+		observe()
+		if doc, err := a.store.Reviews(); err != nil || len(doc.Reports) != 0 || len(publicationEvents(d)) != 0 {
+			t.Fatalf("pre-open external edit leaked on reopen: %+v %v", doc.Reports, err)
+		}
+
+		// Close again, write another external edit, reopen, then IMMEDIATELY write a fresh report before observe.
+		a.TermKill(rec.ChildID)
+		observe()
+		const ext2 = "# External edit 2 while closed\n"
+		writePublicationFile(t, path, ext2)
+		writeMinimalPublicationReceipt(t, path, rec.ID)
+
+		if _, err := a.StartSession(rec.ChildID, rec.Dir); err != nil {
+			t.Fatal(err)
+		}
+		const fresh = "# Fresh post-open report written before observe\n"
+		tNext := time.Now().Add(2 * time.Second)
+		writePublicationFile(t, path, fresh)
+		_ = os.Chtimes(path, tNext, tNext)
+		writeMinimalPublicationReceipt(t, path, rec.ID)
+		_ = os.Chtimes(filepath.Join(filepath.Dir(path), reviewfs.ReportReceiptName), tNext, tNext)
+
+		observe()
+		doc, err := a.store.Reviews()
+		if err != nil || len(doc.Reports) != 1 || doc.Reports[0].Body != fresh {
+			t.Fatalf("fresh post-open report before observe was lost: %+v %v", doc.Reports, err)
+		}
+		if events := publicationEvents(d); len(events) != 1 || events[0].ReviewID != rec.ID {
+			t.Fatalf("expected 1 review_report event, got %+v", events)
+		}
+	})
+
+	t.Run("startup reopen before watcher init ignores pre-open external edit and delivers new write", func(t *testing.T) {
+		a, _, rec, path := publicationFixture(t, provider.Claude)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		d := a.currentEvents()
+		watches := newReviewReportWatches(a, ctx, d)
+		defer watches.close()
+
+		// External edit already on disk before startup restore opens the terminal.
+		const external = "# External edit on disk before startup restore\n"
+		writePublicationFile(t, path, external)
+		writeMinimalPublicationReceipt(t, path, rec.ID)
+
+		// Startup restore opens the review terminal BEFORE watches.observe has ever initialized.
+		if _, err := a.StartSession(rec.ChildID, rec.Dir); err != nil {
+			t.Fatal(err)
+		}
+		doc, err := a.store.Reviews()
+		if err != nil {
+			t.Fatal(err)
+		}
+		watches.observe(doc)
+		doc, err = a.store.Reviews()
+		if err != nil || len(doc.Reports) != 0 || len(publicationEvents(d)) != 0 {
+			t.Fatalf("startup reopen before watcher init committed pre-open external edit: %+v %v", doc.Reports, err)
+		}
+
+		// Active write after startup reopen delivers normally.
+		const fresh = "# Fresh report after startup reopen\n"
+		tNext := time.Now().Add(2 * time.Second)
+		writePublicationFile(t, path, fresh)
+		_ = os.Chtimes(path, tNext, tNext)
+		writeMinimalPublicationReceipt(t, path, rec.ID)
+		_ = os.Chtimes(filepath.Join(filepath.Dir(path), reviewfs.ReportReceiptName), tNext, tNext)
+		waitReviewReportReceipt(t, d, rec.ID)
+		doc, err = a.store.Reviews()
+		if err != nil || len(doc.Reports) != 1 || doc.Reports[0].Body != fresh {
+			t.Fatalf("active write after startup reopen failed: %+v %v", doc.Reports, err)
+		}
+	})
+}
+
+func TestReviewPublicationReopenLockedPreOpenReceiptDistinguishesNewWrite(t *testing.T) {
+	t.Run("locked receipt unlocked then new report A delivers", func(t *testing.T) {
+		a, _, rec, path := publicationFixture(t, provider.Claude)
+		receiptPath := filepath.Join(filepath.Dir(path), reviewfs.ReportReceiptName)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		d := a.currentEvents()
+		watches := newReviewReportWatches(a, ctx, d)
+		defer watches.close()
+
+		observe := func() {
+			t.Helper()
+			doc, err := a.store.Reviews()
+			if err != nil {
+				t.Fatal(err)
+			}
+			watches.observe(doc)
+		}
+
+		observe()
+		writePublicationFile(t, path, "# Pre-open old report\n")
+		writeMinimalPublicationReceipt(t, path, rec.ID)
+		handle := openExclusiveWindowsFile(t, receiptPath)
+		closedHandle := false
+		defer func() {
+			if !closedHandle {
+				_ = windows.CloseHandle(handle)
+			}
+		}()
+
+		if _, err := a.StartSession(rec.ChildID, rec.Dir); err != nil {
+			t.Fatal(err)
+		}
+		observe()
+
+		// Release lock, then write new Report A + minimal receipt.
+		if err := windows.CloseHandle(handle); err != nil {
+			t.Fatal(err)
+		}
+		closedHandle = true
+
+		const reportA = "# Report A after lock release\n"
+		tA := time.Now().Add(2 * time.Second)
+		writePublicationFile(t, path, reportA)
+		_ = os.Chtimes(path, tA, tA)
+		writeMinimalPublicationReceipt(t, path, rec.ID)
+		_ = os.Chtimes(receiptPath, tA, tA)
+
+		waitReviewReportReceipt(t, d, rec.ID)
+		doc, err := a.store.Reviews()
+		if err != nil || len(doc.Reports) != 1 || doc.Reports[0].Body != reportA {
+			t.Fatalf("Report A after locked pre-open receipt was swallowed: %+v %v", doc.Reports, err)
+		}
+
+		const reportB = "# Report B after A\n"
+		tB := tA.Add(2 * time.Second)
+		writePublicationFile(t, path, reportB)
+		_ = os.Chtimes(path, tB, tB)
+		writeMinimalPublicationReceipt(t, path, rec.ID)
+		_ = os.Chtimes(receiptPath, tB, tB)
+		waitReviewReportReceipt(t, d, rec.ID)
+		doc, err = a.store.Reviews()
+		if err != nil || len(doc.Reports) != 2 || doc.Reports[1].Body != reportB {
+			t.Fatalf("Report B did not deliver: %+v %v", doc.Reports, err)
+		}
+	})
+
+	t.Run("locked receipt unlocked without new write keeps old report ignored", func(t *testing.T) {
+		a, _, rec, path := publicationFixture(t, provider.Claude)
+		receiptPath := filepath.Join(filepath.Dir(path), reviewfs.ReportReceiptName)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		d := a.currentEvents()
+		watches := newReviewReportWatches(a, ctx, d)
+		defer watches.close()
+
+		observe := func() {
+			t.Helper()
+			doc, err := a.store.Reviews()
+			if err != nil {
+				t.Fatal(err)
+			}
+			watches.observe(doc)
+		}
+
+		observe()
+		writePublicationFile(t, path, "# Unchanged pre-open report\n")
+		writeMinimalPublicationReceipt(t, path, rec.ID)
+		handle := openExclusiveWindowsFile(t, receiptPath)
+		closedHandle := false
+		defer func() {
+			if !closedHandle {
+				_ = windows.CloseHandle(handle)
+			}
+		}()
+
+		if _, err := a.StartSession(rec.ChildID, rec.Dir); err != nil {
+			t.Fatal(err)
+		}
+		observe()
+
+		if err := windows.CloseHandle(handle); err != nil {
+			t.Fatal(err)
+		}
+		closedHandle = true
+
+		// Wait past the 2s retry interval so the observer retries reading the unchanged pre-open files.
+		time.Sleep(2400 * time.Millisecond)
+		doc, err := a.store.Reviews()
+		if err != nil || len(doc.Reports) != 0 || len(publicationEvents(d)) != 0 {
+			t.Fatalf("unchanged pre-open locked report was unexpectedly committed: %+v %v", doc.Reports, err)
+		}
+
+		// Subsequent active write still delivers.
+		const reportNext = "# Active write after unchanged unlock\n"
+		tNext := time.Now().Add(2 * time.Second)
+		writePublicationFile(t, path, reportNext)
+		_ = os.Chtimes(path, tNext, tNext)
+		writeMinimalPublicationReceipt(t, path, rec.ID)
+		_ = os.Chtimes(receiptPath, tNext, tNext)
+		waitReviewReportReceipt(t, d, rec.ID)
+		doc, err = a.store.Reviews()
+		if err != nil || len(doc.Reports) != 1 || doc.Reports[0].Body != reportNext {
+			t.Fatalf("active write after unchanged unlock failed: %+v %v", doc.Reports, err)
+		}
+	})
+
+	t.Run("locked report.md unlocked then new report A delivers", func(t *testing.T) {
+		a, _, rec, path := publicationFixture(t, provider.Claude)
+		receiptPath := filepath.Join(filepath.Dir(path), reviewfs.ReportReceiptName)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		d := a.currentEvents()
+		watches := newReviewReportWatches(a, ctx, d)
+		defer watches.close()
+
+		observe := func() {
+			t.Helper()
+			doc, err := a.store.Reviews()
+			if err != nil {
+				t.Fatal(err)
+			}
+			watches.observe(doc)
+		}
+
+		observe()
+		t0 := time.Now().Add(-10 * time.Second)
+		writePublicationFile(t, path, "# Locked pre-open report\n")
+		_ = os.Chtimes(path, t0, t0)
+		writeMinimalPublicationReceipt(t, path, rec.ID)
+		_ = os.Chtimes(receiptPath, t0, t0)
+		handle := openExclusiveWindowsFile(t, path)
+		closedHandle := false
+		defer func() {
+			if !closedHandle {
+				_ = windows.CloseHandle(handle)
+			}
+		}()
+
+		if _, err := a.StartSession(rec.ChildID, rec.Dir); err != nil {
+			t.Fatal(err)
+		}
+		observe()
+
+		if err := windows.CloseHandle(handle); err != nil {
+			t.Fatal(err)
+		}
+		closedHandle = true
+
+		const reportA = "# New report after report.md unlock\n"
+		tA := time.Now().Add(2 * time.Second)
+		writePublicationFile(t, path, reportA)
+		_ = os.Chtimes(path, tA, tA)
+		writeMinimalPublicationReceipt(t, path, rec.ID)
+		_ = os.Chtimes(receiptPath, tA, tA)
+
+		waitReviewReportReceipt(t, d, rec.ID)
+		doc, err := a.store.Reviews()
+		if err != nil || len(doc.Reports) != 1 || doc.Reports[0].Body != reportA {
+			t.Fatalf("new report after report.md unlock was swallowed: %+v %v", doc.Reports, err)
+		}
+	})
+}
+
+func TestReviewPublicationClosedTerminalCannotCommitBeforeObserve(t *testing.T) {
+	t.Run("external write after TermKill before observe is rejected", func(t *testing.T) {
+		a, _, rec, path := publicationFixture(t, provider.Claude)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		d := a.currentEvents()
+		watches := newReviewReportWatches(a, ctx, d)
+		defer watches.close()
+
+		observe := func() {
+			t.Helper()
+			doc, err := a.store.Reviews()
+			if err != nil {
+				t.Fatal(err)
+			}
+			watches.observe(doc)
+		}
+
+		if _, err := a.StartSession(rec.ChildID, rec.Dir); err != nil {
+			t.Fatal(err)
+		}
+		observe()
+		if len(watches.watches) != 1 {
+			t.Fatalf("expected 1 active watch, got %d", len(watches.watches))
+		}
+
+		a.TermKill(rec.ChildID)
+		if a.isReviewTerminalActive(rec) {
+			t.Fatal("review terminal still active after TermKill")
+		}
+
+		// Write BEFORE outer loop runs observe().
+		const external = "# External write right after TermKill\n"
+		writePublicationFile(t, path, external)
+		writePublicationReceipt(t, path, rec.ID, state.ReviewTextHash(external))
+		time.Sleep(250 * time.Millisecond)
+
+		observe()
+		doc, err := a.store.Reviews()
+		if err != nil || len(doc.Reports) != 0 || len(publicationEvents(d)) != 0 {
+			t.Fatalf("closed review committed external write before observe: reports=%+v err=%v", doc.Reports, err)
+		}
+	})
+
+	t.Run("direct terminal kill blocks late observer scan via identity ticket", func(t *testing.T) {
+		a, _, rec, path := publicationFixture(t, provider.Claude)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		d := a.currentEvents()
+		watches := newReviewReportWatches(a, ctx, d)
+		defer watches.close()
+
+		observe := func() {
+			t.Helper()
+			doc, err := a.store.Reviews()
+			if err != nil {
+				t.Fatal(err)
+			}
+			watches.observe(doc)
+		}
+
+		if _, err := a.StartSession(rec.ChildID, rec.Dir); err != nil {
+			t.Fatal(err)
+		}
+		observe()
+
+		// Bypass App.TermKill synchronous watch cancellation to prove WhileIdentityCurrent
+		// alone prevents stale commits even while the old directory watch goroutine is alive.
+		a.terms.Kill(rec.ChildID)
+		const external = "# External write after direct terminal Kill\n"
+		writePublicationFile(t, path, external)
+		writePublicationReceipt(t, path, rec.ID, state.ReviewTextHash(external))
+		time.Sleep(250 * time.Millisecond)
+
+		observe()
+		doc, err := a.store.Reviews()
+		if err != nil || len(doc.Reports) != 0 || len(publicationEvents(d)) != 0 {
+			t.Fatalf("stale watch committed after direct terminal Kill: reports=%+v err=%v", doc.Reports, err)
+		}
+	})
+
+	t.Run("fast close external edit and reopen same childID before observe", func(t *testing.T) {
+		a, _, rec, path := publicationFixture(t, provider.Claude)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		d := a.currentEvents()
+		watches := newReviewReportWatches(a, ctx, d)
+		defer watches.close()
+
+		observe := func() {
+			t.Helper()
+			doc, err := a.store.Reviews()
+			if err != nil {
+				t.Fatal(err)
+			}
+			watches.observe(doc)
+		}
+
+		if _, err := a.StartSession(rec.ChildID, rec.Dir); err != nil {
+			t.Fatal(err)
+		}
+		observe()
+
+		// Close, externally edit, and reopen the SAME ChildID all before observe runs.
+		a.TermKill(rec.ChildID)
+		const external = "# External edit between fast close and reopen\n"
+		writePublicationFile(t, path, external)
+		writeMinimalPublicationReceipt(t, path, rec.ID)
+		if _, err := a.StartSession(rec.ChildID, rec.Dir); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(200 * time.Millisecond)
+
+		observe()
+		doc, err := a.store.Reviews()
+		if err != nil || len(doc.Reports) != 0 || len(publicationEvents(d)) != 0 {
+			t.Fatalf("external edit between fast close/reopen leaked: reports=%+v err=%v", doc.Reports, err)
+		}
+
+		const fresh = "# Fresh report from replacement terminal instance\n"
+		tNext := time.Now().Add(2 * time.Second)
+		writePublicationFile(t, path, fresh)
+		_ = os.Chtimes(path, tNext, tNext)
+		writeMinimalPublicationReceipt(t, path, rec.ID)
+		_ = os.Chtimes(filepath.Join(filepath.Dir(path), reviewfs.ReportReceiptName), tNext, tNext)
+		waitReviewReportReceipt(t, d, rec.ID)
+		doc, err = a.store.Reviews()
+		if err != nil || len(doc.Reports) != 1 || doc.Reports[0].Body != fresh {
+			t.Fatalf("replacement terminal failed to deliver fresh report: %+v %v", doc.Reports, err)
+		}
+	})
 }

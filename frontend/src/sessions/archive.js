@@ -1,7 +1,8 @@
+import {dirIdentity} from '../utils.js';
 import {attachModalBehavior} from '../ui/modal.js';
 import {mergeProviderRows} from './order.js';
 import {listSig} from './pairing.js';
-import {dirIdentity, renderHiddenSessions} from './view.js';
+import {renderHiddenSessions} from './view.js';
 
 export function createSessionArchive({
   state, backend, hiddenPanel, hiddenCount, hiddenButton, archiveOverlay, archiveDialog,
@@ -31,8 +32,7 @@ export function createSessionArchive({
     const ids = [...state.selectedProviders].sort();
     let result;
     try {
-      const response = typeof backend.ListHiddenSessionsForProviders === 'function'
-        ? await backend.ListHiddenSessionsForProviders(ids) : await backend.ListHiddenSessions();
+      const response = await backend.ListHiddenSessionsForProviders(ids);
       result = historyResponse(response, ids);
     } catch (error) {
       if (generation !== getFilterGeneration() || request !== hiddenRequestGeneration) return;

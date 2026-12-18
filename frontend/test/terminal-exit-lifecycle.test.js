@@ -249,20 +249,16 @@ function createHarness(options = {}) {
       succeededProviders: ['claude', 'antigravity'],
       warnings: [],
     })),
-    ListHiddenSessions: async () => [],
-    GetOpenSessions: async () => [],
+    ListHiddenSessionsForProviders: async (ids) => ({ sessions: [], succeededProviders: ids, warnings: [] }),
+    GetOpenSessionRefs: async () => [],
     StartSession: async (id, dir) => {
       calls.startSession.push([id, dir]);
       if (options.StartSession) return options.StartSession(id, dir);
       return id;
     },
-    StartNew: async (dir) => {
-      calls.startNew.push(dir);
-      if (options.StartNew) return options.StartNew(dir);
-      return 'new-claude-' + (++nextNewSeq);
-    },
     StartNewAgent: async (provider, dir) => {
       calls.startNewAgent.push([provider, dir]);
+      if (provider === 'claude') calls.startNew.push(dir);
       if (options.StartNewAgent) return options.StartNewAgent(provider, dir);
       return `new-${provider}-${++nextNewSeq}`;
     },
@@ -366,11 +362,13 @@ test('reopen failure preserves last screen, pane, and retry button for formal, p
       }
       return id;
     },
-    StartNew: async () => new Promise((_, reject) => {
-      releaseConcurrent = () => reject(new Error('cancelled'));
-      markConcurrentEntered();
-    }),
     StartNewAgent: async (provider) => {
+      if (provider === 'claude') {
+        return new Promise((_, reject) => {
+          releaseConcurrent = () => reject(new Error('cancelled'));
+          markConcurrentEntered();
+        });
+      }
       if (failStartNew) throw new Error('spawn failed');
       return `new-${provider}-${++newSeq}`;
     },

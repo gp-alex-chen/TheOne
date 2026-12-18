@@ -190,7 +190,7 @@ func TestStartupRestoreCancellationExpiryAndGeneration(t *testing.T) {
 			if starts != 0 {
 				t.Fatal("invalidated restore created a PTY", starts)
 			}
-			a.invalidateSessionRestores()
+			a.invalidateSessionRestoreGenerations(0, true, true)
 			a.Shutdown(context.Background())
 		})
 	}

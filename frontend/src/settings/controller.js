@@ -413,7 +413,6 @@ export function createSettingsController(deps) {
   }
 
   return {
-    applyUiTheme,
     build,
     close,
     initialize,

@@ -14,11 +14,11 @@ UUID 和实际项目目录定位会话。该函数只追加 `custom-title`，不
 不发送模型请求。历史读取保留最后一条标题，支持 JSON 转义和超过 5000 行
 之后追加的标题。成功后立即失效 catalog 的短期快照缓存。
 
-helper 源码是 `frontend/src/native/claude-rename.js`，通过 esbuild 的 Node
-bundle 生成 `internal/provider/claude/claude_rename_helper.cjs`，再由 Go embed 放入
-exe。该 helper 也通过明确的 `operation: "delete"` 调用同一官方 SDK 的 `deleteSession`，不会把删除降级为改名或本地隐藏；`operation: "read"` 使用官方 `getSessionMessages` 离线读取主会话最近文本回复，供审核交付说明使用，不创建 query 或向会话发消息。用户无需安装 SDK；运行这些 Claude 原生操作需要 PATH 中的 **Node.js 18+**。
-缺少 Node 时返回明确错误。程序通过 `node - <JSON 参数>` 运行，脚本经 stdin
-传递，不生成落地脚本、不使用 Shell。参数不拼入脚本，支持引号、中文和路径。
+helper 源码是 `frontend/src/native/claude-helper.js`，通过 esbuild 的 Node
+bundle 统一生成单个 `internal/provider/claude/claude_helper.cjs`，再由 Go embed 放入
+exe。该 helper 同时承载重命名（`rename`）、永久删除（`operation: "delete"` 调用同一官方 SDK 的 `deleteSession`，不会降级为改名或本地隐藏）、最近回复读取（`operation: "read"` 使用官方 `getSessionMessages` 离线读取主会话最近文本回复供审核交付说明使用）、会话引用导出（`operation: "export"`）与订阅额度查询（`operation: "quota"`）。用户无需安装 SDK；运行这些 Claude 原生操作需要 PATH 中的 **Node.js 18+**。
+缺少 Node 时返回明确错误。离线操作（`rename` / `delete` / `read` / `export`）通过 `node - <JSON 参数>` 运行，脚本经 stdin
+传递，不生成落地脚本、不使用 Shell；`operation: "quota"` 会在隔离临时目录写入临时 `helper.cjs`（返回时 `defer os.RemoveAll` 清理），以便与 Windows Job Object 和 stdin EOF 取消联动。参数均不拼入脚本，支持引号、中文和路径；
 15 秒超时或取消会结束由本应用创建的 Node 进程。
 
 `npm run build` 会重新生成 helper；只改 helper 时可执行
@@ -30,7 +30,7 @@ SDK 的版权声明如下，SDK 使用适用 Anthropic 的法律条款：
 
 不得将此 SDK 声明为本项目许可证下的原创代码。
 SDK 及 bundle 中依赖的原始版权/许可证声明保存在
-`docs/claude-rename-third-party-notices.txt`，同时包含在内嵌 helper 中。
+`docs/claude-helper-third-party-notices.txt`，同时包含在内嵌 helper 中。
 
 ## Codex
 

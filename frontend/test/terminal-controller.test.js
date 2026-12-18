@@ -197,6 +197,7 @@ function createFixture(options = {}) {
     },
     onExit: (token) => exits.push(token),
     onDispose: options.onDispose,
+    onShortcut: options.onShortcut,
   });
   return {
     state,
@@ -225,6 +226,7 @@ test('hidden terminal scrollbar clears xterm viewport compensation', () => {
 
 function openAndActivate(fixture, token = 'session-1') {
   fixture.controller.openTab(token, token);
+  fixture.controller.mountSession(token, new FakeHost(), { fit: false });
   fixture.controller.activate(token);
   return fixture.state.terminals.get(token);
 }
@@ -463,7 +465,8 @@ test('activate updates active token and clears unread state', () => {
   assert.equal(fixture.state.activeToken, 'session-1');
   assert.equal(fixture.state.unreadSessions.has('session-1'), false);
   assert.equal(session.term.focused, true);
-  assert.equal(session.host.classList.values.has('active'), true);
+  assert.equal(session.visible, true);
+  assert.equal(session.host.classList.values.has('is-mounted'), true);
 });
 
 test('terminal focus does not overwrite the global status message', () => {
@@ -472,18 +475,6 @@ test('terminal focus does not overwrite the global status message', () => {
   fixture.controller.focusSession('session-1');
 
   assert.deepEqual(fixture.statuses, []);
-});
-
-test('multiple terminals use overlapping hosts with only the active host shown', () => {
-  const fixture = createFixture();
-  const first = openAndActivate(fixture, 'session-1');
-  const second = fixture.controller.openTab('session-2', 'session-2');
-  fixture.controller.activate('session-2');
-
-  assert.equal(first.host.classList.contains('term-host'), true);
-  assert.equal(second.host.classList.contains('term-host'), true);
-  assert.equal(first.host.classList.contains('active'), false);
-  assert.equal(second.host.classList.contains('active'), true);
 });
 
 test('layout-managed terminals can stay mounted together and focus does not hide siblings', () => {
@@ -610,6 +601,8 @@ test('scheduled font fit ignores stale sessions after switching or closing', () 
   switched.controller.makeTerminal(second);
   switched.controller.applyFontSize(18, false);
   const firstFits = first.fit.fitCalls;
+  switched.controller.unmountSession('first');
+  switched.controller.mountSession('second', new FakeHost(), { fit: false });
   switched.controller.activate('second');
   const secondFits = second.fit.fitCalls;
   switched.flushFrame();
@@ -791,8 +784,18 @@ test('contextmenu copy and keyboard paste failures are contained', async () => {
 });
 
 
-test('terminal supports Ctrl+Shift+C / Ctrl+Insert copy and Ctrl+=/-/0 font scaling without browser zoom', async () => {
-  const fixture = createFixture();
+test('terminal supports Ctrl+Shift+C / Ctrl+Insert copy and delegates global shortcuts via onShortcut', async () => {
+  const shortcutKeys = [];
+  const fixture = createFixture({
+    onShortcut: (event) => {
+      if ((event.ctrlKey || event.metaKey) && ['=', '-', '0'].includes(event.key)) {
+        event.preventDefault();
+        shortcutKeys.push(event.key);
+        return true;
+      }
+      return false;
+    },
+  });
   const session = openAndActivate(fixture, 'session-1');
   session.term.selection = 'copied log line';
   const key = (k, extras = {}) => ({
@@ -819,19 +822,12 @@ test('terminal supports Ctrl+Shift+C / Ctrl+Insert copy and Ctrl+=/-/0 font scal
   assert.equal(session.term.emitKey(emptyCopy), false);
   assert.equal(fixture.writes.length, 0);
 
-  const zoomIn = key('=', { ctrlKey: true });
-  assert.equal(session.term.emitKey(zoomIn), false);
-  assert.equal(zoomIn.prevented, true);
-  assert.equal(fixture.controller.getFontSize(), 15);
-
-  const zoomOut = key('-', { ctrlKey: true });
-  assert.equal(session.term.emitKey(zoomOut), false);
-  assert.equal(fixture.controller.getFontSize(), 14);
-
-  fixture.controller.applyFontSize(18, false);
-  const zoomReset = key('0', { ctrlKey: true });
-  assert.equal(session.term.emitKey(zoomReset), false);
-  assert.equal(fixture.controller.getFontSize(), 14);
+  for (const ch of ['=', '-', '0']) {
+    const zoom = key(ch, { ctrlKey: true });
+    assert.equal(session.term.emitKey(zoom), false);
+    assert.equal(zoom.prevented, true);
+  }
+  assert.deepEqual(shortcutKeys, ['=', '-', '0']);
 });
 
 test('reference dragleave ignores child transitions and invalid drag refuses drop with single warning per drag', async () => {
@@ -1090,6 +1086,7 @@ test('real xterm 5.5.0 intercepts Alt+2 via onShortcut with zero TermWrite bytes
 
   const session = controller.openTab('real-xterm-1', 'Real');
   t.after(() => controller.disposeSession('real-xterm-1'));
+  controller.mountSession('real-xterm-1', new FakeHost(), { fit: false });
   controller.activate('real-xterm-1');
   const backBtn = session.host.children.find(node => node.className === 'term-scroll-bottom');
   const track = session.host.children.find(node => node.className === 'term-scrollbar');

@@ -158,39 +158,5 @@ func badgeImage(status taskbarStatus) *image.RGBA {
 }
 
 func createBadgeIcon(status taskbarStatus) (uintptr, error) {
-	pixels := badgeImage(status)
-	type bitmapHeader struct {
-		Size                   uint32
-		Width, Height          int32
-		Planes, BitCount       uint16
-		Compression, SizeImage uint32
-		XPels, YPels           int32
-		ClrUsed, ClrImportant  uint32
-	}
-	header := bitmapHeader{Size: 40, Width: 32, Height: -32, Planes: 1, BitCount: 32}
-	var bits unsafe.Pointer
-	bitmap, _, err := badgeCreateDIB.Call(0, uintptr(unsafe.Pointer(&header)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
-	if bitmap == 0 {
-		return 0, fmt.Errorf("创建角标位图失败: %w", err)
-	}
-	defer badgeDeleteObject.Call(bitmap)
-	data := unsafe.Slice((*byte)(bits), len(pixels.Pix))
-	for i := 0; i < len(data); i += 4 {
-		data[i], data[i+1], data[i+2], data[i+3] = pixels.Pix[i+2], pixels.Pix[i+1], pixels.Pix[i], pixels.Pix[i+3]
-	}
-	mask, _, err := badgeCreateBitmap.Call(32, 32, 1, 1, 0)
-	if mask == 0 {
-		return 0, fmt.Errorf("创建角标遮罩失败: %w", err)
-	}
-	defer badgeDeleteObject.Call(mask)
-	type iconInfo struct {
-		IsIcon, XHotspot, YHotspot uint32
-		Mask, Color                uintptr
-	}
-	info := iconInfo{IsIcon: 1, Mask: mask, Color: bitmap}
-	icon, _, err := badgeCreateIcon.Call(uintptr(unsafe.Pointer(&info)))
-	if icon == 0 {
-		return 0, fmt.Errorf("创建角标失败: %w", err)
-	}
-	return icon, nil
+	return createIconFromRGBA(badgeImage(status))
 }

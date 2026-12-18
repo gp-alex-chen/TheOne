@@ -1,8 +1,10 @@
 package state
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -15,7 +17,7 @@ func workflowStore(t *testing.T) *Store {
 	return s
 }
 
-func TestReviewReportVersionsAndFeedbackAreImmutableAcrossRestart(t *testing.T) {
+func TestReviewReportVersionsAreImmutableAcrossRestart(t *testing.T) {
 	s := workflowStore(t)
 	r, err := s.PutReviewReport(ReviewReport{ID: "r1", ReviewID: "review", Body: "first report", Source: "native", SourceID: "turn1"})
 	if err != nil {
@@ -25,20 +27,12 @@ func TestReviewReportVersionsAndFeedbackAreImmutableAcrossRestart(t *testing.T) 
 	if err != nil || duplicate.ID != r.ID {
 		t.Fatalf("duplicate=%+v err=%v", duplicate, err)
 	}
-	feedback, err := s.QueueReviewFeedback(ReviewFeedback{ID: "f1", ReviewID: "review", ReportID: r.ID, Body: "user edited report", Instruction: "check and fix"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if _, err = s.PutReviewReport(ReviewReport{ID: "r2", ReviewID: "review", Body: "new report", Source: "native", SourceID: "turn2"}); err != nil {
 		t.Fatal(err)
 	}
 	restarted := NewStore(s.dir)
-	again, err := restarted.QueueReviewFeedback(ReviewFeedback{ID: "f2", ReviewID: "review", ReportID: r.ID, Body: feedback.Body, Instruction: feedback.Instruction})
-	if err != nil || again.ID != feedback.ID || again.ParentID != "parent" {
-		t.Fatalf("feedback=%+v err=%v", again, err)
-	}
 	doc, err := restarted.Reviews()
-	if err != nil || len(doc.Reports) != 2 || len(doc.Feedback) != 1 || doc.Reports[0].Body != "first report" || doc.Sessions[0].Handoff != "original delivery" {
+	if err != nil || len(doc.Reports) != 2 || doc.Reports[0].Body != "first report" || doc.Sessions[0].Handoff != "original delivery" {
 		t.Fatalf("doc=%+v err=%v", doc, err)
 	}
 	if _, err = restarted.PutReviewReport(ReviewReport{ID: "unused-again", ReviewID: "review", Body: r.Body, Source: "native", SourceID: "turn1"}); err != nil {
@@ -83,115 +77,61 @@ func TestReviewPublicationConcurrentStoresCommitOneVersion(t *testing.T) {
 	}
 }
 
-func TestReviewFeedbackClaimRechecksRelationshipAndDeletion(t *testing.T) {
-	for _, change := range []string{"delete", "parent", "report"} {
-		t.Run(change, func(t *testing.T) {
-			s := workflowStore(t)
-			report, _ := s.PutReviewReport(ReviewReport{ID: "r", ReviewID: "review", Body: "report"})
-			item, err := s.QueueReviewFeedback(ReviewFeedback{ID: "f", ReviewID: "review", ReportID: report.ID, Body: "approved", Instruction: "process"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if change == "delete" {
-				if err = s.DeleteReviewSession("review"); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				s.mutateReviews(func(doc *ReviewState) error {
-					if change == "parent" {
-						doc.Sessions[0].ParentID = "changed"
-					} else {
-						doc.Reports = nil
-					}
-					return nil
-				})
-			}
-			claimed, err := s.TransitionReviewFeedback(item.ID, "queued", "dispatching", "send", "")
-			if claimed {
-				t.Fatalf("claimed after %s: %v", change, err)
-			}
-			doc, _ := s.Reviews()
-			if change == "delete" && doc.Feedback[0].Stage != "canceled" {
-				t.Fatal(doc.Feedback)
-			}
-		})
-	}
-}
-
-func TestReviewDispatchLeaseSerializesRecoveryWithAnActiveSender(t *testing.T) {
-	s := workflowStore(t)
-	report, _ := s.PutReviewReport(ReviewReport{ID: "r", ReviewID: "review", Body: "report"})
-	s.QueueReviewFeedback(ReviewFeedback{ID: "f", ReviewID: "review", ReportID: report.ID, Body: "approved", Instruction: "process"})
-	claimed, release, done, recovered := make(chan struct{}), make(chan struct{}), make(chan error, 1), make(chan error, 1)
-	go func() {
-		done <- s.WithReviewDispatchLock(func() error {
-			if _, err := s.TransitionReviewFeedback("f", "queued", "dispatching", "sending", ""); err != nil {
-				return err
-			}
-			close(claimed)
-			<-release
-			_, err := s.TransitionReviewFeedback("f", "dispatching", "accepted", "received", "turn")
-			return err
-		})
-	}()
-	<-claimed
-	other := NewStore(s.dir)
-	go func() { recovered <- other.RecoverReviewFeedback() }()
-	close(release)
-	if err := <-done; err != nil {
+func TestReviewStatePreservesLegacyFeedbackOnUnrelatedMutation(t *testing.T) {
+	dir := t.TempDir()
+	seed := `{
+  "rules": [],
+  "sessions": [],
+  "feedback": [
+    {"id": "fb-legacy-1", "reviewId": "r1", "stage": "sent", "note": "keep lossless"}
+  ]
+}`
+	path := filepath.Join(dir, "reviews.json")
+	if err := os.WriteFile(path, []byte(seed), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-recovered; err != nil {
+	s := NewStore(dir)
+	if err := s.PutReviewRule(ReviewRule{ID: "rule-1", Name: "检查", Text: "核对变更"}); err != nil {
 		t.Fatal(err)
 	}
-	doc, _ := s.Reviews()
-	if doc.Feedback[0].Stage != "accepted" {
-		t.Fatal(doc.Feedback)
-	}
-}
-
-func TestReviewFeedbackRecoveryNeverRequeuesAnAttemptedSend(t *testing.T) {
-	s := workflowStore(t)
-	r, _ := s.PutReviewReport(ReviewReport{ID: "r", ReviewID: "review", Body: "report"})
-	for _, id := range []string{"queued", "attempted", "accepted"} {
-		if _, err := s.QueueReviewFeedback(ReviewFeedback{ID: id, ReviewID: "review", ReportID: r.ID, Body: id, Instruction: "process"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, id := range []string{"attempted", "accepted"} {
-		if changed, err := s.TransitionReviewFeedback(id, "queued", "dispatching", "sending", ""); err != nil || !changed {
-			t.Fatalf("claim=%v %v", changed, err)
-		}
-	}
-	if _, err := s.TransitionReviewFeedback("accepted", "dispatching", "accepted", "received", "turn"); err != nil {
-		t.Fatal(err)
-	}
-	restarted := NewStore(s.dir)
-	if err := restarted.RecoverReviewFeedback(); err != nil {
-		t.Fatal(err)
-	}
-	doc, _ := restarted.Reviews()
-	for i, stage := range []string{"queued", "unknown", "accepted"} {
-		if doc.Feedback[i].Stage != stage {
-			t.Fatal(doc.Feedback)
-		}
-	}
-	if changed, err := restarted.TransitionReviewFeedback("attempted", "queued", "dispatching", "again", ""); err != nil || changed {
-		t.Fatalf("unknown was claimed again: %v %v", changed, err)
-	}
-}
-
-func TestReviewMaterialsStayInOwnedDirectoryAndPreserveContent(t *testing.T) {
-	s := workflowStore(t)
-	if _, err := s.WriteReviewMaterial("../project", "report", "bad"); err == nil {
-		t.Fatal("path traversal accepted")
-	}
-	path, err := s.WriteReviewMaterial("review", "report", "# Review\noriginal body\n")
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, err := os.ReadFile(path)
-	if err != nil || string(body) != "# Review\noriginal body\n" {
-		t.Fatalf("body=%q err=%v", body, err)
+	var parsed struct {
+		Rules    []ReviewRule `json:"rules"`
+		Feedback []struct {
+			ID       string `json:"id"`
+			ReviewID string `json:"reviewId"`
+			Stage    string `json:"stage"`
+			Note     string `json:"note"`
+		} `json:"feedback"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Rules) != 1 || parsed.Rules[0].ID != "rule-1" {
+		t.Fatalf("rule mutation lost: %+v", parsed.Rules)
+	}
+	if len(parsed.Feedback) != 1 || parsed.Feedback[0].ID != "fb-legacy-1" || parsed.Feedback[0].Note != "keep lossless" {
+		t.Fatalf("legacy feedback was stripped during unrelated write: %s", string(raw))
+	}
+
+	// Fresh stores without legacy feedback must omit the field.
+	freshDir := t.TempDir()
+	fresh := NewStore(freshDir)
+	if err := fresh.PutReviewRule(ReviewRule{ID: "rule-fresh", Name: "默认", Text: "检查"}); err != nil {
+		t.Fatal(err)
+	}
+	freshRaw, err := os.ReadFile(filepath.Join(freshDir, "reviews.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var freshMap map[string]any
+	if err := json.Unmarshal(freshRaw, &freshMap); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := freshMap["feedback"]; exists {
+		t.Fatalf("fresh reviews.json unexpectedly emitted empty legacy feedback field: %s", string(freshRaw))
 	}
 }

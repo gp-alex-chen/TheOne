@@ -44,7 +44,7 @@ export function sessionPresentation(state, id, classification = 'idle') {
   };
 }
 
-export function formatSessionTitle({
+function formatSessionTitle({
   name = '',
   providerName = '',
   isReview = false,

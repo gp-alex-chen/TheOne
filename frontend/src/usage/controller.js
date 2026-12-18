@@ -80,10 +80,6 @@ export function createUsageController(deps) {
     return { token: normalizedToken, sessionID: realID, canonicalID, projectDir, provider };
   }
 
-  function currentIdentity() {
-    return identityForToken(state.activeToken);
-  }
-
   function emptyEntry(identity) {
     return {
       identity,
@@ -94,18 +90,6 @@ export function createUsageController(deps) {
       error: null,
       updatedAt: null,
     };
-  }
-
-  function syncLegacyActive() {
-    const identity = currentIdentity();
-    const entry = identity.token ? state.usageByToken.get(identity.token) : null;
-    state.usageToken = identity.token;
-    state.usageSessionID = identity.sessionID;
-    state.usageProjectDir = identity.projectDir;
-    state.usageSummary = entry?.summary || null;
-    state.usageLoading = Boolean(entry?.loading);
-    state.usageError = entry?.error || null;
-    state.usageStale = Boolean(entry?.stale);
   }
 
   function ensureEntry(identity) {
@@ -122,7 +106,6 @@ export function createUsageController(deps) {
     if (!current || !sameIdentity(current.identity, identity)) return null;
     const next = { ...current, ...changes, identity };
     state.usageByToken.set(token, next);
-    if (state.activeToken === token) syncLegacyActive();
     notify();
     return next;
   }
@@ -219,7 +202,6 @@ export function createUsageController(deps) {
 
     const fresh = entry.updatedAt != null && now - entry.updatedAt < REFRESH_AFTER_MS;
     if (options.force !== true && fresh && !pendingUsageEvents.has(token)) {
-      if (state.activeToken === token) syncLegacyActive();
       return Promise.resolve(entry.summary);
     }
 
@@ -383,7 +365,6 @@ export function createUsageController(deps) {
 
   function onActivate(token) {
     state.activeToken = token || null;
-    syncLegacyActive();
     notify();
     return refreshToken(state.activeToken, { force: false });
   }
@@ -416,7 +397,6 @@ export function createUsageController(deps) {
     for (const [token, entry] of state.usageByToken) {
       state.usageByToken.set(token, { ...entry, loading: false });
     }
-    syncLegacyActive();
     view?.stop?.();
     notify();
   }
@@ -426,14 +406,10 @@ export function createUsageController(deps) {
     inFlight.delete(token);
     pendingUsageEvents.delete(token);
     state.usageByToken.delete(token);
-    if (state.activeToken === token) {
-      syncLegacyActive();
-      notify();
-    }
+    if (state.activeToken === token) notify();
   }
 
   return {
-    currentIdentity,
     onActivate,
     observeUsageChanged,
     syncUsageIdentities,

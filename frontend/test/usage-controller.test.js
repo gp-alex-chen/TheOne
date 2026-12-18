@@ -66,7 +66,7 @@ test('AG usage follows confirmed native identity without adopting the runtime or
   await f.controller.syncUsageIdentities();
   assert.deepEqual(f.calls, [{sessionID: sessionId, projectDir: 'dir-ag'}]);
   assert.equal(f.state.newToReal.has(token), false);
-  assert.equal(f.state.usageSummary, summary);
+  assert.equal(f.state.usageByToken.get(token).summary, summary);
   f.intervals[0].callback();
   await f.controller.syncUsageIdentities();
   await f.controller.observeUsageChanged([{...agent, sessionId: 'antigravity:other'}]);
@@ -76,7 +76,7 @@ test('AG usage follows confirmed native identity without adopting the runtime or
   assert.equal(f.state.usageByProject.size, 0);
   agent.identityConfirmed = false;
   await f.controller.syncUsageIdentities();
-  assert.equal(f.state.usageSummary, null);
+  assert.equal(f.state.usageByToken.get(token).summary, null);
   assert.equal(f.state.usageByToken.get(token).waiting, true);
   f.controller.stop();
 });
@@ -120,8 +120,8 @@ test('real session activation sends its real ID and project directory', async ()
   assert.deepEqual(fixture.calls, [{ sessionID: 'real-1', projectDir: 'C:/work' }]);
   response.resolve({ project_total: { input_tokens: 12 } });
   await settle();
-  assert.equal(fixture.state.usageSummary.project_total.input_tokens, 12);
-  assert.equal(fixture.state.usageSessionID, 'real-1');
+  assert.equal(fixture.state.usageByToken.get('real-1').summary.project_total.input_tokens, 12);
+  assert.equal(fixture.state.usageByToken.get('real-1').identity.sessionID, 'real-1');
 });
 
 test('unpaired new token waits without sending an empty session ID', async () => {
@@ -133,7 +133,7 @@ test('unpaired new token waits without sending an empty session ID', async () =>
   fixture.controller.onActivate('new-1');
   assert.deepEqual(fixture.calls, []);
   await settle();
-  assert.equal(fixture.state.usageProjectDir, 'C:/work');
+  assert.equal(fixture.state.usageByToken.get('new-1').identity.projectDir, 'C:/work');
   assert.equal(fixture.state.usageByToken.get('new-1').waiting, true);
 });
 
@@ -151,9 +151,9 @@ test('switching A to B prevents an older response from overwriting B', async () 
   await settle();
   first.resolve({ project_total: { input_tokens: 10 } });
   await settle();
-  assert.equal(fixture.state.usageToken, 'B');
-  assert.equal(fixture.state.usageSummary.project_total.input_tokens, 20);
-  assert.equal(fixture.state.usageProjectDir, 'dir-b');
+  assert.equal(fixture.state.activeToken, 'B');
+  assert.equal(fixture.state.usageByToken.get('B').summary.project_total.input_tokens, 20);
+  assert.equal(fixture.state.usageByToken.get('B').identity.projectDir, 'dir-b');
 });
 
 test('a newer request in the same scope wins over an older response', async () => {
@@ -169,7 +169,7 @@ test('a newer request in the same scope wins over an older response', async () =
   await settle();
   first.resolve({ project_total: { input_tokens: 11 } });
   await settle();
-  assert.equal(fixture.state.usageSummary.project_total.input_tokens, 22);
+  assert.equal(fixture.state.usageByToken.get('A').summary.project_total.input_tokens, 22);
 });
 
 test('stop prevents a late response from writing state', async () => {
@@ -181,8 +181,8 @@ test('stop prevents a late response from writing state', async () => {
   fixture.controller.stop();
   response.resolve({ project_total: { input_tokens: 99 } });
   await settle();
-  assert.equal(fixture.state.usageSummary, null);
-  assert.equal(fixture.state.usageLoading, false);
+  assert.equal(fixture.state.usageByToken.get('A').summary, null);
+  assert.equal(fixture.state.usageByToken.get('A').loading, false);
 });
 
 test('failure preserves the same scope value and marks it stale', async () => {
@@ -197,9 +197,9 @@ test('failure preserves the same scope value and marks it stale', async () => {
   fixture.controller.refreshActive();
   second.reject(new Error('offline'));
   await settle();
-  assert.equal(fixture.state.usageSummary.project_total.input_tokens, 7);
-  assert.equal(fixture.state.usageStale, true);
-  assert.equal(fixture.state.usageError, 'offline');
+  assert.equal(fixture.state.usageByToken.get('A').summary.project_total.input_tokens, 7);
+  assert.equal(fixture.state.usageByToken.get('A').stale, true);
+  assert.equal(fixture.state.usageByToken.get('A').error, 'offline');
 });
 
 test('start and stop are idempotent with one independent five-second timer', () => {
@@ -230,8 +230,8 @@ test('pairing a new token changes the request identity to the real session', asy
 
   paired.resolve({ project_total: { input_tokens: 2 } });
   await settle();
-  assert.equal(fixture.state.usageSessionID, 'real-1');
-  assert.equal(fixture.state.usageSummary.project_total.input_tokens, 2);
+  assert.equal(fixture.state.usageByToken.get('new-1').identity.sessionID, 'real-1');
+  assert.equal(fixture.state.usageByToken.get('new-1').summary.project_total.input_tokens, 2);
 });
 
 test('no active token or directory becomes unavailable without a backend call', async () => {
@@ -239,8 +239,7 @@ test('no active token or directory becomes unavailable without a backend call', 
   fixture.controller.start();
   await fixture.controller.onActivate(null);
   assert.deepEqual(fixture.calls, []);
-  assert.equal(fixture.state.usageSummary, null);
-  assert.equal(fixture.state.usageLoading, false);
+  assert.equal(fixture.state.usageByToken.size, 0);
 });
 
 test('prefetches one representative per project and populates the project cache', async () => {
@@ -278,7 +277,7 @@ test('active refresh wins over an older prefetch for the same project', async ()
   prefetch.resolve({ project_found: true, project_total: { input_tokens: 10 } });
   await settle();
   assert.equal(fixture.state.usageByProject.get('dir-a').project_total.input_tokens, 20);
-  assert.equal(fixture.state.usageSummary.project_total.input_tokens, 20);
+  assert.equal(fixture.state.usageByToken.get('active').summary.project_total.input_tokens, 20);
 });
 
 test('usage render observes the project cache from the same successful response', async () => {
@@ -488,10 +487,8 @@ test('state usage containers are independent', () => {
   const second = createAppState();
   first.usageByProject.set('dir', { project_total: { input_tokens: 1 } });
   first.usageByToken.set('token', { summary: { project_total: { input_tokens: 1 } } });
-  first.usageSummary = { project_total: { input_tokens: 1 } };
   assert.equal(second.usageByProject.size, 0);
   assert.equal(second.usageByToken.size, 0);
-  assert.equal(second.usageSummary, null);
 });
 
 test('custom project usage controls prefetch, summary caching and provider-wide events while explicit false wins', async () => {

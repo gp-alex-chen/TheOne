@@ -1,5 +1,4 @@
-import {leafOf} from '../utils.js';
-import {dirIdentity} from './view.js';
+import {dirIdentity, leafOf} from '../utils.js';
 
 export function createSessionProjects({
   state, backend, addProjectButton, setStatus, getGeneration,

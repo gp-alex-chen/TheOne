@@ -75,7 +75,7 @@ func TestLocalAppDataShutdownPersistStartupRestore(t *testing.T) {
 	if err != nil || st.Aliases["restored"] != "Friendly" {
 		t.Fatalf("session state=%+v %v", st, err)
 	}
-	for _, id := range restarted.GetOpenSessions() {
+	for _, id := range restarted.testOpenSessions() {
 		if _, err := restarted.StartSession(id, project); err != nil {
 			t.Fatal(err)
 		}

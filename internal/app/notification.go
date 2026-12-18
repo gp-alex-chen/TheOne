@@ -43,6 +43,18 @@ func (a *App) GetNotificationStatus() notify.ProgramStatus {
 	return service.Status()
 }
 
+// SetTaskbarStatus updates the Windows taskbar badge with the completed count
+// and attention indicator (waiting for approval or input).
+func (a *App) SetTaskbarStatus(count int, attention, force bool) error {
+	a.lifecycle.mu.Lock()
+	badge := a.lifecycle.completionBadge
+	a.lifecycle.mu.Unlock()
+	if badge == nil {
+		return nil
+	}
+	return badge.SetStatus(count, attention, force)
+}
+
 // SetNotificationAttention includes all unread endings, including ordinary
 // session exits, independently of the taskbar's successful-task-only count.
 func (a *App) SetNotificationAttention(count int, waiting, force bool) {

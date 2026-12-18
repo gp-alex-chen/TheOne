@@ -416,7 +416,6 @@ export function createUpdateController(deps) {
     handleProgress,
     handleState,
     mount,
-    reset,
     setCurrentVersion,
     start,
     stop,

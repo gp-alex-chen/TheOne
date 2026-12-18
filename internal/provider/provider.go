@@ -156,12 +156,13 @@ type LaunchSpec struct {
 type AgentProvider interface {
 	Descriptor() Descriptor
 	ValidateSessionID(string) error
-}
-type TerminalProvider interface {
 	PrepareLaunch(context.Context, OpenRequest) (LaunchSpec, error)
 }
 type HistoryProvider interface {
 	ListSessions(context.Context) ([]Session, error)
+}
+type FreshHistoryProvider interface {
+	ListFreshSessions(context.Context) ([]Session, error)
 }
 type StatusSource interface {
 	Status(context.Context) ([]agent.AgentInfo, error)
@@ -267,9 +268,6 @@ func (r *Registry) Register(p AgentProvider) error {
 			return fmt.Errorf("duplicate agent %q", id)
 		}
 	}
-	if _, ok := p.(TerminalProvider); !ok {
-		return errors.New("agent has no terminal adapter")
-	}
 	r.providers = append(r.providers, p)
 	return nil
 }
@@ -308,18 +306,7 @@ func (r *Registry) PrepareLaunch(ctx context.Context, id ID, req OpenRequest) (L
 			return LaunchSpec{}, err
 		}
 	}
-	return p.(TerminalProvider).PrepareLaunch(ctx, req)
-}
-
-func (r *Registry) Sessions(ctx context.Context) ([]Session, []error) {
-	return r.SessionsFor(ctx, nil)
-}
-
-// SessionsFor skips unrequested adapters before doing any history I/O.
-// nil preserves the all-provider query; an empty non-nil slice reads none.
-func (r *Registry) SessionsFor(ctx context.Context, ids []ID) ([]Session, []error) {
-	list, _, warnings := r.QuerySessions(ctx, ids)
-	return list, warnings
+	return p.PrepareLaunch(ctx, req)
 }
 
 func (r *Registry) QuerySessions(ctx context.Context, ids []ID) ([]Session, []ID, []error) {
@@ -356,9 +343,7 @@ func (r *Registry) querySessions(ctx context.Context, ids []ID, fresh bool) ([]S
 			defer wg.Done()
 			item := &results[i]
 			if fresh {
-				if source, ok := item.provider.(interface {
-					ListFreshSessions(context.Context) ([]Session, error)
-				}); ok {
+				if source, ok := item.provider.(FreshHistoryProvider); ok {
 					item.sessions, item.err = source.ListFreshSessions(ctx)
 					return
 				}
@@ -388,56 +373,20 @@ func (r *Registry) querySessions(ctx context.Context, ids []ID, fresh bool) ([]S
 	return out, succeeded, warnings
 }
 
-func (r *Registry) Status(ctx context.Context) ([]agent.AgentInfo, []error) {
-	list, _, warnings := r.status(ctx, nil, false)
-	return list, warnings
-}
-
-func (r *Registry) StatusOnly(ctx context.Context, id ID) ([]agent.AgentInfo, []error) {
-	list, _, warnings := r.status(ctx, func(candidate ID) bool { return candidate == id }, false)
-	return list, warnings
-}
-
-func (r *Registry) StatusExcept(ctx context.Context, excluded ID) ([]agent.AgentInfo, []error) {
-	list, _, warnings := r.status(ctx, func(candidate ID) bool { return candidate != excluded }, false)
-	return list, warnings
-}
-
-func (r *Registry) StatusSnapshots(ctx context.Context) ([]agent.AgentInfo, []error) {
-	list, _, warnings := r.QueryStatusSnapshots(ctx)
-	return list, warnings
-}
-
-// QueryStatusSnapshots also reports which sources supplied a successful snapshot.
-// A successful empty list is an observation; a failed or unavailable source is not.
+// QueryStatusSnapshots reports pure in-memory status projections and which
+// sources supplied a successful snapshot. A successful empty list is an
+// observation; a failed or unavailable source is not.
 func (r *Registry) QueryStatusSnapshots(ctx context.Context) ([]agent.AgentInfo, []ID, []error) {
-	return r.status(ctx, nil, true)
-}
-
-func (r *Registry) status(ctx context.Context, include func(ID) bool, snapshot bool) ([]agent.AgentInfo, []ID, []error) {
 	var out []agent.AgentInfo
 	var succeeded []ID
 	var warnings []error
 	for _, p := range r.providers {
 		id := p.Descriptor().ID
-		if include != nil && !include(id) {
+		memory, ok := p.(StatusSnapshotSource)
+		if !ok {
 			continue
 		}
-		var list []agent.AgentInfo
-		var err error
-		if snapshot {
-			memory, ok := p.(StatusSnapshotSource)
-			if !ok {
-				continue
-			}
-			list, err = memory.Snapshot(ctx)
-		} else {
-			source, ok := p.(StatusSource)
-			if !ok {
-				continue
-			}
-			list, err = source.Status(ctx)
-		}
+		list, err := memory.Snapshot(ctx)
 		if err != nil {
 			warnings = append(warnings, err)
 			continue

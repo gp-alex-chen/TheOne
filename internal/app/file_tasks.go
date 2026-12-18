@@ -18,7 +18,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider/antigravity"
-	"github.com/gp-alex-chen/claude-session-manager/internal/reviewfs"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -380,18 +379,13 @@ func (a *App) reviewIDForFeedbackFileTask(item state.FileTask) string {
 	for _, op := range doc.Deletions {
 		deleting[op.ReviewID] = true
 	}
-	cleaned := filepath.Clean(item.Path)
 	for _, rec := range doc.Sessions {
 		if deleting[rec.ID] || rec.ParentID != item.Target {
 			continue
 		}
-		if reportPath, err := a.reviewReportPath(rec); err == nil && strings.EqualFold(cleaned, filepath.Clean(reportPath)) {
+		reportPath, _ := a.reviewReportPath(rec)
+		if matchesReviewFeedbackFile(rec, reportPath, item.Path) {
 			return rec.ID
-		}
-		if projectPath, err := reviewfs.Path(rec.Dir, rec.ID, "report.md"); err == nil {
-			if strings.EqualFold(filepath.Dir(cleaned), filepath.Dir(projectPath)) && strings.HasPrefix(strings.ToLower(filepath.Base(cleaned)), "feedback-") {
-				return rec.ID
-			}
 		}
 	}
 	return ""
