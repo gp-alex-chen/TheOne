@@ -395,3 +395,123 @@ func TestReportPublicationSupportsMinimalReceiptAndLegacySHA256(t *testing.T) {
 		t.Fatalf("mismatched legacy sha256 accepted: %+v %v", pub, err)
 	}
 }
+
+func TestWriteDiffNoteCreatesGitIgnorePrunesOldAndRejectsUnsafeInputs(t *testing.T) {
+	root := t.TempDir()
+	written, err := WriteDiffNote(root, "note-20261218-100001-aaaa1111.md", "# Diff 标注\n", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantHash := sha256.Sum256([]byte("# Diff 标注\n"))
+	if written.Hash != hex.EncodeToString(wantHash[:]) || written.Size != int64(len("# Diff 标注\n")) {
+		t.Fatalf("written = %+v", written)
+	}
+	ignoreBytes, err := os.ReadFile(filepath.Join(root, ".theone", "diff-notes", ".gitignore"))
+	if err != nil || string(ignoreBytes) != "*\n" {
+		t.Fatalf(".gitignore = %q err=%v", string(ignoreBytes), err)
+	}
+
+	if err := os.WriteFile(filepath.Join(root, ".theone", "diff-notes", "note-000-personal.md"), []byte("keep me\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	baseTime := time.Now().Add(-10 * time.Second).Truncate(time.Second)
+	if err := os.Chtimes(written.Path, baseTime, baseTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write 3 more notes with maxKeep=3: oldest app note should be pruned,
+	// while hand-written note-000-personal.md must stay untouched.
+	names := []string{
+		"note-20261218-100002-bbbb2222.md",
+		"note-20261218-100003-cccc3333.md",
+		"note-20261218-100004-dddd4444.md",
+	}
+	for i, n := range names {
+		w, err := WriteDiffNote(root, n, "# "+n+"\n", 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ts := baseTime.Add(time.Duration(i+1) * time.Second)
+		if err := os.Chtimes(w.Path, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(root, ".theone", "diff-notes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotNames := map[string]bool{}
+	for _, e := range entries {
+		gotNames[e.Name()] = true
+	}
+	if !gotNames[".gitignore"] || !gotNames["note-000-personal.md"] || gotNames["note-20261218-100001-aaaa1111.md"] {
+		t.Fatalf("unexpected diff-notes entries after prune: %v", gotNames)
+	}
+	for _, n := range names {
+		if !gotNames[n] {
+			t.Fatalf("missing retained note %s in %v", n, gotNames)
+		}
+	}
+
+	// Same-second multiple writes with deterministic sub-second mtimes retain the newest maxKeep notes.
+	sameSecRoot := t.TempDir()
+	sameSecNames := []string{
+		"note-20261218-120000-ffff0001.md",
+		"note-20261218-120000-eeee0002.md",
+		"note-20261218-120000-00000003.md",
+	}
+	sameSecBase := time.Now().Add(-5 * time.Second).Truncate(time.Second)
+	for i, n := range sameSecNames {
+		w, err := WriteDiffNote(sameSecRoot, n, "# "+n+"\n", 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ts := sameSecBase.Add(time.Duration(i+1) * 100 * time.Millisecond)
+		if err := os.Chtimes(w.Path, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(sameSecRoot, ".theone", "diff-notes", sameSecNames[0])); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected oldest same-second note to be pruned, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sameSecRoot, ".theone", "diff-notes", sameSecNames[2])); err != nil {
+		t.Fatalf("newest same-second note missing: %v", err)
+	}
+
+	// RemoveFile refuses deletion if pinned directory was replaced with a junction.
+	movedRoot, outsideTarget := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(outsideTarget, "victim.md"), []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pinnedDir, err := OpenDiffNotes(movedRoot, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pinnedDir.Close()
+	notesDirPath := filepath.Join(movedRoot, ".theone", "diff-notes")
+	if err := os.Rename(notesDirPath, notesDirPath+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	makeReviewJunction(t, notesDirPath, outsideTarget)
+	if err := pinnedDir.RemoveFile("victim.md"); err == nil {
+		t.Fatal("RemoveFile succeeded after directory replacement")
+	}
+	if _, err := os.Stat(filepath.Join(outsideTarget, "victim.md")); err != nil {
+		t.Fatalf("outside victim file was deleted: %v", err)
+	}
+
+	// Invalid inputs and junction redirection must be rejected.
+	for _, badName := range []string{".gitignore", "note.txt", "../escape.md", "sub/note.md", ""} {
+		if _, err := WriteDiffNote(root, badName, "# ok\n", 3); err == nil {
+			t.Fatalf("invalid diff note name %q accepted", badName)
+		}
+	}
+	if _, err := WriteDiffNote(root, "note-empty.md", "   \n", 3); err == nil {
+		t.Fatal("blank diff note accepted")
+	}
+	outside, jRoot := t.TempDir(), t.TempDir()
+	makeReviewJunction(t, filepath.Join(jRoot, ".theone"), outside)
+	if _, err := WriteDiffNote(jRoot, "note-junction.md", "# blocked\n", 3); err == nil {
+		t.Fatal("junction diff-notes root accepted")
+	}
+}

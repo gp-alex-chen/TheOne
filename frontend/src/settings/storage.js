@@ -4,6 +4,8 @@ export const PREFERENCE_KEYS = [
   'terminal-layout-split-ratios', 'update-last-check-date',
   'session-provider-filter', 'quota-source',
   'sidebar-width', 'sidebar-collapsed',
+  'gitdiff-view-mode', 'gitdiff-ignore-ws', 'gitdiff-collapse-unchanged',
+  'gitdiff-soft-wrap', 'gitdiff-group-by-dir', 'gitdiff-tree-width',
 ];
 
 export function createPreferenceStorage({ backend, onError }) {

@@ -26,6 +26,7 @@ import { createReviewController } from '../reviews/controller.js';
 import { createReviewDeletionController } from '../reviews/deletion.js';
 import { createReviewFeedbackController } from '../reviews/feedback.js';
 import { createFileInstructionController } from '../sessions/file-instructions.js';
+import { createGitDiffController } from '../gitdiff/controller.js';
 
 const REQUIRED_IDS = [
   'terminal', 'status-bar', 'status-message', 'project-bar', 'btn-add-project',
@@ -263,6 +264,10 @@ export function createApplication(deps) {
     onReview: reviewController.open,
     onReviewFeedback: reviewFeedbackController.open,
     onDeleteReview: reviewDeletionController.open,
+    onGitDiff: dir => {
+      dismissTransientMenus();
+      void gitDiffController.open(dir);
+    },
     loadReviews: reviewController.load,
     onPair: pendingItem => emitChange('session:paired', pendingItem),
   });
@@ -319,6 +324,35 @@ export function createApplication(deps) {
     updateController,
   });
 
+  const gitDiffController = createGitDiffController({
+    state,
+    backend,
+    storage: preferences,
+    documentRef,
+    windowRef,
+    el,
+    root: documentRef.getElementById('gitdiff-view'),
+    terminalRoot: nodes.terminal,
+    toolbarButton: documentRef.getElementById('btn-git-diff'),
+    toolbarBadge: documentRef.getElementById('git-diff-badge'),
+    workspaceRoot: nodes.app,
+    setStatus,
+    writeClipboard: text => runtime.ClipboardSetText(text),
+    getActiveDir: () => {
+      const terminal = state.terminals.get(state.activeToken);
+      return terminal?.dir
+        || state.sessionDirs.get(state.newToReal.get(state.activeToken) || state.activeToken)
+        || state.projects?.[0]
+        || '';
+    },
+    onFocusTerminal: token => paneController?.showSession?.(token, { focus: true }),
+    onCloseRestoreFocus: () => {
+      paneController?.resizeVisible?.();
+      if (state.activeToken) terminalController.focusSession?.(state.activeToken);
+    },
+    onOpenFileInstruction: (session, preset) => fileInstructionController.open(session, preset),
+  });
+
   const commandPalette = createCommandPalette({
     documentRef,
     el,
@@ -336,6 +370,7 @@ export function createApplication(deps) {
       settingsController,
       updateController,
       quotaController,
+      gitDiffController,
       searchInput: nodes['session-search'],
     }),
   });
@@ -353,13 +388,14 @@ export function createApplication(deps) {
   const controllers = { agent: agentController, terminal: terminalController, panes: paneController, session: sessionController,
     settings: settingsController, update: updateController, usage: usageController, workspace: workspaceController, quota: quotaController,
     completion: completionController, review: reviewController, reviewDeletion: reviewDeletionController, reviewFeedback: reviewFeedbackController,
-    fileInstruction: fileInstructionController, commandPalette };
+    fileInstruction: fileInstructionController, gitDiff: gitDiffController, commandPalette };
   const subscriptions = [];
   let resizeHandler = null;
   let keydownHandler = null;
   let unregisterModalDismissal = null;
   let readyPromise = null;
   let devReloading = false;
+  let lastPaneLayoutMode = state.layoutMode;
   constructed = true;
 
   async function handleDevReload() {
@@ -412,6 +448,14 @@ export function createApplication(deps) {
       return true;
     }
     if (nodes.app.inert || settingsController.isOpen?.() || commandPalette.isOpen()) return false;
+    if (event.altKey && !mod && !event.shiftKey && (key === 'g' || code === 'KeyG')) {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      if (event.repeat) return true;
+      dismissTransientMenus();
+      void gitDiffController.toggle();
+      return true;
+    }
     if (mod && event.shiftKey && !event.altKey && key === 'b') {
       event.preventDefault?.();
       event.stopPropagation?.();
@@ -473,6 +517,10 @@ export function createApplication(deps) {
     bus.on('terminal:activated', () => agentController.renderUnreadMarks());
     bus.on('terminal:activated', () => workspaceController.refreshContext());
     bus.on('terminal:activated', () => quotaController.sync());
+    bus.on('terminal:activated', () => {
+      if (gitDiffController.isOpen()) gitDiffController.close({ restoreFocus: false });
+      gitDiffController.onContextChanged();
+    });
 
     bus.on('terminal:exited', () => completionController.sync());
     bus.on('terminal:exited', token => sessionController.handleTerminalExit(token));
@@ -481,6 +529,7 @@ export function createApplication(deps) {
     bus.on('terminal:exited', () => sessionController.refreshSessionVisibility?.());
     bus.on('terminal:exited', () => workspaceController.refreshContext());
     bus.on('terminal:exited', () => quotaController.sync());
+    bus.on('terminal:exited', () => gitDiffController.onContextChanged());
 
     bus.on('terminal:disposed', token => completionController.dismiss(token));
     bus.on('terminal:disposed', token => paneController.removeSession(token));
@@ -488,10 +537,12 @@ export function createApplication(deps) {
     bus.on('terminal:disposed', () => sessionController.refreshSessionVisibility?.());
     bus.on('terminal:disposed', () => workspaceController.refreshContext());
     bus.on('terminal:disposed', () => quotaController.sync());
+    bus.on('terminal:disposed', () => gitDiffController.onContextChanged());
 
     bus.on('session:paired', item => completionController.activate(item.token));
     bus.on('session:paired', item => usageController.refreshToken?.(item.token, {force: true}));
     bus.on('session:paired', () => quotaController.sync());
+    bus.on('session:paired', () => gitDiffController.onContextChanged());
     bus.on('session:paired', item => {
       if (state.reviewSessions.some(rec => rec.runtimeToken === item.token)) return reviewController.load();
     });
@@ -503,6 +554,14 @@ export function createApplication(deps) {
     bus.on('pane:changed', () => usageController.refreshVisible?.({force: false}));
     bus.on('pane:changed', () => workspaceController.refreshContext());
     bus.on('pane:changed', () => quotaController.sync());
+    bus.on('pane:changed', () => {
+      const layoutChanged = state.layoutMode !== lastPaneLayoutMode;
+      lastPaneLayoutMode = state.layoutMode;
+      if (layoutChanged && gitDiffController.isOpen()) {
+        gitDiffController.close({ restoreFocus: false });
+      }
+      gitDiffController.onContextChanged();
+    });
     bus.on('reviews:changed', () => sessionController.refreshSessionVisibility?.());
     bus.on('usage:rendered', nextState => usageView.render(nextState));
     bus.on('usage:rendered', () => sessionController.refreshUsageLabels());
@@ -585,6 +644,7 @@ export function createApplication(deps) {
     readyPromise = preferences.initialize().then(async () => {
       if (!current()) return;
       workspaceController.initialize();
+      gitDiffController.initialize();
       completionController.start();
       agentController.start();
       paneController.start();
@@ -593,8 +653,10 @@ export function createApplication(deps) {
       sessionController.start();
       settingsController.start();
       updateController.start?.();
+      gitDiffController.start();
       await initialize(paneController, current);
       if (!current()) return;
+      lastPaneLayoutMode = state.layoutMode;
       await initialize(settingsController, current);
       if (!current()) return;
       // Local layout and themes are ready. Native history may take seconds;
@@ -628,6 +690,7 @@ export function createApplication(deps) {
       else runtime.EventsOff?.(name);
     }
     commandPalette.stop();
+    gitDiffController.stop();
     devCssReloader.stop();
     settingsController.stop();
     reviewController.stop();

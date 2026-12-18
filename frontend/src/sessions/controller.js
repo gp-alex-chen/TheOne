@@ -46,6 +46,7 @@ export function createSessionController(deps) {
     onReview,
     onReviewFeedback,
     onDeleteReview,
+    onGitDiff,
     loadReviews,
     onProjects,
     onVisibilityChange,
@@ -743,6 +744,7 @@ export function createSessionController(deps) {
     if (target.type === 'directory') {
       addContextItem(target.favorite ? '取消收藏' : '添加收藏', () => toggleProjectFavorite(target));
       addContextItem('打开文件夹', () => openFolder(target));
+      if (onGitDiff) addContextItem('查看 Git 变更', () => onGitDiff(target.dir));
       if (importedDirectories().has(dirIdentity(target.dir))) {
         addContextItem('移除项目', () => removeProject(target), true);
       }

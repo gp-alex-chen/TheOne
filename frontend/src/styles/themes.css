@@ -42,6 +42,20 @@
   --scroll-thumb: rgba(255,255,255,.14);
   --scroll-thumb-hover: rgba(255,255,255,.25);
   --shadow-lg: rgba(0,0,0,.55);
+  --diff-add-bg: rgba(74, 178, 108, .14);
+  --diff-add-word: rgba(74, 178, 108, .34);
+  --diff-del-bg: rgba(218, 95, 95, .14);
+  --diff-del-word: rgba(218, 95, 95, .34);
+  --diff-mod-bg: rgba(104, 164, 244, .14);
+  --diff-mod-word: rgba(104, 164, 244, .34);
+  --diff-empty-bg: rgba(255, 255, 255, .025);
+  --diff-fold-bg: #222526;
+  --diff-fold-stripe: rgba(255, 255, 255, .045);
+  --diff-status-mod: #78b0f7;
+  --diff-status-add: #78cc8e;
+  --diff-status-del: #e08686;
+  --diff-status-ren: #b794f6;
+  --diff-note-bg: rgba(104, 164, 244, .10);
   --radius: 8px;
   --radius-sm: 8px;
 }
@@ -90,6 +104,20 @@ html[data-theme="light"] {
   --scroll-thumb: rgba(0,0,0,.16);
   --scroll-thumb-hover: rgba(0,0,0,.28);
   --shadow-lg: rgba(60,50,40,.3);
+  --diff-add-bg: #e6f6ea;
+  --diff-add-word: #b4e6c2;
+  --diff-del-bg: #fdeceb;
+  --diff-del-word: #f5c1be;
+  --diff-mod-bg: #e8f1fc;
+  --diff-mod-word: #bcd5f7;
+  --diff-empty-bg: #f4f5f2;
+  --diff-fold-bg: #f1f2ef;
+  --diff-fold-stripe: rgba(0, 0, 0, .055);
+  --diff-status-mod: #1f5ec4;
+  --diff-status-add: #257a45;
+  --diff-status-del: #b83c32;
+  --diff-status-ren: #7349c6;
+  --diff-note-bg: #eff5fd;
 }
 
 /* Product identity is independent of the selected UI theme. An unknown

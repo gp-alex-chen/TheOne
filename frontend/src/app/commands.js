@@ -35,6 +35,7 @@ export function buildWorkspaceCommands({
   settingsController,
   updateController,
   quotaController,
+  gitDiffController,
   searchInput,
 }) {
   const commands = [];
@@ -189,6 +190,16 @@ export function buildWorkspaceCommands({
         run: () => sessionController?.startNew?.(activeDir, provider.id),
       });
     }
+    commands.push({
+      id: 'project.git-diff',
+      group: '当前项目',
+      title: gitDiffController?.isOpen?.() ? '关闭 Git Diff 返回终端' : '查看当前项目 Git Diff',
+      english: 'Git Diff',
+      detail: `${dirLabel} · ${activeDir}`,
+      shortcut: 'Alt+G',
+      keywords: ['git', 'diff', 'changes', 'status', 'chayi', 'biangeng', '差异', '变更', '对比', '标注'],
+      run: () => gitDiffController?.toggle?.(activeDir),
+    });
     commands.push({
       id: 'project.open-folder',
       group: '当前项目',

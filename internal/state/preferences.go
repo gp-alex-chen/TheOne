@@ -17,6 +17,9 @@ var preferenceKeys = map[string]bool{
 	"update-last-check-date":  true,
 	"session-provider-filter": true, "quota-source": true,
 	"sidebar-width": true, "sidebar-collapsed": true,
+	"gitdiff-view-mode": true, "gitdiff-ignore-ws": true,
+	"gitdiff-collapse-unchanged": true, "gitdiff-soft-wrap": true,
+	"gitdiff-group-by-dir": true, "gitdiff-tree-width": true,
 }
 
 var providerFilterIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
@@ -33,8 +36,19 @@ func normalizePreference(key, value string) (string, bool) {
 			return "", false
 		}
 		return strconv.Itoa(int(math.Max(220, math.Min(360, math.Floor(n+0.5))))), true
-	case "sidebar-collapsed", "ui-animations":
+	case "sidebar-collapsed", "ui-animations",
+		"gitdiff-collapse-unchanged", "gitdiff-soft-wrap", "gitdiff-group-by-dir":
 		return value, value == "true" || value == "false"
+	case "gitdiff-view-mode":
+		return value, value == "side-by-side" || value == "unified"
+	case "gitdiff-ignore-ws":
+		return value, value == "none" || value == "eol" || value == "all"
+	case "gitdiff-tree-width":
+		n, err := strconv.ParseFloat(value, 64)
+		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
+			return "", false
+		}
+		return strconv.Itoa(int(math.Max(170, math.Min(440, math.Floor(n+0.5))))), true
 	case "quota-source":
 		return value, value == "auto" || value == "codex" || value == "claude"
 	case "session-provider-filter":

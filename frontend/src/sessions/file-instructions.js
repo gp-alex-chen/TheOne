@@ -10,6 +10,8 @@ export function createFileInstructionController({state, backend, documentRef, el
   let target = null, file = null, activeTaskID = '', busy = false, attempted = false, generation = 0, historyRequest = 0, timer = null;
   let modal;
   let continuation = null;
+  let lockFile = false;
+  let onSent = null;
   let loading = null, pendingDelivery = false, receiptPending = false, receiptDelay = 1500;
   const button = (text, cls, action) => createButton(el, text, cls, action);
   const capabilities = () => providerCapabilities(state, target?.provider);
@@ -53,8 +55,10 @@ export function createFileInstructionController({state, backend, documentRef, el
     send.hidden = attempted && !busy;
     send.textContent = manual ? '复制复审材料' : busy ? '正在发送…'
       : guarded ? '输入区已就绪，发送' : locked ? '确认发送' : '发送指令';
-    choose.hidden = instructionField.hidden = locked;
-    choose.disabled = instruction.disabled = busy || attempted || locked;
+    choose.hidden = locked || lockFile;
+    instructionField.hidden = locked;
+    choose.disabled = busy || attempted || locked || lockFile;
+    instruction.disabled = busy || attempted || locked;
     continuationField.hidden = continuationText.hidden = !locked;
     history.hidden = Boolean(manual);
     dismissButton.textContent = locked && !attempted ? '返回' : '关闭';
@@ -118,7 +122,7 @@ export function createFileInstructionController({state, backend, documentRef, el
     }
   }
   async function chooseFile() {
-    if (busy || attempted || continuation) return;
+    if (busy || attempted || continuation || lockFile) return;
     const selected = target, current = generation;busy = true;clearReceiptTimer();update();
     try {const result = await backend.ChooseInstructionFile();if (target === selected && current === generation && result?.path) {file = result;pathNode.textContent = file.path;pathNode.title = file.path;message.textContent = '';}}
     catch (error) {if (target === selected && current === generation) message.textContent = '选择文件失败：' + error;}
@@ -155,6 +159,9 @@ export function createFileInstructionController({state, backend, documentRef, el
       const result = await backend.SendFileInstruction(prepared.id, providerCapabilities(state, selected.provider).fileSendMode === 'terminal_guarded');
       if (target !== selected || current !== generation) return;
       if (result.stage === 'canceled') attempted = false;
+      if (result.stage === 'accepted' || result.stage === 'submitted') {
+        onSent?.({ result, file: { path: file.path, hash: file.hash || '' } });
+      }
       message.textContent = result.message || '发送状态已保存';setStatus?.(message.textContent, result.stage === 'accepted' ? 'ok' : 'warn');
     } catch (error) {
       if (target === selected && current === generation) {
@@ -167,14 +174,16 @@ export function createFileInstructionController({state, backend, documentRef, el
     finally {if (target === selected && current === generation) {busy = false;update();await loadHistory();}}
   }
   async function open(session, preset = {}) {
-    ensure();generation++;target = {...session};file = preset.file || null;continuation = preset.continuation || null;activeTaskID = '';busy = false;attempted = false;instruction.value = preset.instruction || DEFAULT_INSTRUCTION;pathNode.textContent = file?.path || '尚未选择文件';pathNode.title = file?.path || '';history.innerHTML = '';
+    ensure();generation++;target = {...session};file = preset.file || null;continuation = preset.continuation || null;lockFile = Boolean(preset.lockFile);onSent = typeof preset.onSent === 'function' ? preset.onSent : null;activeTaskID = '';busy = false;attempted = false;instruction.value = preset.instruction || DEFAULT_INSTRUCTION;pathNode.textContent = file?.path || '尚未选择文件';pathNode.title = file?.path || '';history.innerHTML = '';
     clearReceiptTimer();loading = null;pendingDelivery = false;receiptPending = false;receiptDelay = 1500;
     title.textContent = !continuation ? '发送文件指令' : manualContinuation() ? '复审材料' : '确认继续审核';
     continuationText.value = continuation?.body || '';
     message.textContent = preset.message || (manualContinuation() ? `复制本轮材料，在该 ${capabilities().name} 审核会话中粘贴并提交。` : '');
     modal.open();
     update();
-    if (continuation) dismissButton.focus();else choose.focus();
+    if (continuation) dismissButton.focus();
+    else if (lockFile) send.focus();
+    else choose.focus();
     if (manualContinuation()) return;
     await loadHistory();
   }
@@ -184,9 +193,11 @@ export function createFileInstructionController({state, backend, documentRef, el
     clearReceiptTimer();loading = null;pendingDelivery = false;receiptPending = false;receiptDelay = 1500;
     const onDismiss = continuation?.onDismiss;
     continuation = null;
+    lockFile = false;
+    onSent = null;
     modal?.close({restoreFocus: !onDismiss});
     if (onDismiss) onDismiss(back && !attempted);
   }
-  function stop() {busy = false;continuation = null;close();}
+  function stop() {busy = false;continuation = null;lockFile = false;close();}
   return {open, close, stop, refreshStatus:loadHistory, observeDeliveryChanged};
 }

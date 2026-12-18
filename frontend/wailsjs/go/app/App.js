@@ -74,3 +74,6 @@ export function PrepareFileInstruction(request) { return window['go']['app']['Ap
 export function SendFileInstruction(id, inputReady) { return window['go']['app']['App']['SendFileInstruction'](id, inputReady); }
 export function ListFileInstructions(key) { return window['go']['app']['App']['ListFileInstructions'](key); }
 export function SaveReviewFeedbackFile(request) { return window['go']['app']['App']['SaveReviewFeedbackFile'](request); }
+export function GetGitStatus(dir) { return window['go']['app']['App']['GetGitStatus'](dir); }
+export function GetGitFileDiff(dir, path, options) { return window['go']['app']['App']['GetGitFileDiff'](dir, path, options); }
+export function SaveGitDiffNote(request) { return window['go']['app']['App']['SaveGitDiffNote'](request); }

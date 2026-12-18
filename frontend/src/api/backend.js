@@ -14,4 +14,5 @@ export {
   LoadPreferences, SetPreference,
   GetNotificationConfig, SetNotificationConfig, GetNotificationStatus, TestNotification,
   ListProjects, ListProjectFavorites, SetProjectFavorite, ChooseProjectDir, AddProject, DeleteProject,
+  GetGitStatus, GetGitFileDiff, SaveGitDiffNote,
 } from '../../wailsjs/go/app/App';

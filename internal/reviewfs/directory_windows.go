@@ -11,10 +11,18 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+type dirLayout uint8
+
+const (
+	layoutReview dirLayout = iota
+	layoutLegacy
+	layoutRefs
+	layoutDiffNotes
+)
+
 type Dir struct {
 	root, id string
-	legacy   bool
-	refs     bool
+	layout   dirLayout
 	handles  []windows.Handle
 }
 
@@ -32,28 +40,41 @@ func (d *Dir) Close() {
 // replacing its pathname with a junction cannot redirect subsequent file I/O.
 // Only the explicitly selected workspace root may resolve a directory mapping.
 func Open(rootPath, id string, create bool) (*Dir, error) {
-	return open(rootPath, id, create, false, false)
+	return open(rootPath, id, create, layoutReview)
 }
 
 // The legacy state directory has the same checked-handle contract as project
 // material directories. Only the application-owned layout differs.
 func OpenLegacy(rootPath, id string, create bool) (*Dir, error) {
-	return open(rootPath, id, create, true, false)
+	return open(rootPath, id, create, layoutLegacy)
 }
 
 // OpenRefs opens <rootPath>/.theone/refs with the same relative-handle and
 // reparse-point checks as project review directories.
 func OpenRefs(rootPath string, create bool) (*Dir, error) {
-	return open(rootPath, "", create, false, true)
+	return open(rootPath, "", create, layoutRefs)
 }
 
-func open(rootPath, id string, create, legacy, refs bool) (*Dir, error) {
-	if refs {
+// OpenDiffNotes opens <rootPath>/.theone/diff-notes with the same
+// relative-handle and reparse-point checks as project review directories.
+func OpenDiffNotes(rootPath string, create bool) (*Dir, error) {
+	return open(rootPath, "", create, layoutDiffNotes)
+}
+
+func open(rootPath, id string, create bool, layout dirLayout) (*Dir, error) {
+	switch layout {
+	case layoutRefs:
 		if _, err := RefPath(rootPath, "ref.md"); err != nil {
 			return nil, err
 		}
-	} else if _, err := Path(rootPath, id, "report.md"); err != nil {
-		return nil, err
+	case layoutDiffNotes:
+		if _, err := DiffNotePath(rootPath, "note.md"); err != nil {
+			return nil, err
+		}
+	default:
+		if _, err := Path(rootPath, id, "report.md"); err != nil {
+			return nil, err
+		}
 	}
 	name, err := windows.UTF16PtrFromString(rootPath)
 	if err != nil {
@@ -67,12 +88,17 @@ func open(rootPath, id string, create, legacy, refs bool) (*Dir, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir := &Dir{root: rootPath, id: id, legacy: legacy, refs: refs, handles: []windows.Handle{root}}
-	parts := []string{".theone", "reviews", id}
-	if legacy {
+	dir := &Dir{root: rootPath, id: id, layout: layout, handles: []windows.Handle{root}}
+	var parts []string
+	switch layout {
+	case layoutLegacy:
 		parts = []string{"review-materials", id}
-	} else if refs {
+	case layoutRefs:
 		parts = []string{".theone", "refs"}
+	case layoutDiffNotes:
+		parts = []string{".theone", "diff-notes"}
+	default:
+		parts = []string{".theone", "reviews", id}
 	}
 	for _, part := range parts {
 		handle, err := openReviewRelative(dir.handles[len(dir.handles)-1], part, create, true)
@@ -133,14 +159,17 @@ func openReviewRelativeWith(parent windows.Handle, name string, access, disposit
 }
 
 func (d *Dir) resolvePath(name string) (string, error) {
-	if d.refs {
+	switch d.layout {
+	case layoutRefs:
 		return RefPath(d.root, name)
+	case layoutDiffNotes:
+		return DiffNotePath(d.root, name)
 	}
 	path, err := Path(d.root, d.id, name)
 	if err != nil {
 		return "", err
 	}
-	if d.legacy {
+	if d.layout == layoutLegacy {
 		path = filepath.Join(d.root, "review-materials", d.id, name)
 	}
 	return path, nil
@@ -178,11 +207,49 @@ func (d *Dir) OpenFileWritable(name string) (*os.File, error) {
 	return os.NewFile(uintptr(handle), path), nil
 }
 
+// RemoveFile deletes a regular non-reparse file relative to the pinned
+// directory handle after revalidating directory location.
+func (d *Dir) RemoveFile(name string) error {
+	if d == nil || len(d.handles) == 0 {
+		return os.ErrClosed
+	}
+	if _, err := d.resolvePath(name); err != nil {
+		return err
+	}
+	if err := d.CheckLocation(); err != nil {
+		return err
+	}
+	handle, err := openReviewRelativeWith(
+		d.handles[len(d.handles)-1],
+		name,
+		windows.DELETE|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE,
+		windows.FILE_OPEN,
+		false,
+	)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(handle)
+	if err := d.CheckLocation(); err != nil {
+		return err
+	}
+	deleteFlag := uint8(1)
+	if err := windows.SetFileInformationByHandle(
+		handle,
+		windows.FileDispositionInfo,
+		&deleteFlag,
+		uint32(unsafe.Sizeof(deleteFlag)),
+	); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (d *Dir) CheckLocation() error {
 	if d == nil || len(d.handles) == 0 {
 		return os.ErrClosed
 	}
-	current, err := open(d.root, d.id, false, d.legacy, d.refs)
+	current, err := open(d.root, d.id, false, d.layout)
 	if err != nil {
 		return err
 	}

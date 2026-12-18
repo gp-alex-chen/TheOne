@@ -173,3 +173,42 @@ func TestQuotaSourcePreferenceSurvivesRestartAndRejectsInvalidValues(t *testing.
 		}
 	}
 }
+
+func TestGitDiffPreferencesPersistClampAndRejectInvalidValues(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+	valid := map[string]string{
+		"gitdiff-view-mode":          "unified",
+		"gitdiff-ignore-ws":          "eol",
+		"gitdiff-collapse-unchanged": "false",
+		"gitdiff-soft-wrap":          "false",
+		"gitdiff-group-by-dir":       "false",
+		"gitdiff-tree-width":         "999.4",
+	}
+	for key, val := range valid {
+		if err := store.SetPreference(key, val); err != nil {
+			t.Fatalf("SetPreference(%q, %q): %v", key, val, err)
+		}
+	}
+	for _, invalid := range [][2]string{
+		{"gitdiff-view-mode", "split"},
+		{"gitdiff-ignore-ws", "some"},
+		{"gitdiff-collapse-unchanged", "1"},
+		{"gitdiff-soft-wrap", "yes"},
+		{"gitdiff-group-by-dir", "no"},
+		{"gitdiff-tree-width", "NaN"},
+	} {
+		if err := store.SetPreference(invalid[0], invalid[1]); err == nil {
+			t.Fatalf("accepted invalid gitdiff preference %v", invalid)
+		}
+	}
+	got, err := NewStore(dir).Preferences()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["gitdiff-view-mode"] != "unified" || got["gitdiff-ignore-ws"] != "eol" ||
+		got["gitdiff-collapse-unchanged"] != "false" || got["gitdiff-soft-wrap"] != "false" ||
+		got["gitdiff-group-by-dir"] != "false" || got["gitdiff-tree-width"] != "440" {
+		t.Fatalf("unexpected gitdiff preferences: %v", got)
+	}
+}

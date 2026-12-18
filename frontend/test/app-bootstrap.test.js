@@ -55,22 +55,26 @@ class FakeNode {
   getAttribute(name) { return this.attributes.get(name); }
 }
 
-function makeDocument(missing) {
-  const elements = new Map(REQUIRED_IDS
+function makeDocument(missing, extraIds = []) {
+  const elements = new Map([...REQUIRED_IDS, ...extraIds]
     .filter((id) => id !== missing)
     .map((id) => [id, new FakeNode(id)]));
   const documentRef = {
     body: new FakeNode('body'),
     documentElement: new FakeNode('html'),
     getElementById: (id) => elements.get(id) || null,
-    createElement: (tag) => new FakeNode(tag),
-    createTextNode: (text) => ({ nodeType: 3, textContent: text }),
+    createElement: (tag) => {
+      const node = new FakeNode(tag);
+      node.tagName = String(tag).toUpperCase();
+      return node;
+    },
+    createTextNode: (text) => ({ nodeType: 3, textContent: String(text) }),
   };
   return { documentRef, elements };
 }
 
 function makeFixture(options = {}) {
-  const { documentRef, elements } = makeDocument(options.missing);
+  const { documentRef, elements } = makeDocument(options.missing, options.extraIds);
   const windowListeners = new Map();
   const animationFrames = [];
   const windowRef = {
@@ -186,7 +190,8 @@ function makeFixture(options = {}) {
       });
     },
   };
-  const backend = new Proxy({}, { get: (_, key) => key === 'LoadPreferences' ? (options.LoadPreferences || (async () => ({})))
+  const backend = new Proxy({}, { get: (_, key) => options.backendOverrides?.[key] !== undefined ? options.backendOverrides[key]
+    : key === 'LoadPreferences' ? (options.LoadPreferences || (async () => ({})))
     : key === 'SetPreference' ? options.SetPreference || (() => {})
     : key === 'SetTaskbarStatus' ? options.SetTaskbarStatus || (() => {})
     : key === 'GetCodexResetCredits' ? options.GetCodexResetCredits || (async () => ({ snapshot: options.GetAccountQuota ? await options.GetAccountQuota('codex', false) : { provider: 'codex', status: 'unsupported', windows: [] }, offerToken: '' }))
@@ -1110,4 +1115,117 @@ test('bootstrap handles dev:reload by flushing preferences, deduplicating trigge
   releaseFlush();
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(reloadCalls, 1);
+});
+
+test('background session history refresh keeps Git Diff open and preserves unsaved composer DOM while late AG save does not hijack switched repo', async () => {
+  const findAll = (rootNode, predicate, acc = []) => {
+    for (const child of rootNode?.children || []) {
+      if (child && typeof child === 'object' && child.nodeType !== 3) {
+        if (predicate(child)) acc.push(child);
+        findAll(child, predicate, acc);
+      }
+    }
+    return acc;
+  };
+  let releaseAgSave = null;
+  let prepareCalls = 0;
+
+  const f = makeFixture({
+    extraIds: ['gitdiff-view', 'btn-git-diff', 'git-diff-badge'],
+    backendOverrides: {
+      GetGitStatus: async (dir) => ({
+        isRepo: true,
+        repoRoot: dir,
+        branch: 'main',
+        headShort: 'abc1234',
+        totalCount: 1,
+        changes: [{ path: 'README.md', status: 'modified', additions: 1, deletions: 1 }],
+      }),
+      GetGitFileDiff: async (dir, path) => ({
+        repoRoot: dir,
+        path,
+        status: 'modified',
+        baseLabel: 'abc1234 ' + path,
+        currentLabel: '当前版本',
+        fullFile: true,
+        oldLines: ['a'],
+        newLines: ['b'],
+        hunks: [{ oldStart: 1, oldCount: 1, newStart: 1, newCount: 1 }],
+        additions: 1,
+        deletions: 1,
+      }),
+      SaveGitDiffNote: (req) => new Promise((resolve) => {
+        releaseAgSave = () => resolve({
+          path: req.dir + '\\.theone\\diff-notes\\note-1.md',
+          hash: 'h-ag',
+          size: req.body.length,
+        });
+      }),
+      PrepareFileInstruction: async () => {
+        prepareCalls += 1;
+        return { id: 'p-1', stage: 'prepared' };
+      },
+      ListFileInstructions: async () => [],
+    },
+  });
+
+  const diffView = f.elements.get('gitdiff-view');
+  diffView.hidden = true;
+
+  await f.app.start();
+  f.app.state.agentProviders = new Map([
+    ['antigravity', { id: 'antigravity', name: 'Antigravity', shortName: 'AG', fileSendMode: 'terminal_guarded' }],
+    ['codex', { id: 'codex', name: 'Codex', shortName: 'Codex', fileSendMode: 'rpc' }],
+  ]);
+  f.app.state.terminals.set('antigravity:a', { dir: 'C:\\repoA', provider: 'antigravity', name: 'AG-A', exited: false });
+  f.app.state.terminals.set('codex:b', { dir: 'C:\\repoB', provider: 'codex', name: 'Codex-B', exited: false });
+  f.app.state.activeToken = 'antigravity:a';
+
+  // Open Diff with #gitdiff-view bound BEFORE construction, open composer and type text.
+  await f.app.controllers.gitDiff.open('C:\\repoA');
+  assert.equal(f.app.controllers.gitDiff.isOpen(), true);
+  const annotateBtn = findAll(diffView, (n) => String(n.textContent).includes('标注文件'))[0];
+  assert.ok(annotateBtn, 'real Diff DOM must be constructed inside #gitdiff-view');
+  annotateBtn.listeners.get('click')();
+  const ta = findAll(diffView, (n) => n.tagName === 'TEXTAREA')[0];
+  ta.value = '正在输入的真实标注草稿';
+  ta.listeners.get('input')();
+
+  // Trigger sessions:history-changed and passive setSessionOptions -> Diff & unsaved composer survive!
+  f.runtimeListeners.get('sessions:history-changed')?.(['antigravity']);
+  f.app.controllers.panes.setSessionOptions([
+    { id: 'antigravity:a', token: 'antigravity:a', name: 'AG-A', dir: 'C:\\repoA', provider: 'antigravity', updatedAtMs: 2 },
+  ]);
+  assert.equal(f.app.controllers.gitDiff.isOpen(), true, 'history refresh must not close Diff');
+  assert.equal(findAll(diffView, (n) => n.tagName === 'TEXTAREA')[0]?.value, '正在输入的真实标注草稿');
+
+  // Save Repo A annotation and initiate AG send (SaveGitDiffNote stays pending).
+  findAll(diffView, (n) => n.textContent === '保存标注')[0].listeners.get('click')();
+  findAll(diffView, (n) => String(n.textContent).includes('发给 Antigravity'))[0].listeners.get('click')();
+  await Promise.resolve();
+  assert.equal(typeof releaseAgSave, 'function');
+
+  // User switches to Repo B terminal (which closes Repo A Diff) and opens Repo B Diff with composer text.
+  f.app.state.activeToken = 'codex:b';
+  f.calls.factories.terminal.onActivate('codex:b');
+  assert.equal(f.app.controllers.gitDiff.isOpen(), false, 'explicit terminal activation closes Diff');
+  await f.app.controllers.gitDiff.open('C:\\repoB');
+  findAll(diffView, (n) => String(n.textContent).includes('标注文件'))[0].listeners.get('click')();
+  const repoBTa = findAll(diffView, (n) => n.tagName === 'TEXTAREA')[0];
+  repoBTa.value = '仓库B正在输入的标注';
+  repoBTa.listeners.get('input')();
+
+  // Release Repo A's delayed AG save: must NOT hijack terminal back to Repo A, open AG dialog, or close Repo B Diff!
+  releaseAgSave();
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  assert.equal(f.app.state.activeToken, 'codex:b', 'R2: active terminal must remain Repo B');
+  assert.equal(f.app.controllers.gitDiff.isOpen(), true, 'R2: Repo B Diff must remain open');
+  assert.equal(findAll(diffView, (n) => n.tagName === 'TEXTAREA')[0]?.value, '仓库B正在输入的标注');
+  assert.equal(prepareCalls, 0, 'R2: no file instruction may be prepared');
+
+  // Explicit layout switch still closes Diff cleanly.
+  f.app.controllers.panes.setLayout('split-cols-2');
+  assert.equal(f.app.controllers.gitDiff.isOpen(), false, 'explicit layout switch must close Diff');
+
+  f.app.stop();
 });

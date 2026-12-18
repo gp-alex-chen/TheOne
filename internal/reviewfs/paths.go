@@ -12,7 +12,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -37,6 +39,145 @@ func RefPath(root, name string) (string, error) {
 		return "", errors.New("引用工作目录或文件名称无效")
 	}
 	return filepath.Join(root, ".theone", "refs", name), nil
+}
+
+// DiffNotePath returns the validated path for a diff annotation note under
+// <root>/.theone/diff-notes/<name>.
+func DiffNotePath(root, name string) (string, error) {
+	if !filepath.IsAbs(root) || !validFileName(name) {
+		return "", errors.New("Diff 标注目录或文件名称无效")
+	}
+	return filepath.Join(root, ".theone", "diff-notes", name), nil
+}
+
+// WrittenFile describes a newly saved application-owned text file.
+type WrittenFile struct {
+	Path string
+	Hash string
+	Size int64
+}
+
+const maxDiffNoteBytes = 1 << 20
+
+var diffNoteFilePattern = regexp.MustCompile(`^note-\d{8}-\d{6}-[0-9a-f]{8}\.md$`)
+
+// EnsureDiffNotesDir opens/creates <root>/.theone/diff-notes with checked
+// relative handles and creates .gitignore ("*\n") if absent without modifying
+// any pre-existing user .gitignore.
+func EnsureDiffNotesDir(root string) error {
+	dir, err := OpenDiffNotes(root, true)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	if err := ensureRefsGitIgnore(dir); err != nil {
+		return err
+	}
+	return dir.CheckLocation()
+}
+
+// WriteDiffNote writes an annotation markdown file under
+// <root>/.theone/diff-notes/<name> using checked relative handles, ensures
+// .gitignore exists (without overwriting pre-existing files), and trims older
+// application-generated note-YYYYMMDD-HHMMSS-<hex8>.md files beyond maxKeep.
+func WriteDiffNote(root, name, body string, maxKeep int) (WrittenFile, error) {
+	if strings.EqualFold(name, ".gitignore") || !strings.HasSuffix(strings.ToLower(name), ".md") {
+		return WrittenFile{}, errors.New("Diff 标注文件名称无效")
+	}
+	if strings.TrimSpace(body) == "" || len(body) > maxDiffNoteBytes || !utf8.ValidString(body) || strings.ContainsRune(body, 0) {
+		return WrittenFile{}, errors.New("Diff 标注内容无效或超出 1 MiB 限制")
+	}
+	path, err := DiffNotePath(root, name)
+	if err != nil {
+		return WrittenFile{}, err
+	}
+	dir, err := OpenDiffNotes(root, true)
+	if err != nil {
+		return WrittenFile{}, err
+	}
+	defer dir.Close()
+	if err := ensureRefsGitIgnore(dir); err != nil {
+		return WrittenFile{}, err
+	}
+	file, err := dir.OpenFile(name, true)
+	if err != nil {
+		return WrittenFile{}, fmt.Errorf("Diff 标注文件创建失败：%w", err)
+	}
+	raw := []byte(body)
+	_, writeErr := file.Write(raw)
+	if writeErr == nil {
+		writeErr = file.Sync()
+	}
+	closeErr := file.Close()
+	if writeErr != nil {
+		return WrittenFile{}, fmt.Errorf("Diff 标注文件写入失败：%w", writeErr)
+	}
+	if closeErr != nil {
+		return WrittenFile{}, closeErr
+	}
+	if err := dir.CheckLocation(); err != nil {
+		return WrittenFile{}, err
+	}
+	if maxKeep > 0 {
+		pruneDiffNotes(dir, filepath.Dir(path), name, maxKeep)
+	}
+	sum := sha256.Sum256(raw)
+	return WrittenFile{
+		Path: path,
+		Hash: hex.EncodeToString(sum[:]),
+		Size: int64(len(raw)),
+	}, nil
+}
+
+type diffNoteCandidate struct {
+	name    string
+	modTime time.Time
+}
+
+func pruneDiffNotes(dir *Dir, dirPath, keepName string, maxKeep int) {
+	if dir.CheckLocation() != nil {
+		return
+	}
+	entries, err := os.ReadDir(dirPath)
+	if err != nil {
+		return
+	}
+	notes := make([]diffNoteCandidate, 0, len(entries))
+	for _, entry := range entries {
+		entryName := entry.Name()
+		if !entry.Type().IsRegular() || !diffNoteFilePattern.MatchString(entryName) {
+			continue
+		}
+		var mod time.Time
+		if info, infoErr := entry.Info(); infoErr == nil {
+			mod = info.ModTime()
+		}
+		notes = append(notes, diffNoteCandidate{name: entryName, modTime: mod})
+	}
+	if len(notes) <= maxKeep {
+		return
+	}
+	sort.Slice(notes, func(i, j int) bool {
+		// Always keep the newly written note first.
+		iKeep := strings.EqualFold(notes[i].name, keepName)
+		jKeep := strings.EqualFold(notes[j].name, keepName)
+		if iKeep != jKeep {
+			return iKeep
+		}
+		if !notes[i].modTime.Equal(notes[j].modTime) {
+			return notes[i].modTime.After(notes[j].modTime)
+		}
+		return notes[i].name > notes[j].name
+	})
+	for _, candidate := range notes[maxKeep:] {
+		if strings.EqualFold(candidate.name, keepName) {
+			continue
+		}
+		if dir.CheckLocation() != nil {
+			return
+		}
+		_ = dir.RemoveFile(candidate.name)
+	}
 }
 
 const refsGitIgnoreBody = "*\n"

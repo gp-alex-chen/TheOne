@@ -587,6 +587,7 @@
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
 #terminal.terminal-layout.is-resizing { user-select: none; }
+#terminal.terminal-layout[hidden], #terminal[hidden] { display: none; }
 
 #terminal[data-layout-mode="single"] { grid-template: 1fr / 1fr; padding: 2px; }
 #terminal[data-layout-mode="split-rows-2"] {

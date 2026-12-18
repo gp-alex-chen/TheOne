@@ -71,9 +71,13 @@
         <div id="status-bar" role="status" aria-live="polite">
           <span id="status-message"></span><span id="workspace-summary">0 个会话已打开</span>
         </div>
+        <button id="btn-git-diff" type="button" aria-label="查看当前项目 Git Diff" aria-pressed="false" title="查看当前项目 Git Diff (Alt+G)">
+          <span class="gitdiff-toolbar-label">Diff</span><span id="git-diff-badge" class="gitdiff-toolbar-badge" hidden></span>
+        </button>
         <button id="btn-theme-toggle" type="button" aria-label="切换明暗主题" title="切换明暗主题">◐</button>
       </div>
       <div id="terminal"></div>
+      <section id="gitdiff-view" class="gitdiff-view" aria-label="Git Diff 变更审阅" hidden></section>
     </main>
   </div>
   <div id="window-controls" role="group" aria-label="窗口控制">
