@@ -313,6 +313,34 @@ func hasGitMarker(dir string) bool {
 	}
 }
 
+func canonicalizePathForRel(path string) string {
+	clean := filepath.Clean(path)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(resolved)
+	}
+	var suffix []string
+	curr := clean
+	for {
+		parent := filepath.Dir(curr)
+		if parent == curr {
+			return clean
+		}
+		suffix = append(suffix, filepath.Base(curr))
+		curr = parent
+		if resolved, err := filepath.EvalSymlinks(curr); err == nil {
+			for i := len(suffix) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, suffix[i])
+			}
+			return filepath.Clean(resolved)
+		}
+	}
+}
+
+func isWithinDir(base, target string) bool {
+	rel, err := filepath.Rel(base, target)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
 // CheckPathIgnored checks whether absTargetPath inside dir is ignored by Git.
 // Non-Git directories without any ancestor .git marker report (ignored=true, isRepo=false).
 // If a .git marker exists but git cannot run or probe fails, an explicit error is returned
@@ -346,8 +374,13 @@ func (s *Service) CheckPathIgnored(ctx context.Context, dir, absTargetPath strin
 		}
 		return true, false, nil
 	}
-	rel, err := filepath.Rel(meta.repoRoot, filepath.Clean(absTargetPath))
+	canonRoot := canonicalizePathForRel(meta.repoRoot)
+	canonTarget := canonicalizePathForRel(absTargetPath)
+	rel, err := filepath.Rel(canonRoot, canonTarget)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		if isWithinDir(canonicalizePathForRel(absDir), canonTarget) {
+			return false, true, errors.New("无法解析目标文件相对 Git 仓库根目录的路径，已取消保存")
+		}
 		return true, true, nil
 	}
 	relSlash := filepath.ToSlash(rel)
