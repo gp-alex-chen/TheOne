@@ -97,9 +97,9 @@ func (a *App) StartReviewSession(req ReviewRequest) (state.ReviewSession, error)
 		return empty, errors.New("交付说明最多8 KiB，请精简后重试")
 	}
 	rec := state.ReviewSession{ID: uid, ParentID: req.ParentID, ParentName: req.ParentName, RuntimeToken: token, ChildID: child, Dir: dir, Provider: req.Provider, Model: strings.TrimSpace(req.Model), Effort: req.Effort, Requirement: req.Requirement, Handoff: req.Handoff, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
-	prompt := fmt.Sprintf("请开始一次独立审核。\n原会话：%s\n原会话 ID：%s\n工作目录：%s\n这里只提供原会话标识和工作目录，未附带原会话对话全文；若要求依赖缺失的信息，请向用户说明。\n\n用户的审核要求：\n%s", req.ParentName, req.ParentID, dir, req.Requirement)
+	prompt := fmt.Sprintf("请执行独立审核（未附原会话全文，信息不足请向用户说明）。\n原会话：%s（%s）\n工作目录：%s\n\n## 审核要求\n%s", req.ParentName, req.ParentID, dir, req.Requirement)
 	if strings.TrimSpace(req.Handoff) != "" {
-		prompt += "\n\n本次交付说明（用户已确认的摘录，不是原会话全文）：\n" + req.Handoff
+		prompt += "\n\n## 交付摘录（非原会话全文）\n" + req.Handoff
 	}
 	reportPath, err := reviewfs.Path(rec.Dir, rec.ID, "report.md")
 	if err != nil {
@@ -109,7 +109,7 @@ func (a *App) StartReviewSession(req ReviewRequest) (state.ReviewSession, error)
 		return empty, err
 	}
 	rec.ReportPath = reportPath
-	prompt += "\n\n请独立核对实际成果，不必读取原会话的完整历史。\n完成后在对话里给出结论，并将完整审核报告保存为 UTF-8 Markdown 文件：\n" + reportPath + "\n报告应包含审核范围、发现及依据、建议、验证和未验证事项。该文件只用于本次审核报告，不代表用户已授权回传或执行修复。若写入权限不足，请明确说明，不要声称已保存。"
+	prompt += "\n\n## 报告交付\n独立核对实际成果后在对话给出结论，并将完整 UTF-8 Markdown 报告（范围、发现与依据、建议、已验证/未验证项）写入：\n" + reportPath + "\n保存报告不代表授权回传或修复；无写入权限请如实说明。"
 	prompt += reviewPublicationInstruction(rec, reportPath)
 	if _, err = provider.ReviewArguments(id, nil, rec.Model, rec.Effort, prompt, child); err != nil {
 		return empty, err
@@ -246,13 +246,13 @@ func (a *App) SaveReviewContinuationFile(req ReviewContinuationRequest) (ReviewC
 	if err != nil {
 		return ReviewContinuation{}, err
 	}
-	body := fmt.Sprintf("# 继续已有审核\n\n请结合本会话的历史审核记录复核本轮成果。\n原会话：%s\n原会话 ID：%s\n工作目录：%s\n\n## 本轮审核要求\n\n%s\n",
+	body := fmt.Sprintf("# 继续审核\n\n请结合历史审核记录复核本轮成果。\n原会话：%s（%s）\n工作目录：%s\n\n## 本轮要求\n\n%s\n",
 		rec.ParentName, rec.ParentID, rec.Dir, req.Requirement)
 	if strings.TrimSpace(req.Handoff) != "" {
-		body += "\n## 本轮交付说明与文件\n\n" + req.Handoff + "\n"
+		body += "\n## 本轮交付说明\n\n" + req.Handoff + "\n"
 	}
-	body += "\n## 审核报告\n\n完成后给出本轮结论，并将完整的 UTF-8 Markdown 报告保存到已有的报告位置：\n" + reportPath + "\n"
-	body += reviewPublicationInstruction(rec, reportPath) + "\n"
+	body += "\n## 报告更新\n\n给出本轮结论，并更新完整 UTF-8 Markdown 报告：\n" + reportPath
+	body += reviewPublicationInstructionFor(rec, reportPath, true) + "\n"
 	hash := state.ReviewTextHash(body)
 	path, err := reviewfs.Write(rec.Dir, rec.ID, "continue-"+shortMaterialHash(hash)+".md", body)
 	if err != nil {

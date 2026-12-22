@@ -447,4 +447,5 @@ test('review workflow enhancements expose report-ready indicator and parent stat
   const parentStatus = splitBlock(menus, '\\.review-parent-status');
   assert.match(parentStatus, /border:\s*1px solid var\(--border\)/);
   assert.match(splitBlock(menus, '\\.review-parent-status\\[data-status="open"\\]'), /color:\s*var\(--ok\)/);
+  assert.match(splitBlock(menus, '#review-feedback-mode-fix\\[aria-pressed="true"\\]'), /color:\s*var\(--warn\)/);
 });

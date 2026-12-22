@@ -133,7 +133,7 @@ test('file feedback defaults to empty optional opinions and sends the original r
   await f.q('#review-feedback-send').click();
   assert.deepEqual(saved,[{reviewId:'review',reportId:'v1',body:'',instruction:''}]);
   assert.equal(handoff[0].file.path,'project/report.md');
-  assert.equal(handoff[0].instruction,'请读取这份审核报告，并在当前会话反馈核对结果。');
+  assert.equal(handoff[0].instruction,'核对这份审核报告，并在当前会话反馈核对结果。');
   f.controller.stop();
 });
 
@@ -797,4 +797,60 @@ test('returning from AG confirmation enables opinion field before focusing and r
   assert.equal(f.hasTimer(), false, 'accepted receipt must stop backoff polling');
   assert.equal(f.q('#review-feedback-body').value, '保留草稿');
   f.controller.stop();
+});
+
+test('feedback intent defaults strictly to verify, supports explicit fix toggle, avoids duplicate 请读取, and resets on reopen', async () => {
+  // 1. Codex direct RPC: verify default -> explicit fix (empty & with opinions) -> reset on reopen.
+  const prepared = [];
+  const state = {
+    terminals: new Map([['codex:parent', { exited: false }]]),
+    closedTokens: new Set(), realToNew: new Map(), newToReal: new Map(), pendingNew: [],
+    agentProviders: new Map([['codex', { fileSendMode: 'rpc' }]]),
+  };
+  const f = fixture({
+    GetReviewFeedbackView: async id => ({
+      review: { id, parentId: 'codex:parent', parentName: 'Codex', parentProvider: 'codex', dir: 'project' },
+      report: { id: 'rep-1', body: 'audit', hash: 'abcdef12' },
+      reportPath: 'project/report.md',
+      fileTasks: [],
+      canSendFile: true,
+    }),
+    PrepareFileInstruction: async req => { prepared.push(req); return { id: 'task-' + prepared.length, stage: 'prepared' }; },
+    SendFileInstruction: async id => ({ id, stage: 'accepted', message: '已接收' }),
+  }, { state });
+
+  await f.controller.open({ reviewId: 'rev' });
+  assert.equal(f.q('#review-feedback-send').textContent, '回传审核报告');
+  f.q('#review-feedback-mode-fix').click();
+  assert.equal(f.q('#review-feedback-send').textContent, '回传报告并请求修复');
+  await f.q('#review-feedback-send').click();
+  assert.equal(prepared.length, 1);
+  assert.match(prepared[0].instruction, /执行修复/);
+  assert.doesNotMatch(prepared[0].instruction, /^请读取/);
+
+  // Reopening MUST reset to verify mode (never sticky on fix).
+  await f.controller.open({ reviewId: 'rev' });
+  assert.equal(f.q('#review-feedback-send').textContent, '回传审核报告');
+  f.q('#review-feedback-body').value = '仅修高优问题';
+  f.q('#review-feedback-body').listeners.get('input')();
+  f.q('#review-feedback-mode-fix').click();
+  assert.equal(f.q('#review-feedback-send').textContent, '回传意见并请求修复');
+  await f.q('#review-feedback-send').click();
+  assert.equal(prepared.length, 2);
+  assert.match(prepared[1].instruction, /补充意见.*执行修复/);
+  f.controller.stop();
+
+  // 2. Manual copy mode (Claude): verify copy never duplicates 请读取 and fix mode copies repair prompt.
+  const fManual = fixture();
+  await fManual.controller.open({ reviewId: 'rev' });
+  await fManual.q('#review-feedback-send').click();
+  assert.equal(fManual.copied.length, 1);
+  assert.doesNotMatch(fManual.copied[0], /请读取「[^」]+」，请读取/);
+  assert.match(fManual.copied[0], /核对这份审核报告/);
+
+  fManual.q('#review-feedback-mode-fix').click();
+  assert.equal(fManual.q('#review-feedback-send').textContent, '复制报告修复指令');
+  await fManual.q('#review-feedback-send').click();
+  assert.match(fManual.copied[1], /执行修复/);
+  fManual.controller.stop();
 });

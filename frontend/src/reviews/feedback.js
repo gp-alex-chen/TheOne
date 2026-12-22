@@ -3,8 +3,10 @@ import {providerForSession, resolveLiveSessionToken} from '../sessions/identity.
 import {createDeliveryRecord, createReceiptPoller} from '../ui/delivery.js';
 import {attachModalBehavior, createButton, createField} from '../ui/modal.js';
 
-const DEFAULT_INSTRUCTION = '请读取这份审核报告，并在当前会话反馈核对结果。';
-const OPINION_INSTRUCTION = '请按文件中的报告位置读取原始审核报告，结合用户补充意见，在当前会话反馈核对结果。';
+const VERIFY_DEFAULT_INSTRUCTION = '核对这份审核报告，并在当前会话反馈核对结果。';
+const VERIFY_OPINION_INSTRUCTION = '按文件中的报告位置读取原始审核报告，结合用户补充意见，在当前会话反馈核对结果。';
+const FIX_DEFAULT_INSTRUCTION = '已确认这份审核报告，请按报告中的建议在当前会话执行修复，并说明结果。';
+const FIX_OPINION_INSTRUCTION = '已确认审核报告并附补充意见，请按文件中的报告位置与意见在当前会话执行修复，并说明结果。';
 
 export function createReviewFeedbackController({
   state, backend, documentRef, el, setStatus, workspaceRoot, writeClipboard,
@@ -12,8 +14,10 @@ export function createReviewFeedbackController({
   setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout,
 }) {
   let overlay, dialog, body, reportPreview, meta, parentStatus, reportLocation, message, history, send, closeButton, cancelButton, refreshButton, parentButton;
+  let verifyModeButton, fixModeButton;
   let target = null, view = null, sessionGeneration = 0, loadGeneration = 0, openParentGeneration = 0;
   let busy = false, openingParent = false, loading = null;
+  let actionMode = 'verify';
   let dismissConfirmation = null;
   let unresolvedDirectTaskID = '';
   let deliveredReportID = '';
@@ -73,6 +77,33 @@ export function createReviewFeedbackController({
     };
   }
 
+  function defaultStatusMessage(currentView = view) {
+    if (!currentView) return '';
+    if (!currentView.canSendFile) {
+      return actionMode === 'fix'
+        ? '已选择授权按报告修复。确认后将保存并复制修复指令，请在原会话中粘贴发送。'
+        : currentView.capabilityNote || '此 Agent 暂不支持带回执的自动投递。确认后将保存反馈文件并复制指令，请在原会话中粘贴发送。';
+    }
+    if (canDirectRpc(currentView)) {
+      return actionMode === 'fix'
+        ? '已选择授权原会话按报告执行修复；填写补充意见可限定修复范围。点击按钮即可直接发送到已打开的原会话。'
+        : '留空只回传审核报告；填写后会附上补充意见。点击按钮即可直接发送到已打开的原会话。';
+    }
+    return actionMode === 'fix'
+      ? '已选择授权原会话按报告执行修复；填写补充意见可限定修复范围。最终确认后发送到已打开的原会话。'
+      : '留空只回传审核报告；填写后会附上补充意见。最终确认后发送到已打开的原会话。';
+  }
+
+  function setActionMode(next) {
+    if (busy || openingParent || actionMode === next) return;
+    if (next !== 'verify' && next !== 'fix') return;
+    actionMode = next;
+    update();
+    if (view && !newerReportAvailable && !unresolvedDirectTaskID && !stickyErrorMessage) {
+      message.textContent = defaultStatusMessage(view);
+    }
+  }
+
   function ensure() {
     if (overlay) return;
     overlay = el('div', 'review-overlay');overlay.id = 'review-feedback-overlay';overlay.hidden = true;
@@ -90,6 +121,15 @@ export function createReviewFeedbackController({
     actions.append(refreshButton, parentButton);
     const details = el('details', 'review-report-details');details.appendChild(el('summary', '', '查看原始审核报告'));
     reportPreview = el('pre', 'review-report-preview');reportPreview.id = 'review-report-preview';details.appendChild(reportPreview);
+    const intentOptions = el('div', 'review-mode-options review-feedback-intent');
+    intentOptions.setAttribute('role', 'group');intentOptions.setAttribute('aria-label', '回传处理方式');
+    verifyModeButton = button('仅核对并反馈', 'review-mode-option', () => setActionMode('verify'));
+    verifyModeButton.id = 'review-feedback-mode-verify';
+    fixModeButton = button('确认并按报告修复', 'review-mode-option', () => setActionMode('fix'));
+    fixModeButton.id = 'review-feedback-mode-fix';
+    intentOptions.append(verifyModeButton, fixModeButton);
+    const intentField = el('div', 'review-session-options review-feedback-intent-field');
+    intentField.append(el('div', 'review-field-label', '回传方式（默认仅核对，按需授权修复）'), intentOptions);
     body = el('textarea', 'review-requirement review-feedback-opinion');body.id = 'review-feedback-body';body.rows = 4;body.maxLength = 65536;
     body.placeholder = '留空时，只让原会话读取审核报告并反馈核对结果。可补充你的意见或特别要求。（Ctrl+Enter 快速回传）';body.addEventListener('input', update);
     body.addEventListener('keydown', (event) => {
@@ -112,7 +152,7 @@ export function createReviewFeedbackController({
     const footer = el('div', 'review-footer');
     cancelButton = button('关闭', 'review-secondary', close);send = button('回传审核报告…', 'review-primary', submit);send.id = 'review-feedback-send';
     footer.append(cancelButton, send);
-    dialog.append(header, meta, parentStatus, reportLocation, actions, details, field('待回传意见（可选）', body), message, history, footer);
+    dialog.append(header, meta, parentStatus, reportLocation, actions, details, intentField, field('待回传意见（可选）', body), message, history, footer);
     overlay.appendChild(dialog);documentRef.body.appendChild(overlay);
     modal = attachModalBehavior({overlay, dialog, documentRef, workspaceRoot,
       focusableSelector: 'button, textarea, summary', onRequestClose: close});
@@ -123,16 +163,23 @@ export function createReviewFeedbackController({
     const hasOpinions = Boolean(body.value.trim());
     const directRpc = canDirectRpc();
     const directLocked = Boolean(directRpc && unresolvedDirectTaskID);
+    const fixMode = actionMode === 'fix';
     const parentInfo = parentLiveState();
     parentStatus.hidden = !parentInfo.known;
     parentStatus.dataset.status = parentInfo.status;
     parentStatus.textContent = parentInfo.label;
+    verifyModeButton.setAttribute('aria-pressed', String(!fixMode));
+    fixModeButton.setAttribute('aria-pressed', String(fixMode));
+    verifyModeButton.disabled = fixModeButton.disabled = busy || openingParent || readingReport || directLocked;
+    body.placeholder = fixMode
+      ? '留空时按报告建议修复；可补充限定范围（如“仅修高优先级问题”）。（Ctrl+Enter 快速回传）'
+      : '留空时，只让原会话读取审核报告并反馈核对结果。可补充你的意见或特别要求。（Ctrl+Enter 快速回传）';
     send.disabled = busy || openingParent || readingReport || !view?.report || directLocked;
     send.textContent = busy ? (directRpc ? '正在发送…' : '正在准备…')
       : directLocked ? '请先核对投递记录'
-        : directRpc ? (hasOpinions ? '回传报告与意见' : '回传审核报告')
-          : view?.canSendFile && onFileFeedback ? (hasOpinions ? '回传报告与意见…' : '回传审核报告…')
-            : (hasOpinions ? '保存并复制回传指令' : '复制报告回传指令');
+        : directRpc ? (fixMode ? (hasOpinions ? '回传意见并请求修复' : '回传报告并请求修复') : (hasOpinions ? '回传报告与意见' : '回传审核报告'))
+          : view?.canSendFile && onFileFeedback ? (fixMode ? (hasOpinions ? '回传意见并请求修复…' : '回传报告并请求修复…') : (hasOpinions ? '回传报告与意见…' : '回传审核报告…'))
+            : (fixMode ? (hasOpinions ? '保存并复制修复指令' : '复制报告修复指令') : (hasOpinions ? '保存并复制回传指令' : '复制报告回传指令'));
     parentButton.textContent = openingParent ? '正在打开原会话…'
       : parentInfo.known && parentInfo.status !== 'closed' ? '切换到原会话' : '打开原会话';
     closeButton.disabled = cancelButton.disabled = busy || openingParent;
@@ -202,11 +249,7 @@ export function createReviewFeedbackController({
       if (newerReportAvailable && !unresolvedDirectTaskID && !stickyErrorMessage) {
         message.textContent = '检测到新版审核报告，点击“读取最新报告”即可更新预览。';
       } else if (updateMessage) {
-        message.textContent = !result.canSendFile
-          ? result.capabilityNote || '此 Agent 暂不支持带回执的自动投递。确认后将保存反馈文件并复制指令，请在原会话中粘贴发送。'
-          : canDirectRpc(view)
-            ? '留空只回传审核报告；填写后会附上补充意见。点击按钮即可直接发送到已打开的原会话。'
-            : '留空只回传审核报告；填写后会附上补充意见。最终确认后发送到已打开的原会话。';
+        message.textContent = defaultStatusMessage(view);
       }
       renderHistory();
       if(!result.report && !capture && !keepBody) {
@@ -242,7 +285,9 @@ export function createReviewFeedbackController({
     if(send.disabled || busy || openingParent || !view?.report) return;
     const selected = target, currentSession = sessionGeneration, reviewed = view, reportID = reviewed.report.id;
     const hasOpinions = Boolean(body.value.trim());
-    const instruction = hasOpinions ? OPINION_INSTRUCTION : DEFAULT_INSTRUCTION;
+    const instruction = actionMode === 'fix'
+      ? (hasOpinions ? FIX_OPINION_INSTRUCTION : FIX_DEFAULT_INSTRUCTION)
+      : (hasOpinions ? VERIFY_OPINION_INSTRUCTION : VERIFY_DEFAULT_INSTRUCTION);
     const directRpc = canDirectRpc(reviewed);
     let preparedTaskID = '';
     busy = true;stickyErrorMessage = '';poller.clearTimer();update();
@@ -358,7 +403,7 @@ export function createReviewFeedbackController({
   async function open(session) {
     ensure();if(busy || openingParent || !session.reviewId) return;
     sessionGeneration++;loadGeneration++;openParentGeneration++;
-    target = {...session};view = null;dismissConfirmation = null;unresolvedDirectTaskID = '';deliveredReportID = '';newerReportAvailable = false;stickyErrorMessage = '';
+    target = {...session};view = null;actionMode = 'verify';dismissConfirmation = null;unresolvedDirectTaskID = '';deliveredReportID = '';newerReportAvailable = false;stickyErrorMessage = '';
     body.value = '';meta.textContent = '';meta.title = '';parentStatus.hidden = true;parentStatus.textContent = '';reportPreview.textContent = '';reportLocation.textContent = '';history.innerHTML = '';message.textContent = '正在读取审核结果…';
     state?.unreadReviewReports?.delete(session.reviewId);
     onReportSeen?.(session.reviewId);
@@ -372,7 +417,7 @@ export function createReviewFeedbackController({
     if(busy || openingParent || !overlay) return;
     const pendingUnreadReviewID = target?.reviewId && deliveredReportID && !view ? target.reviewId : '';
     sessionGeneration++;loadGeneration++;openParentGeneration++;
-    target = null;loading = null;dismissConfirmation = null;unresolvedDirectTaskID = '';deliveredReportID = '';newerReportAvailable = false;stickyErrorMessage = '';
+    target = null;loading = null;actionMode = 'verify';dismissConfirmation = null;unresolvedDirectTaskID = '';deliveredReportID = '';newerReportAvailable = false;stickyErrorMessage = '';
     poller.reset();deferredFileTargets.clear();
     modal.close();
     if (pendingUnreadReviewID) {
