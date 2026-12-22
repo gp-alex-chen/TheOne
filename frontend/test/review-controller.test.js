@@ -37,8 +37,9 @@ function fixture(overrides = {}, actions = {}) {
   };
   const workspaceRoot = new Node('main');
   const controller = createReviewController({state, backend, documentRef, workspaceRoot, el: (tag,cls,text) => new Node(tag,cls,text), setStatus: (...args) => statuses.push(args), onStarted: rec => started.push(rec),
-    onResumeReview: actions.onResumeReview, onContinueReview: (session, preset) => confirmations.push({session, preset})});
-  return {controller, state, rules, calls, started, statuses, confirmations, workspaceRoot, q: s => documentRef.body.querySelector(s)};
+    onResumeReview: actions.onResumeReview, onContinueReview: (session, preset) => confirmations.push({session, preset}),
+    nowFn: actions.nowFn, modelCacheTtlMs: actions.modelCacheTtlMs});
+  return {controller, state, rules, calls, started, statuses, confirmations, workspaceRoot, documentRef, q: s => documentRef.body.querySelector(s)};
 }
 const parent = {id: 'parent', name: '原会话', dir: 'work', provider: 'claude'};
 
@@ -384,9 +385,10 @@ test('restores Antigravity budget variant model and falls back cleanly when save
   assert.equal(f.calls[0].model, 'gemini-native-low');
   assert.equal(f.calls[0].effort, 'low');
 
-  // If the saved model disappears from the catalog later, fall back to default model cleanly.
+  // If the saved model disappears from the catalog later (after manual refresh), fall back to default model cleanly.
   models = [{id: 'other-model', name: 'Other', efforts: ['high']}];
   f.controller.open(parent);
+  await f.q('.review-model-retry').click();
   await Promise.resolve();await Promise.resolve();
   assert.equal(f.q('#review-agent').value, 'antigravity');
   assert.equal(f.q('#review-model').value, '');
@@ -537,5 +539,254 @@ test('explicit reuse mode never falls back to new review when candidates disappe
   assert.equal(f.q('.review-reuse-fields').hidden, false);
   assert.equal(f.q('.review-primary').disabled, true);
   assert.equal(f.calls.length, 0);
+  f.controller.stop();
+});
+
+test('model catalog uses short-TTL cache, supports manual refresh, skips reuse-mode fetches, and clears on stop', async () => {
+  let now = 1000;
+  let calls = 0;
+  let catalog = [{id: 'opus', name: 'Claude Opus', efforts: ['high']}];
+  const f = fixture({
+    LoadReviewState: async () => ({rules: [], sessions: [savedReview]}),
+    ListReviewModels: async () => { calls++; return catalog; },
+  }, { nowFn: () => now, modelCacheTtlMs: 60_000 });
+  await f.controller.load();
+
+  // Opening directly in reuse mode must NOT fetch model catalog until switching to new mode.
+  f.controller.open(parent, { mode: 'reuse' });
+  await Promise.resolve();
+  assert.equal(calls, 0);
+
+  // Switching to new mode loads once and caches.
+  f.q('#review-mode-new').click();
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(calls, 1);
+  assert.equal(f.q('.review-model-retry').hidden, false);
+  assert.equal(f.q('.review-model-retry').textContent, '刷新模型');
+  f.controller.close();
+
+  // Reopening within TTL reuses cache synchronously without blocking startButton.
+  f.controller.open(parent);
+  assert.equal(calls, 1);
+  assert.deepEqual(f.q('#review-model').options.map(o => o.value), ['', 'opus']);
+  f.q('#review-requirement').value = '快速发起';
+  f.q('#review-requirement').listeners.get('input')();
+  assert.equal(f.q('.review-primary').disabled, false);
+
+  // Manual refresh bypasses cache and pulls updated catalog.
+  catalog = [{id: 'sonnet', name: 'Claude Sonnet', efforts: ['medium']}];
+  await f.q('.review-model-retry').click();
+  await Promise.resolve();
+  assert.equal(calls, 2);
+  assert.deepEqual(f.q('#review-model').options.map(o => o.value), ['', 'sonnet']);
+  f.controller.close();
+
+  // After TTL expires, reopening fetches fresh catalog.
+  now += 61_000;
+  catalog = [{id: 'haiku', name: 'Claude Haiku', efforts: []}];
+  f.controller.open(parent);
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(calls, 3);
+  assert.deepEqual(f.q('#review-model').options.map(o => o.value), ['', 'haiku']);
+
+  // Empty catalog is never cached; stop clears existing cache.
+  f.controller.stop();
+  catalog = [];
+  f.controller.open(parent);
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(calls, 4);
+  f.controller.close();
+  f.controller.open(parent);
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(calls, 5, 'empty catalogs must not be cached');
+  f.controller.stop();
+});
+
+test('reuse mode auto-selects the most recent review and openForReview targets a specific review child', async () => {
+  const older = {...savedReview, id: 'rev-older', childId: 'codex:older', createdAt: '2026-12-01T08:00:00Z'};
+  const newer = {...savedReview, id: 'rev-newer', childId: 'codex:newer', createdAt: '2026-12-06T09:00:00Z'};
+  const f = fixture({
+    LoadReviewState: async () => ({rules: [], sessions: [older, newer]}),
+  });
+  await f.controller.load();
+
+  // Reuse mode with multiple reviews auto-selects the latest and focuses the requirement textarea.
+  f.controller.open(parent, { mode: 'reuse' });
+  assert.equal(f.q('#review-existing-session').value, 'rev-newer');
+  assert.equal(f.documentRef.activeElement, f.q('#review-requirement'));
+  f.controller.close();
+
+  // Switching from new -> reuse also auto-selects the latest review.
+  f.controller.open(parent);
+  f.q('#review-mode-reuse').click();
+  assert.equal(f.q('#review-existing-session').value, 'rev-newer');
+  f.controller.close();
+
+  // openForReview directly targets the specific (older) review child and focuses the requirement textarea.
+  f.controller.openForReview({ id: older.childId, reviewId: older.id, reviewParentId: parent.id, dir: parent.dir, provider: 'codex' });
+  assert.equal(f.q('#review-model-config').hidden, true);
+  assert.equal(f.q('#review-existing-session').value, 'rev-older');
+  assert.equal(f.documentRef.activeElement, f.q('#review-requirement'));
+  f.controller.stop();
+});
+
+test('openForReview for a newly created child never falls back to an older sibling before or after refresh', async () => {
+  const olderA = {...savedReview, id: 'rev-A', childId: 'codex:old-a', createdAt: '2026-12-01T08:00:00Z'};
+  const newerB = {...savedReview, id: 'rev-B', childId: 'claude-new-b', provider: 'claude', createdAt: '2026-12-06T09:00:00Z'};
+  let nextLoad = deferred();
+  let mode = 'initial';
+  const prepared = [];
+  const resumed = [];
+  const f = fixture({
+    LoadReviewState: () => {
+      if (mode === 'initial') return Promise.resolve({rules: [], sessions: [olderA], deletions: []});
+      return nextLoad.promise;
+    },
+    SaveReviewContinuationFile: async req => {
+      prepared.push(req);
+      return savedContinuation(req.reviewId === newerB.id ? newerB : olderA);
+    },
+  }, {
+    onResumeReview: async session => { resumed.push(session.id); return true; },
+  });
+  f.state.terminals.set(olderA.childId, {exited: false});
+  f.state.terminals.set(newerB.childId, {exited: false});
+  await f.controller.load();
+
+  // Newly created child B is in navigation state.reviewSessions before LoadReviewState finishes.
+  mode = 'delayed';
+  f.state.reviewSessions.push({...newerB});
+  f.controller.openForReview({ id: newerB.childId, reviewId: newerB.id, reviewParentId: parent.id, dir: parent.dir, provider: 'claude' });
+  assert.equal(f.q('#review-existing-session').value, '', 'must not fall back to sibling A while B is loading');
+  assert.equal(f.q('.review-primary').disabled, true);
+  assert.match(f.q('#review-reuse-status').textContent, /正在核对/);
+  f.q('#review-requirement').value = '复审新会话 B';
+  f.q('#review-requirement').listeners.get('input')();
+  assert.equal(f.q('.review-primary').disabled, true);
+  await f.q('.review-primary').click();
+  assert.equal(prepared.length, 0);
+  assert.equal(resumed.length, 0);
+
+  // Case 1: LoadReviewState resolves with [B, A] -> selects B (never A) and prepares for B.
+  nextLoad.resolve({rules: [], sessions: [newerB, olderA], deletions: []});
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(f.q('#review-existing-session').value, newerB.id);
+  assert.equal(f.q('.review-primary').disabled, false);
+  await f.q('.review-primary').click();
+  assert.equal(prepared.length, 1);
+  assert.equal(prepared[0].reviewId, newerB.id);
+  f.controller.close();
+
+  // Case 2: B entered deletion -> stays unselected with clear explanation, never falls back to A.
+  nextLoad = deferred();
+  f.controller.openForReview({ id: newerB.childId, reviewId: newerB.id, reviewParentId: parent.id, dir: parent.dir, provider: 'claude' });
+  // Simulate B missing from savedReviews before refresh, then arriving in deletions.
+  f.controller.close();
+  const f2 = fixture({
+    LoadReviewState: () => mode === 'initial'
+      ? Promise.resolve({rules: [], sessions: [olderA], deletions: []})
+      : nextLoad.promise,
+    SaveReviewContinuationFile: async req => { prepared.push(req); return savedContinuation(olderA); },
+  }, {
+    onResumeReview: async session => { resumed.push(session.id); return true; },
+  });
+  mode = 'initial';
+  await f2.controller.load();
+  mode = 'delayed';
+  f2.state.reviewSessions.push({...newerB});
+  f2.controller.openForReview({ id: newerB.childId, reviewId: newerB.id, reviewParentId: parent.id, dir: parent.dir, provider: 'claude' });
+  nextLoad.resolve({rules: [], sessions: [newerB, olderA], deletions: [{reviewId: newerB.id}]});
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(f2.q('#review-existing-session').value, '', 'deleted target B must never fall back to A');
+  assert.equal(f2.q('.review-primary').disabled, true);
+  assert.match(f2.q('#review-reuse-status').textContent, /删除/);
+  await f2.q('.review-primary').click();
+  assert.equal(prepared.length, 1);
+  assert.equal(resumed.length, 0);
+
+  // Case 3: B disappeared altogether (LoadReviewState returns unchanged [A]) -> stays unselected, never falls back to A.
+  f2.controller.close();
+  nextLoad = deferred();
+  const f3 = fixture({
+    LoadReviewState: () => mode === 'initial'
+      ? Promise.resolve({rules: [], sessions: [olderA], deletions: []})
+      : nextLoad.promise,
+  });
+  mode = 'initial';
+  await f3.controller.load();
+  mode = 'delayed';
+  f3.state.reviewSessions.push({...newerB});
+  f3.controller.openForReview({ id: newerB.childId, reviewId: newerB.id, reviewParentId: parent.id, dir: parent.dir, provider: 'claude' });
+  nextLoad.resolve({rules: [], sessions: [olderA], deletions: []});
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(f3.q('#review-existing-session').value, '');
+  assert.equal(f3.q('.review-primary').disabled, true);
+  assert.match(f3.q('#review-reuse-status').textContent, /不可复用|不存在/);
+  f.controller.stop();f2.controller.stop();f3.controller.stop();
+});
+
+test('manual model refresh preserves valid model/effort, reports removed effort or model, and ignores stale refresh on agent switch', async () => {
+  let codexCatalog = [{id: 'native-codex', name: 'Native Codex', efforts: ['low', 'high']}];
+  let pendingCodex = null;
+  const f = fixture({
+    ListReviewModels: provider => {
+      if (provider === 'codex') {
+        if (pendingCodex) return pendingCodex.promise;
+        return Promise.resolve(codexCatalog);
+      }
+      return Promise.resolve([{id: 'opus', name: 'Claude Opus', efforts: ['high']}]);
+    },
+  });
+  f.controller.open(parent);await Promise.resolve();await Promise.resolve();
+  f.q('#review-agent').value = 'codex';f.q('#review-agent').listeners.get('change')();
+  await Promise.resolve();await Promise.resolve();
+  f.q('#review-model').value = 'native-codex';f.q('#review-model').listeners.get('change')();
+  f.q('#review-effort').value = 'high';f.q('#review-effort').listeners.get('change')();
+
+  // 1. Refresh returning the same catalog preserves both model and effort on submit.
+  await f.q('.review-model-retry').click();await Promise.resolve();
+  assert.equal(f.q('#review-model').value, 'native-codex');
+  assert.equal(f.q('#review-effort').value, 'high');
+  assert.equal(f.q('.review-model-note').textContent, '');
+  f.q('#review-requirement').value = '保持所选配置';
+  await f.q('.review-primary').click();
+  assert.equal(f.calls[0].model, 'native-codex');
+  assert.equal(f.calls[0].effort, 'high');
+
+  // 2. Refresh where effort disappears keeps model, falls back effort, and explains why.
+  f.controller.open(parent);await Promise.resolve();await Promise.resolve();
+  assert.equal(f.q('#review-model').value, 'native-codex');
+  assert.equal(f.q('#review-effort').value, 'high');
+  codexCatalog = [{id: 'native-codex', name: 'Native Codex', efforts: ['low']}];
+  await f.q('.review-model-retry').click();await Promise.resolve();
+  assert.equal(f.q('#review-model').value, 'native-codex');
+  assert.equal(f.q('#review-effort').value, '');
+  assert.match(f.q('.review-model-note').textContent, /思考等级/);
+
+  // 3. Refresh where model disappears falls back to default model and explains why.
+  codexCatalog = [{id: 'codex-v2', name: 'Codex V2', efforts: ['medium']}];
+  await f.q('.review-model-retry').click();await Promise.resolve();
+  assert.equal(f.q('#review-model').value, '');
+  assert.equal(f.q('#review-effort').value, '');
+  assert.match(f.q('.review-model-note').textContent, /不在当前列表/);
+
+  // 4. Switching Agent during an in-flight manual refresh discards the stale refresh snapshot.
+  f.q('#review-model').value = 'codex-v2';f.q('#review-model').listeners.get('change')();
+  pendingCodex = deferred();
+  f.q('.review-model-retry').click();
+  f.q('#review-agent').value = 'claude';f.q('#review-agent').listeners.get('change')();
+  await Promise.resolve();await Promise.resolve();
+  pendingCodex.resolve(codexCatalog);
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(f.q('#review-agent').value, 'claude');
+  assert.deepEqual(f.q('#review-model').options.map(o => o.value), ['', 'opus']);
+
+  // 5. Key-repeat Ctrl+Enter is consumed and does not trigger submit.
+  f.q('#review-requirement').value = '不连发';
+  f.q('#review-requirement').listeners.get('input')();
+  const repeatEvt = {key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, repeat: true, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; }};
+  f.q('#review-requirement').listeners.get('keydown')(repeatEvt);
+  assert.equal(repeatEvt.prevented, true);
+  assert.equal(f.calls.length, 1);
   f.controller.stop();
 });

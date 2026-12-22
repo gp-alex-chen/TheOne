@@ -761,3 +761,34 @@ test('sidebar toggle command reflects real workspaceController collapsed state a
 
   workspaceController.stop();
 });
+
+test('command palette exposes 继续复审… when active session is a confirmed review child', () => {
+  const state = createAppState();
+  const opened = [];
+  const commands = buildWorkspaceCommands({
+    state,
+    sessionController: {
+      getActiveSessionContext: () => ({
+        token: 'codex:child',
+        session: { id: 'codex:child', reviewId: 'rev-1', reviewParentId: 'parent', name: '审核 · 原会话', dir: 'work', provider: 'codex' },
+        canReview: false,
+        canReviewFeedback: true,
+        canContinueReview: true,
+        canDeleteReview: true,
+        canRename: true,
+        canArchive: true,
+        parentSession: { id: 'parent', name: '原会话', dir: 'work', provider: 'claude' },
+      }),
+      verifySessionContext: () => true,
+    },
+    reviewController: { openForReview: (session) => opened.push(session) },
+    reviewFeedbackController: { open() {} },
+    reviewDeletionController: { open() {} },
+  });
+  const cmd = commands.find((c) => c.id === 'session.review-child-continue');
+  assert.ok(cmd);
+  assert.equal(cmd.title, '继续复审…');
+  cmd.run();
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].reviewId, 'rev-1');
+});

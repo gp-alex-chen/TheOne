@@ -55,19 +55,20 @@ function formatSessionTitle({
   reviewContext = false,
   deletionPending = false,
   unread = false,
+  reportReady = false,
 } = {}) {
   if (reviewContext) {
     return name + '\n原会话已被当前来源筛选隐藏或已归档，仅作审核上下文展示';
   }
   const metaTitle = isReview ? '审核会话 · ' + providerName : providerName;
   const effectiveStatus = deletionPending ? '删除待核验' : statusText;
-  const parts = [metaTitle, effectiveStatus, unread ? '有未读动态' : '', time].filter(Boolean);
+  const parts = [metaTitle, effectiveStatus, reportReady ? '新审核报告已就绪' : '', unread ? '有未读动态' : '', time].filter(Boolean);
   let title = name + '\n' + parts.join(' · ') + (dir ? '\n' + dir : '');
   if (draggable) title += '\n拖到任意已打开的终端：导出会话记录并插入引用到输入框';
   return title;
 }
 
-export function syncSessionRowTitle(item, info, deletionPending = false) {
+export function syncSessionRowTitle(item, info, deletionPending = false, reportReady = false) {
   if (!item?.dataset || !('name' in item.dataset)) return;
   item.title = formatSessionTitle({
     name: item.dataset.name || '',
@@ -80,6 +81,7 @@ export function syncSessionRowTitle(item, info, deletionPending = false) {
     reviewContext: Boolean(item.classList?.contains?.('review-context')),
     deletionPending,
     unread: Boolean(info?.unread),
+    reportReady: Boolean(reportReady && !deletionPending),
   });
 }
 
@@ -90,7 +92,14 @@ const ALERT_INDICATOR_SVG = [
   '<path d="M8 6.2v3.4"/><circle cx="8" cy="11.8" r=".7" fill="currentColor" stroke="none"/></svg>',
 ].join('');
 
-export function sidebarIndicator(info, { deletionPending = false } = {}) {
+const REPORT_INDICATOR_SVG = [
+  '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"',
+  ' stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">',
+  '<path d="M4.5 2.2h4.7L12.5 5.5v8.3a.8.8 0 0 1-.8.8H4.5a.8.8 0 0 1-.8-.8V3a.8.8 0 0 1 .8-.8Z"/>',
+  '<path d="M9 2.3V5.6h3.4"/><path d="M6.2 9.4l1.4 1.4 2.4-2.6"/></svg>',
+].join('');
+
+export function sidebarIndicator(info, { deletionPending = false, reportReady = false } = {}) {
   const backgroundTasks = Math.max(0, Number(info?.backgroundTasks) || 0);
   if (info?.kind === 'failed' || info?.kind === 'interrupted') {
     return { kind: 'error', backgroundTasks: 0, title: info.statusText || info.label || '任务异常' };
@@ -103,6 +112,9 @@ export function sidebarIndicator(info, { deletionPending = false } = {}) {
   }
   if (info?.kind === 'working') {
     return { kind: 'working', backgroundTasks, title: info.statusText || '执行中' };
+  }
+  if (reportReady) {
+    return { kind: 'report', backgroundTasks: 0, title: '新审核报告已就绪，点击查看与回传' };
   }
   if (info?.unread) {
     const title = backgroundTasks > 0
@@ -122,7 +134,8 @@ export function paintSessionIndicator(node, indicator) {
   const prevKind = node.dataset?.indicator || '';
   const backgroundTasks = Math.max(0, Number(indicator?.backgroundTasks) || 0);
   const needsAlert = kind === 'attention' || kind === 'error';
-  const showBgCount = !needsAlert && backgroundTasks > 0;
+  const needsReport = kind === 'report';
+  const showBgCount = !needsAlert && !needsReport && backgroundTasks > 0;
   if (node.dataset) {
     node.dataset.indicator = kind;
     if (showBgCount) node.dataset.bgTasks = String(backgroundTasks);
@@ -131,16 +144,23 @@ export function paintSessionIndicator(node, indicator) {
   node.hidden = kind === 'none';
   node.title = indicator?.title || '';
   const prevAlert = prevKind === 'attention' || prevKind === 'error';
+  const prevReport = prevKind === 'report';
+  const prevSvg = prevAlert || prevReport;
   if (needsAlert) {
     if (!prevAlert || !node.innerHTML) {
       if (node.textContent) node.textContent = '';
       node.innerHTML = ALERT_INDICATOR_SVG;
     }
+  } else if (needsReport) {
+    if (!prevReport || !node.innerHTML) {
+      if (node.textContent) node.textContent = '';
+      node.innerHTML = REPORT_INDICATOR_SVG;
+    }
   } else if (showBgCount) {
-    if (prevAlert || node.innerHTML) node.innerHTML = '';
+    if (prevSvg || node.innerHTML) node.innerHTML = '';
     node.textContent = String(backgroundTasks);
   } else {
-    if (prevAlert || node.innerHTML) node.innerHTML = '';
+    if (prevSvg || node.innerHTML) node.innerHTML = '';
     if (node.textContent) node.textContent = '';
   }
 }

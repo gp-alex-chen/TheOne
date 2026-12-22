@@ -107,6 +107,7 @@ export function renderSessionList({
   onOpen,
   onClose,
   onContextMenu,
+  onReviewFeedback,
   usageByProject = new Map(),
   forceExpanded = false,
   projectStats = projectNavigationStats(list, state, { identify: dirIdentity, classify: id => agentController.classifyAgent(id) }),
@@ -192,6 +193,7 @@ export function renderSessionList({
         onOpen,
         onClose,
         onContextMenu,
+        onReviewFeedback,
         forceVisible: forceExpanded,
       }));
     }
@@ -224,8 +226,9 @@ export function updateNavigationPresentation({ listRoot, state, agentController,
   for (const item of listRoot.querySelectorAll('.session-item')) {
     const info = sessionPresentation(state, item.dataset.id, agentController.classifyAgent(item.dataset.id));
     const deletionPending = item.dataset.deletionPending === 'true';
-    paintSessionIndicator(item.querySelector('.s-indicator'), sidebarIndicator(info, { deletionPending }));
-    syncSessionRowTitle(item, info, deletionPending);
+    const reportReady = Boolean(item.dataset.reviewId && !deletionPending && state.unreadReviewReports?.has(item.dataset.reviewId));
+    paintSessionIndicator(item.querySelector('.s-indicator'), sidebarIndicator(info, { deletionPending, reportReady }));
+    syncSessionRowTitle(item, info, deletionPending, reportReady);
     const badge = item.querySelector('.badge');
     if (badge) {
       if (badge.dataset) badge.dataset.deletionPending = String(deletionPending);
@@ -351,6 +354,7 @@ function renderSessionRow({
   onOpen,
   onClose,
   onContextMenu,
+  onReviewFeedback,
   forceVisible = false,
 }) {
   const item = el('div', 'session-item');
@@ -398,7 +402,8 @@ function renderSessionRow({
     item.addEventListener('dragstart', event => beginReferenceDrag(session, event));
     item.addEventListener('dragend', endReferenceDrag);
   }
-  syncSessionRowTitle(item, info, Boolean(session.deletionPending));
+  const reportReady = Boolean(session.reviewId && !session.deletionPending && state.unreadReviewReports?.has(session.reviewId));
+  syncSessionRowTitle(item, info, Boolean(session.deletionPending), reportReady);
   badge.dataset.provider = provider;
   badge.dataset.temporary = String(Boolean(session.temporary));
   badge.title = providerName + ' · ' + (session.deletionPending ? '删除待核验' : info.statusText) + (session.temporary
@@ -432,7 +437,12 @@ function renderSessionRow({
 
   const indicator = el('span', 's-indicator');
   indicator.setAttribute('aria-hidden', 'true');
-  paintSessionIndicator(indicator, sidebarIndicator(info, { deletionPending: Boolean(session.deletionPending) }));
+  paintSessionIndicator(indicator, sidebarIndicator(info, { deletionPending: Boolean(session.deletionPending), reportReady }));
+  indicator.addEventListener('click', (event) => {
+    if (indicator.dataset.indicator !== 'report' || !onReviewFeedback || !session.reviewId || session.deletionPending) return;
+    event.stopPropagation();
+    onReviewFeedback(menuTarget());
+  });
   const showClose = Boolean(info.live && !session.reviewContext && !session.deletionPending);
   const closeButton = el('button', 's-close', '×');
   closeButton.type = 'button';

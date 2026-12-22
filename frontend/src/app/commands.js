@@ -85,6 +85,18 @@ export function buildWorkspaceCommands({
       });
     }
 
+    if (ctx.canContinueReview) {
+      commands.push({
+        id: 'session.review-child-continue',
+        group: '当前会话',
+        title: '继续复审…',
+        english: 'Continue This Review',
+        detail: name,
+        keywords: ['review', 'continue', 'reuse', 'fushen', '复审', '继续审核', '继续复审'],
+        run: withVerifiedSession(() => reviewController?.openForReview?.(activeSession)),
+      });
+    }
+
     if (ctx.parentSession) {
       commands.push({
         id: 'session.review-parent',

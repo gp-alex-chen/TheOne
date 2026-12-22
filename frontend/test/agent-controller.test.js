@@ -435,4 +435,31 @@ test('toast stack queues up to 3 concurrent notices, jumps to session on click, 
   stack.children[0].children[1].emit('click', { stopPropagation() {} });
   assert.deepEqual(jumped, ['s-2']);
   assert.equal(stack.children.length, 1);
+
+  // Custom onClick toast executes its handler, sets custom title/duration, and dismisses.
+  const customClicks = [];
+  let capturedDelay = 0;
+  const customController = createAgentController({
+    state: createAppState(),
+    GetAgents: async () => [],
+    DebugLog: () => {},
+    NotifyBeep: () => {},
+    setStatus: () => {},
+    listRoot: null,
+    documentRef,
+    setTimeoutFn: (_fn, delay) => { capturedDelay = delay; return 1; },
+    clearTimeoutFn: () => {},
+  });
+  customController.showToast('审核报告已就绪', {
+    durationMs: 6000,
+    title: '点击打开反馈面板',
+    onClick: () => customClicks.push('opened'),
+  });
+  assert.equal(capturedDelay, 6000);
+  const reportToast = stack.children.at(-1);
+  assert.equal(reportToast.classList.contains('is-actionable'), true);
+  assert.equal(reportToast.children[0].tagName, 'BUTTON');
+  assert.equal(reportToast.children[0].title, '点击打开反馈面板');
+  reportToast.children[0].emit('click');
+  assert.deepEqual(customClicks, ['opened']);
 });

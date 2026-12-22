@@ -1,9 +1,10 @@
 import {providerDisplayName} from '../agents/capabilities.js';
-import {isLiveTerminal, resolveLiveSessionToken} from '../sessions/identity.js';
+import {isLiveTerminal, providerForSession, resolveLiveSessionToken} from '../sessions/identity.js';
 import {attachModalBehavior, createButton, createField} from '../ui/modal.js';
 import { dirIdentity } from '../utils.js';
 
 const continuationInstruction = '按文件中的本轮要求继续审核，并更新该审核会话的报告。';
+const DEFAULT_MODEL_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export function reviewEfforts(provider) {
   return provider === 'codex' ? ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']
@@ -12,6 +13,7 @@ export function reviewEfforts(provider) {
 
 export function createReviewController({
   state, backend, documentRef, el, setStatus, onStarted, onResumeReview, onContinueReview, onChange, workspaceRoot,
+  nowFn = Date.now, modelCacheTtlMs = DEFAULT_MODEL_CACHE_TTL_MS,
 }) {
   let rules = [];
   let savedReviews = [];
@@ -24,6 +26,8 @@ export function createReviewController({
   let modelLoading = false;
   let modelGeneration = 0;
   let models = [];
+  let loadedModelsProvider = '';
+  const modelCache = new Map();
   let pendingSelection = null;
   let userEditedConfig = false;
   let modelNote, modelRetry;
@@ -38,6 +42,9 @@ export function createReviewController({
   let newMode, reuseMode, reuseFields, reviewPicker, reuseNote, newConfig, reportNote;
   let choicesSignature = '';
   let dismissConfirmation = null;
+  let pendingReviewID = '';
+  let pendingReviewState = '';
+  let pendingReviewMissingReason = '';
 
   async function load() {
     if (typeof backend.LoadReviewState !== 'function') return;
@@ -47,7 +54,7 @@ export function createReviewController({
       if (request !== loadGeneration) return;
       if (!Array.isArray(doc?.rules) || !Array.isArray(doc?.sessions)) throw new Error('审核数据格式无效');
       const nextSignature = JSON.stringify(doc);
-      if (nextSignature === signature) {refreshReuse();return;}
+      if (nextSignature === signature) {reconcilePendingReview();refreshReuse();return;}
       signature = nextSignature;
       rules = doc.rules;
       savedReviews = doc.sessions;
@@ -63,10 +70,20 @@ export function createReviewController({
       }
       renderRules();
       renderReviewOptions();
+      reconcilePendingReview();
       syncOpenDefaults();
       refreshReuse();
       onChange?.();
-    } catch (error) { if (request === loadGeneration) setStatus('读取审核记录失败: ' + error, 'warn'); }
+    } catch (error) {
+      if (request === loadGeneration) {
+        if (pendingReviewID && pendingReviewState === 'loading') {
+          pendingReviewState = 'missing';
+          pendingReviewMissingReason = '核对目标审核会话失败，请重试或从下拉框重新选择。';
+          updateButtons();
+        }
+        setStatus('读取审核记录失败: ' + error, 'warn');
+      }
+    }
   }
 
   const button = (text, className, action) => createButton(el, text, className, action);
@@ -92,7 +109,7 @@ export function createReviewController({
     sessionOptions.append(el('div', 'review-field-label', '审核会话'), modes);
     reuseFields = el('div', 'review-reuse-fields');reuseFields.hidden = true;
     reviewPicker = el('select');reviewPicker.id = 'review-existing-session';
-    reviewPicker.addEventListener('change', () => {errorNode.textContent = '';updateButtons();});
+    reviewPicker.addEventListener('change', () => {pendingReviewID = '';pendingReviewState = '';pendingReviewMissingReason = '';errorNode.textContent = '';updateButtons();});
     reuseNote = el('p', 'review-note');reuseNote.id = 'review-reuse-status';reuseNote.setAttribute('role', 'status');
     reuseFields.append(field('已有审核会话', reviewPicker), reuseNote);
     sessionOptions.appendChild(reuseFields);
@@ -111,10 +128,17 @@ export function createReviewController({
     input.addEventListener('input', updateButtons);
     input.addEventListener('keydown', (event) => {
       if (event?.isComposing || event?.keyCode === 229) return;
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key === 'Enter' && !startButton.disabled) {
-        event.preventDefault?.();
-        event.stopPropagation?.();
-        void start();
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key === 'Enter') {
+        if (event.repeat) {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          return;
+        }
+        if (!startButton.disabled) {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          void start();
+        }
       }
     });
     const saveRow = el('div', 'review-save-row');
@@ -133,7 +157,7 @@ export function createReviewController({
     config.append(field('Agent', agent), field('模型', model), field('思考等级', effort));
     const modelStatus = el('div', 'review-model-status');
     modelNote = el('span', 'review-model-note');modelNote.setAttribute('role', 'status');
-    modelRetry = button('重试模型列表', 'review-model-retry', () => {void loadModels();});modelRetry.hidden = true;
+    modelRetry = button('刷新模型', 'review-model-retry', () => {void loadModels(true);});modelRetry.hidden = true;
     modelStatus.append(modelNote, modelRetry);
     newConfig = el('div');newConfig.id = 'review-model-config';
     newConfig.append(config, modelStatus);
@@ -159,7 +183,7 @@ export function createReviewController({
         || !record.childId || record.childId === record.parentId || deleting.has(record.id)) return false;
       return record.provider === 'claude' ? !record.childId.includes(':') && !record.childId.startsWith('new-')
         : ['codex', 'antigravity'].includes(record.provider) && record.childId.startsWith(record.provider + ':');
-    });
+    }).sort((left, right) => String(right.createdAt || '').localeCompare(String(left.createdAt || '')));
   }
 
   function reviewName(record) {
@@ -183,7 +207,7 @@ export function createReviewController({
 
   function renderReviewOptions() {
     if (!target || !reviewPicker) return;
-    const reviews = availableReviews().sort((left, right) => String(right.createdAt || '').localeCompare(String(left.createdAt || '')));
+    const reviews = availableReviews();
     const choices = reviews.map(record => ({id: record.id, label: reviewLabel(record)}));
     const next = JSON.stringify(choices);
     if (choicesSignature === next) return;
@@ -198,16 +222,57 @@ export function createReviewController({
       option.value = choice.id;
       reviewPicker.appendChild(option);
     }
-    reviewPicker.value = choices.some(choice => choice.id === selected) ? selected : '';
+    const preferred = pendingReviewID
+      ? (choices.some(choice => choice.id === pendingReviewID) ? pendingReviewID : '')
+      : selected;
+    reviewPicker.value = choices.some(choice => choice.id === preferred) ? preferred : '';
+    if (reviewPicker.value && reviewPicker.value === pendingReviewID) {
+      pendingReviewID = '';
+      pendingReviewState = 'matched';
+      pendingReviewMissingReason = '';
+    }
+  }
+
+  function reconcilePendingReview() {
+    if (!target || !overlay || overlay.hidden || mode !== 'reuse' || !pendingReviewID) return;
+    const reviews = availableReviews();
+    if (reviews.some(record => record.id === pendingReviewID)) {
+      reviewPicker.value = pendingReviewID;
+      pendingReviewID = '';
+      pendingReviewState = 'matched';
+      pendingReviewMissingReason = '';
+      updateButtons();
+      return;
+    }
+    reviewPicker.value = '';
+    pendingReviewState = 'missing';
+    const deleting = (state.reviewDeletions || []).some(op => op.reviewId === pendingReviewID);
+    const saved = savedReviews.find(record => record.id === pendingReviewID);
+    if (deleting) {
+      pendingReviewMissingReason = '所选审核会话正在删除或待核验，暂不可继续复审；如需复审其他审核，请手动选择。';
+    } else if (saved && !saved.childId) {
+      pendingReviewMissingReason = '所选审核会话身份尚未确认，暂不可继续复审；确认后再试，或手动选择其他审核。';
+    } else {
+      pendingReviewMissingReason = '所选审核会话已不可复用或不存在；如需复审其他审核，请从下拉框重新选择。';
+    }
+    updateButtons();
   }
 
   function setMode(next) {
     if (busy || mode === next) return;
     mode = next;
     errorNode.textContent = '';
-    if (mode === 'reuse' && !reviewPicker.value) {
+    if (mode === 'reuse' && !reviewPicker.value && !pendingReviewID) {
       const reviews = availableReviews();
-      if (reviews.length === 1) reviewPicker.value = reviews[0].id;
+      if (reviews.length > 0) reviewPicker.value = reviews[0].id;
+    } else if (mode === 'new') {
+      pendingReviewID = '';
+      pendingReviewState = '';
+      pendingReviewMissingReason = '';
+      if (!modelLoading && loadedModelsProvider !== agent.value) {
+        void loadModels();
+        return;
+      }
     }
     updateButtons();
   }
@@ -342,10 +407,38 @@ export function createReviewController({
     model.value = '';
     updateEfforts();
   }
-  async function loadModels() {
-    const request = ++modelGeneration;
+  async function loadModels(force = false) {
     const provider = agent.value;
-    models = [];modelLoading = true;modelNote.textContent = '正在读取模型列表…';modelNote.title = '';modelRetry.hidden = true;
+    let refreshSnapshot = null;
+    if (force) {
+      if (!pendingSelection && model.value) {
+        const currentEntry = models.find(entry => entry.id === model.value);
+        refreshSnapshot = {
+          provider,
+          entryId: model.value,
+          resolvedModel: currentEntry?.effortModels?.[effort.value] || model.value,
+          effort: effort.value,
+        };
+      }
+      modelCache.delete(provider);
+    }
+    const cached = !force && modelCacheTtlMs > 0 ? modelCache.get(provider) : null;
+    if (cached && nowFn() - cached.fetchedAt < modelCacheTtlMs) {
+      ++modelGeneration;
+      models = cached.models.map(entry => ({...entry}));
+      loadedModelsProvider = provider;
+      modelLoading = false;
+      modelNote.textContent = '';
+      modelNote.title = '';
+      modelRetry.textContent = '刷新模型';
+      modelRetry.hidden = false;
+      renderModels();
+      applyPendingSelection();
+      updateButtons();
+      return;
+    }
+    const request = ++modelGeneration;
+    models = [];loadedModelsProvider = '';modelLoading = true;modelNote.textContent = '正在读取模型列表…';modelNote.title = '';modelRetry.hidden = true;
     renderModels();updateButtons();
     const current = () => request === modelGeneration && !overlay.hidden && provider === agent.value;
     try {
@@ -357,13 +450,39 @@ export function createReviewController({
         if (!entry || typeof entry.id !== 'string' || !entry.id || typeof entry.name !== 'string' || seen.has(entry.id)) return false;
         seen.add(entry.id);return true;
       });
+      loadedModelsProvider = provider;
+      if (models.length > 0 && modelCacheTtlMs > 0) {
+        modelCache.set(provider, {models: models.map(entry => ({...entry})), fetchedAt: nowFn()});
+      }
       modelNote.textContent = models.length ? '' : 'CLI 暂未提供其他可选模型，可使用默认模型。';
-      modelRetry.hidden = models.length > 0;
+      modelRetry.textContent = models.length ? '刷新模型' : '重试模型列表';
+      modelRetry.hidden = false;
       renderModels();
-      applyPendingSelection();
+      if (pendingSelection) {
+        applyPendingSelection();
+      } else if (refreshSnapshot && refreshSnapshot.provider === provider) {
+        const entry = findModelEntry(refreshSnapshot.entryId) || findModelEntry(refreshSnapshot.resolvedModel);
+        if (entry) {
+          model.value = entry.id;
+          updateEfforts();
+          const levels = (entry.efforts || []).filter(value => reviewEfforts(provider).includes(value));
+          if (refreshSnapshot.effort) {
+            if (levels.includes(refreshSnapshot.effort)) {
+              effort.value = refreshSnapshot.effort;
+            } else {
+              modelNote.textContent = '原思考等级已不可用，已回退为默认等级。';
+            }
+          } else {
+            effort.value = '';
+          }
+          updateButtons();
+        } else if (models.length) {
+          modelNote.textContent = '原所选模型已不在当前列表中，已回退为默认模型。';
+        }
+      }
     } catch(error) {
       if (!current()) return;
-      modelNote.textContent = '模型列表读取失败，可使用默认模型或重试。';modelRetry.hidden = false;
+      modelNote.textContent = '模型列表读取失败，可使用默认模型或重试。';modelRetry.textContent = '重试模型列表';modelRetry.hidden = false;
       modelNote.title = String(error);
     } finally {
       if (current()) {modelLoading = false;updateButtons();}
@@ -384,7 +503,9 @@ export function createReviewController({
       const descriptions = {open: '已打开', closed: '已关闭，可打开后继续审核',
         waiting: '等待审核会话身份确认', switched: '终端已切换会话，请先核对或关闭该终端'};
       const detail = record ? [descriptions[status], reviewTime(record)].filter(Boolean).join(' · ')
-        : reviewPicker.options.length > 1 ? '从当前原会话关联的审核中选择。' : '当前原会话暂无可复用的审核会话。';
+        : pendingReviewID && pendingReviewState === 'loading' ? '正在核对所选审核会话…'
+          : pendingReviewID && pendingReviewState === 'missing' ? pendingReviewMissingReason
+            : reviewPicker.options.length > 1 ? '从当前原会话关联的审核中选择。' : '当前原会话暂无可复用的审核会话。';
       if (reuseNote.textContent !== detail) reuseNote.textContent = detail;
     }
     const empty = !input.value.trim();
@@ -546,7 +667,7 @@ export function createReviewController({
   function open(session, options = {}) {
     ensureView();if (busy) return;
     generation++;mode = 'new';dismissConfirmation = null;
-    userEditedConfig = false;pendingSelection = null;
+    userEditedConfig = false;pendingSelection = null;loadedModelsProvider = '';
     target = {...session};editingID = '';input.value = '';handoff.value = '';handoffNote.textContent = '';nameInput.value = '';model.value = '';errorNode.textContent = '';
     reviewPicker.value = '';
     renderReviewOptions();
@@ -570,27 +691,61 @@ export function createReviewController({
     let initialFocus = input;
     if (options?.mode === 'reuse') {
       mode = 'reuse';
-      if (reusable.length === 1) reviewPicker.value = reusable[0].id;
-      else if (reusable.length > 1) initialFocus = reviewPicker;
-      else initialFocus = closeButton;
+      const requestedId = typeof options.reviewId === 'string' ? options.reviewId : '';
+      pendingReviewID = requestedId;
+      pendingReviewState = '';
+      pendingReviewMissingReason = '';
+      if (requestedId) {
+        if (reusable.some(record => record.id === requestedId)) {
+          reviewPicker.value = requestedId;
+          pendingReviewID = '';
+          pendingReviewState = 'matched';
+        } else {
+          reviewPicker.value = '';
+          pendingReviewState = 'loading';
+        }
+      } else if (reusable.length > 0) {
+        reviewPicker.value = reusable[0].id;
+      } else {
+        initialFocus = closeButton;
+      }
       updateButtons();
+      modal.open(initialFocus);void load();void readHandoff(false);
+      return;
     }
+    pendingReviewID = '';pendingReviewState = '';pendingReviewMissingReason = '';
     modal.open(initialFocus);void loadModels();void load();void readHandoff(false);
+  }
+  function openForReview(childSession) {
+    if (!childSession?.reviewId) return;
+    const record = savedReviews.find(item => item.id === childSession.reviewId)
+      || (state.reviewSessions || []).find(item => item.id === childSession.reviewId);
+    if (!record) {
+      setStatus('未找到该审核会话记录', 'warn');
+      return;
+    }
+    const parentSession = {
+      id: record.parentId,
+      name: state.sessionNames.get(record.parentId) || record.parentName || '原会话',
+      dir: record.dir,
+      provider: providerForSession(state, record.parentId, {explicitProvider: record.parentProvider}),
+    };
+    open(parentSession, {mode: 'reuse', reviewId: record.id});
   }
   function close() {
     if (!overlay || busy) return;
-    generation++;target = null;dismissConfirmation = null;
-    pendingSelection = null;userEditedConfig = false;
+    generation++;target = null;dismissConfirmation = null;pendingReviewID = '';pendingReviewState = '';pendingReviewMissingReason = '';
+    pendingSelection = null;userEditedConfig = false;loadedModelsProvider = '';
     ++handoffGeneration;
     ++modelGeneration;modelLoading = false;
     modal.close();
   }
-  function stop() {generation++;loadGeneration++;busy = false;close();}
+  function stop() {generation++;loadGeneration++;busy = false;modelCache.clear();loadedModelsProvider = '';close();}
   function getDefault(sourceProvider) {
     return savedDefaultFor({provider: sourceProvider});
   }
   function reusableReviewsFor(session) {
     return availableReviews(session);
   }
-  return {load, open, close, stop, refreshReuse, getDefault, reusableReviewsFor};
+  return {load, open, openForReview, close, stop, refreshReuse, getDefault, reusableReviewsFor};
 }

@@ -10,6 +10,7 @@ export function createFileInstructionController({state, backend, documentRef, el
   let target = null, file = null, activeTaskID = '', busy = false, attempted = false, generation = 0, historyRequest = 0;
   let modal;
   let continuation = null;
+  let onDismiss = null;
   let lockFile = false;
   let onSent = null;
   let loading = null;
@@ -43,6 +44,22 @@ export function createFileInstructionController({state, backend, documentRef, el
     const footer = el('div', 'review-footer');dismissButton = button('关闭', 'review-secondary', () => close(true));dismissButton.id = 'file-instruction-close';
     send = button('发送指令', 'review-primary', submit);send.id = 'file-instruction-send';footer.append(dismissButton, send);
     dialog.append(header, targetNode, fileRow, pathNode, instructionField, continuationField, preview, readyNote, message, history, footer);overlay.appendChild(dialog);documentRef.body.appendChild(overlay);
+    dialog.addEventListener('keydown', (event) => {
+      if (event?.isComposing || event?.keyCode === 229) return;
+      const isSubmitChord = (event.ctrlKey || event.metaKey) && !event.altKey && event.key === 'Enter';
+      const isFocusedSendKey = event.target === send && !event.ctrlKey && !event.metaKey && !event.altKey
+        && (event.key === 'Enter' || event.key === ' ');
+      if (event.repeat && (isSubmitChord || isFocusedSendKey)) {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        return;
+      }
+      if (isSubmitChord && !send.disabled && !send.hidden) {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        void submit();
+      }
+    });
     modal = attachModalBehavior({overlay, dialog, documentRef, workspaceRoot,
       focusableSelector: 'button, input, textarea', onRequestClose: close,
       onBeforeOpen: () => {
@@ -67,7 +84,7 @@ export function createFileInstructionController({state, backend, documentRef, el
     instruction.disabled = busy || attempted || locked;
     continuationField.hidden = continuationText.hidden = !locked;
     history.hidden = Boolean(manual);
-    dismissButton.textContent = locked && !attempted ? '返回' : '关闭';
+    dismissButton.textContent = onDismiss && !attempted ? '返回' : '关闭';
     closeButton.disabled = dismissButton.disabled = busy;readyNote.hidden = !guarded || attempted && !busy;
     preview.textContent = !file || manual ? '' : locked ? instruction.value.trim()
       : `请读取「${file.path}」，${instruction.value.trim()}`;
@@ -155,7 +172,7 @@ export function createFileInstructionController({state, backend, documentRef, el
     finally {if (target === selected && current === generation) {busy = false;update();await loadHistory();}}
   }
   async function open(session, preset = {}) {
-    ensure();generation++;target = {...session};file = preset.file || null;continuation = preset.continuation || null;lockFile = Boolean(preset.lockFile);onSent = typeof preset.onSent === 'function' ? preset.onSent : null;activeTaskID = '';busy = false;attempted = false;instruction.value = preset.instruction || DEFAULT_INSTRUCTION;pathNode.textContent = file?.path || '尚未选择文件';pathNode.title = file?.path || '';history.innerHTML = '';
+    ensure();generation++;target = {...session};file = preset.file || null;continuation = preset.continuation || null;onDismiss = typeof preset.onDismiss === 'function' ? preset.onDismiss : (continuation?.onDismiss || null);lockFile = Boolean(preset.lockFile);onSent = typeof preset.onSent === 'function' ? preset.onSent : null;activeTaskID = '';busy = false;attempted = false;instruction.value = preset.instruction || DEFAULT_INSTRUCTION;pathNode.textContent = file?.path || '尚未选择文件';pathNode.title = file?.path || '';history.innerHTML = '';
     poller.reset();loading = null;
     title.textContent = !continuation ? '发送文件指令' : manualContinuation() ? '复审材料' : '确认继续审核';
     continuationText.value = continuation?.body || '';
@@ -172,13 +189,14 @@ export function createFileInstructionController({state, backend, documentRef, el
     if (busy) return;
     generation++;target = null;
     poller.reset();loading = null;
-    const onDismiss = continuation?.onDismiss;
+    const dismissCallback = onDismiss;
     continuation = null;
+    onDismiss = null;
     lockFile = false;
     onSent = null;
-    modal?.close({restoreFocus: !onDismiss});
-    if (onDismiss) onDismiss(back && !attempted);
+    modal?.close({restoreFocus: !dismissCallback});
+    if (dismissCallback) dismissCallback(back && !attempted);
   }
-  function stop() {busy = false;continuation = null;lockFile = false;close();}
+  function stop() {busy = false;continuation = null;onDismiss = null;lockFile = false;close();}
   return {open, close, stop, refreshStatus:loadHistory, observeDeliveryChanged};
 }

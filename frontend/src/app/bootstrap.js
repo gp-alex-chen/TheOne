@@ -106,16 +106,22 @@ export function createApplication(deps) {
     onContinueReview: (session, preset) => fileInstructionController.open(session, preset),
     onChange: () => emitChange('reviews:changed')});
   const reviewDeletionController = createReviewDeletionController({state,backend,documentRef,el,setStatus,workspaceRoot:nodes.app,
-    onDeleted: result => sessionController?.forgetDeletedReview?.(result),
+    onDeleted: result => {
+      if (result?.reviewId) state.unreadReviewReports?.delete(result.reviewId);
+      sessionController?.forgetDeletedReview?.(result);
+    },
     onChange: async () => {await reviewController.load();await sessionController?.loadSessions?.({quiet:true});}});
   const reviewFeedbackController = createReviewFeedbackController({state,backend,documentRef,el,setStatus,workspaceRoot:nodes.app,
     writeClipboard: text => runtime.ClipboardSetText(text),
-    onFileFeedback: ({session,file,instruction,message}) => fileInstructionController.open(session,{file,instruction,message}),
+    classifyAgent: id => agentController?.classifyAgent?.(id) || 'idle',
+    onReportSeen: () => agentController?.renderUnreadMarks?.(),
+    onFileFeedback: ({session,file,instruction,message,onDismiss,onSent}) =>
+      fileInstructionController.open(session,{file,instruction,message,lockFile:true,onDismiss,onSent}),
     onFocusParent: id => {
       const token = resolveLiveSessionToken(state, id);
       if (token) paneController?.showSession(token);
     },
-    onOpenParent: session => sessionController.openFromList(session)});
+    onOpenParent: (session, options) => sessionController.openFromList(session, options)});
   const fileInstructionController = createFileInstructionController({state,backend,documentRef,el,setStatus,workspaceRoot:nodes.app,
     writeClipboard: text => runtime.ClipboardSetText(text),
     onFocusTarget: (id, runtimeToken) => {
@@ -258,6 +264,8 @@ export function createApplication(deps) {
     onProjects: usageController.prefetchProjects,
     onVisibilityChange: workspaceController.refreshContext,
     onReview: reviewController.open,
+    onContinueReview: target => reviewController.openForReview(target),
+    getReusableReviews: target => reviewController.reusableReviewsFor(target),
     onReviewFeedback: reviewFeedbackController.open,
     onDeleteReview: reviewDeletionController.open,
     onGitDiff: dir => {
@@ -504,6 +512,7 @@ export function createApplication(deps) {
     // applyAgents installs runningAgents after the synchronous pairing callbacks.
     bus.on('agents:updated', () => Promise.resolve().then(() => usageController.syncUsageIdentities?.()));
     bus.on('agents:updated', () => reviewController.refreshReuse());
+    bus.on('agents:updated', () => Promise.resolve().then(() => reviewFeedbackController.refreshParentStatus?.()));
 
     bus.on('terminal:activated', token => completionController.activate(token));
     bus.on('terminal:activated', token => usageController.onActivate(token));
@@ -519,6 +528,7 @@ export function createApplication(deps) {
     bus.on('terminal:exited', () => completionController.sync());
     bus.on('terminal:exited', token => sessionController.handleTerminalExit(token));
     bus.on('terminal:exited', () => reviewController.refreshReuse());
+    bus.on('terminal:exited', () => reviewFeedbackController.refreshParentStatus?.());
     bus.on('terminal:exited', token => paneController.handleTerminalExit(token));
     bus.on('terminal:exited', () => sessionController.refreshSessionVisibility?.());
     bus.on('terminal:exited', () => workspaceController.refreshContext());
@@ -532,11 +542,13 @@ export function createApplication(deps) {
     bus.on('terminal:disposed', () => workspaceController.refreshContext());
     bus.on('terminal:disposed', () => quotaController.sync());
     bus.on('terminal:disposed', () => gitDiffController.onContextChanged());
+    bus.on('terminal:disposed', () => reviewFeedbackController.refreshParentStatus?.());
 
     bus.on('session:paired', item => completionController.activate(item.token));
     bus.on('session:paired', item => usageController.refreshToken?.(item.token, {force: true}));
     bus.on('session:paired', () => quotaController.sync());
     bus.on('session:paired', () => gitDiffController.onContextChanged());
+    bus.on('session:paired', () => reviewFeedbackController.refreshParentStatus?.());
     bus.on('session:paired', item => {
       if (state.reviewSessions.some(rec => rec.runtimeToken === item.token)) return reviewController.load();
     });
@@ -548,6 +560,7 @@ export function createApplication(deps) {
     bus.on('pane:changed', () => usageController.refreshVisible?.({force: false}));
     bus.on('pane:changed', () => workspaceController.refreshContext());
     bus.on('pane:changed', () => quotaController.sync());
+    bus.on('pane:changed', () => reviewFeedbackController.refreshParentStatus?.());
     bus.on('pane:changed', () => {
       const layoutChanged = state.layoutMode !== lastPaneLayoutMode;
       lastPaneLayoutMode = state.layoutMode;
@@ -564,7 +577,40 @@ export function createApplication(deps) {
     bus.on('delivery:changed', event => reviewFeedbackController.observeDeliveryChanged(event));
     bus.on('delivery:changed', event => fileInstructionController.observeDeliveryChanged(event));
     bus.on('delivery:changed', event => {
-      if (playReviewReturn(nodes['session-list'], event)) return reviewController.load();
+      if (!playReviewReturn(nodes['session-list'], event)) return;
+      const reloaded = reviewController.load();
+      notifyReviewReportReady(event);
+      return reloaded;
+    });
+  }
+
+  function notifyReviewReportReady(event) {
+    if (!event || typeof event.reviewId !== 'string' || !event.reviewId
+      || typeof event.reportId !== 'string' || !event.reportId || event.reportId.startsWith('feedback:')) return;
+    if ((state.reviewDeletions || []).some(op => op.reviewId === event.reviewId)) return;
+    if (reviewFeedbackController.isOpenFor?.(event.reviewId)) return;
+    state.unreadReviewReports?.add(event.reviewId);
+    agentController.renderUnreadMarks?.();
+    const rec = (state.reviewSessions || []).find(item => item.id === event.reviewId);
+    const label = (rec?.childId && state.sessionNames.get(rec.childId))
+      || (rec?.runtimeToken && state.sessionNames.get(rec.runtimeToken))
+      || (rec?.parentName ? '审核 · ' + rec.parentName : '审核会话');
+    agentController.showToast?.('📋 审核报告已就绪：' + label + '（点击查看与回传）', {
+      durationMs: 6000,
+      title: '点击打开「审核结果与反馈」查看报告并回传',
+      onClick: () => {
+        if (nodes.app.inert || settingsController?.isOpen?.()) return;
+        if ((state.reviewDeletions || []).some(op => op.reviewId === event.reviewId)) return;
+        const latest = (state.reviewSessions || []).find(item => item.id === event.reviewId);
+        void reviewFeedbackController.open({
+          id: latest?.childId || latest?.runtimeToken || event.reviewId,
+          reviewId: event.reviewId,
+          reviewParentId: latest?.parentId || '',
+          name: (latest?.childId && state.sessionNames.get(latest.childId)) || label,
+          dir: latest?.dir || '',
+          provider: latest?.provider || 'claude',
+        });
+      },
     });
   }
 
@@ -701,6 +747,7 @@ export function createApplication(deps) {
     usageController.stop();
     agentController.stop();
     disposeReviewConnections(nodes['session-list']);
+    state.unreadReviewReports?.clear();
     readyPromise = null;
   }
 

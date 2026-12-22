@@ -562,6 +562,13 @@ html[data-theme="light"] .session-item.active:hover {
   color: var(--live-orange);
   animation: blocked-blink 1.4s ease-in-out infinite;
 }
+.s-indicator[data-indicator="report"] {
+  color: var(--accent);
+  cursor: pointer;
+}
+.s-indicator[data-indicator="report"]:hover {
+  color: var(--accent-hover);
+}
 .s-indicator[data-indicator="error"] { color: var(--danger); }
 .s-indicator svg { display: block; width: 14px; height: 14px; }
 .s-indicator.ended-anim::before { animation: unread-dot-arrive .7s ease-out both; }

@@ -219,6 +219,8 @@ function makeFixture(options = {}) {
     onProjects: (list) => projectCalls.push(list),
     loadReviews: options.loadReviews,
     onReview: options.onReview,
+    onContinueReview: options.onContinueReview,
+    getReusableReviews: options.getReusableReviews,
     onReviewFeedback: options.onReviewFeedback,
     onFileInstruction: options.onFileInstruction,
     onDeleteReview: options.onDeleteReview,
@@ -3225,4 +3227,52 @@ test('session controller binds and cleans up ResizeObserver to refresh truncated
   assert.equal(observers.length, 2);
   f.controller.stop();
   assert.equal(observers[1].disconnected, true);
+});
+
+test('context menus expose continue-review directly on review children and parent sessions with reusable reviews', async () => {
+  const dir = 'D:\\work\\demo';
+  const parent = { id: 'claude-parent', name: '主会话', dir, provider: 'claude', time: 'now', updatedAtMs: 5000 };
+  const child = { id: 'codex:child-1', name: '审核 · 主会话', dir, provider: 'codex', time: 'now', updatedAtMs: 6000 };
+  const reviewCalls = [], continueCalls = [];
+  const f = makeFixture({
+    projectResults: [[dir]],
+    ListAgentProviders: async () => [
+      { id: 'claude', name: 'Claude', hasHistory: true, hasRename: true },
+      { id: 'codex', name: 'Codex', hasHistory: true, hasRename: true },
+    ],
+    onReview: (target, opts) => reviewCalls.push({ id: target.id, opts }),
+    onContinueReview: target => continueCalls.push(target),
+    onReviewFeedback: () => {},
+    onDeleteReview: () => {},
+    getReusableReviews: target => target.id === parent.id ? [{ id: 'rev-1' }] : [],
+  });
+  f.state.reviewSessions = [{
+    id: 'rev-1', parentId: parent.id, parentName: parent.name, dir, provider: 'codex', childId: child.id, runtimeToken: child.id,
+  }];
+  await f.controller.initialize();
+  await publishHistory(f, [parent, child]);
+
+  const rows = f.listRoot.children[0].children[1].children;
+  const parentRow = rows.find(r => r.dataset.id === parent.id);
+  const childRow = rows.find(r => r.dataset.id === child.id);
+  const menu = f.documentRef.body.children.find(node => node.id === 'ctx-menu');
+
+  // Parent context menu includes both 审核… and 继续已有审核…
+  parentRow.listeners.get('contextmenu')({ clientX: 20, clientY: 30, preventDefault() {} });
+  assert.deepEqual(menu.children.map(i => i.textContent), ['审核…', '继续已有审核…', '重命名…', '归档（不再显示）']);
+  menu.children[1].listeners.get('click')({ stopPropagation() {} });
+  assert.deepEqual(reviewCalls, [{ id: parent.id, opts: { mode: 'reuse' } }]);
+
+  // Review child context menu includes 继续复审… directly.
+  childRow.listeners.get('contextmenu')({ clientX: 20, clientY: 30, preventDefault() {} });
+  assert.deepEqual(menu.children.map(i => i.textContent), ['审核结果与反馈…', '继续复审…', '删除会话（Agent 原生）…', '重命名…', '归档（不再显示）']);
+  menu.children[1].listeners.get('click')({ stopPropagation() {} });
+  assert.equal(continueCalls.length, 1);
+  assert.equal(continueCalls[0].reviewId, 'rev-1');
+
+  // Active context exposes canContinueReview for command palette.
+  f.state.terminals.set(child.id, { exited: false, dir, provider: 'codex' });
+  f.state.activeToken = child.id;
+  assert.equal(f.controller.getActiveSessionContext().canContinueReview, true);
+  f.controller.stop();
 });

@@ -77,11 +77,14 @@ export function createAgentController(deps) {
     item.setAttribute?.('role', 'status');
     item.setAttribute?.('aria-live', 'polite');
 
-    const body = documentRef.createElement(options.sessionId && onToastSelect ? 'button' : 'span');
+    const action = typeof options.onClick === 'function'
+      ? options.onClick
+      : (options.sessionId && onToastSelect ? () => onToastSelect(options.sessionId) : null);
+    const body = documentRef.createElement(action ? 'button' : 'span');
     body.className = 'toast-body';
-    if (body.tagName === 'BUTTON' || options.sessionId && onToastSelect) body.type = 'button';
+    if (body.tagName === 'BUTTON' || action) body.type = 'button';
     body.textContent = text;
-    body.title = options.sessionId && onToastSelect ? text + '（点击跳转到会话）' : text;
+    body.title = options.title || (options.sessionId && onToastSelect && !options.onClick ? text + '（点击跳转到会话）' : text);
 
     const dismissButton = documentRef.createElement('button');
     dismissButton.type = 'button';
@@ -91,6 +94,7 @@ export function createAgentController(deps) {
 
     let timer = null;
     let removed = false;
+    const duration = Number(options.durationMs) > 0 ? Number(options.durationMs) : 3600;
     const dismiss = () => {
       if (removed) return;
       removed = true;
@@ -102,18 +106,18 @@ export function createAgentController(deps) {
     const arm = () => {
       if (removed) return;
       if (timer !== null) clearTimeoutFn(timer);
-      timer = setTimeoutFn(dismiss, 3600);
+      timer = setTimeoutFn(dismiss, duration);
     };
     const pause = () => {
       if (timer !== null) clearTimeoutFn(timer);
       timer = null;
     };
 
-    if (options.sessionId && onToastSelect) {
+    if (action) {
       item.classList?.add('is-actionable');
       body.addEventListener?.('click', () => {
         dismiss();
-        onToastSelect(options.sessionId);
+        action();
       });
     }
     dismissButton.addEventListener?.('click', (event) => {
@@ -205,11 +209,12 @@ export function createAgentController(deps) {
       item.classList?.toggle?.('has-unread', hasUnread);
       const info = sessionPresentation(state, id, classifyAgent(id));
       const deletionPending = item.dataset?.deletionPending === 'true';
+      const reportReady = Boolean(item.dataset?.reviewId && !deletionPending && state.unreadReviewReports?.has(item.dataset.reviewId));
       const indicator = item.querySelector?.('.s-indicator');
       if (indicator) {
-        paintSessionIndicator(indicator, sidebarIndicator(info, { deletionPending }));
+        paintSessionIndicator(indicator, sidebarIndicator(info, { deletionPending, reportReady }));
       }
-      syncSessionRowTitle(item, info, deletionPending);
+      syncSessionRowTitle(item, info, deletionPending, reportReady);
       const badge = item.querySelector?.('.badge');
       if (badge) {
         if (badge.dataset) badge.dataset.deletionPending = String(deletionPending);

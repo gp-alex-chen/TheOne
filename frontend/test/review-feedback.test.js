@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createReviewFeedbackController} from '../src/reviews/feedback.js';
+import {createFileInstructionController} from '../src/sessions/file-instructions.js';
 
 function fixture(overrides = {}, options = {}) {
   let documentRef;
@@ -13,7 +14,7 @@ function fixture(overrides = {}, options = {}) {
     setAttribute() {}
     addEventListener(type, fn) {this.listeners.set(type,fn);}
     click() {return this.listeners.get('click')?.({target:this});}
-    focus() {documentRef.activeElement=this;}
+    focus() {if (this.disabled) return; documentRef.activeElement=this;}
     querySelectorAll(selector) {const nodes=this.children.flatMap(node=>[node,...node.querySelectorAll('*')]);return nodes.filter(node=>selector.split(',').some(value=>{const s=value.trim();return s==='*'||s.startsWith('#')&&node.id===s.slice(1)||s.startsWith('.')&&node.className.split(' ').includes(s.slice(1))||node.tag===s;}));}
     querySelector(selector) {return this.querySelectorAll(selector)[0];}
   }
@@ -30,9 +31,11 @@ function fixture(overrides = {}, options = {}) {
     state:options.state,backend,documentRef,workspaceRoot,el:(...args)=>new Node(...args),
     setStatus:(...args)=>statuses.push(args),
     writeClipboard:options.writeClipboard ?? (async text=>{copied.push(text);return true;}),
-    onOpenParent:async parent=>opened.push(parent),
+    onOpenParent:options.onOpenParent ?? (async (parent, openOpts)=>opened.push({parent, openOpts, id: parent.id})),
     onFocusParent:id=>focused.push(id),
     onFileFeedback:options.onFileFeedback,
+    onReportSeen:options.onReportSeen,
+    classifyAgent:options.classifyAgent,
     setTimeoutFn:(callback,delay)=>{timeouts.set(++timeoutID,{callback,delay});return timeoutID;},clearTimeoutFn:id=>timeouts.delete(id),
   });
   return {controller,backend,documentRef,workspaceRoot,saved,copied,opened,focused,statuses,q:s=>documentRef.body.querySelector(s),hasTimer:()=>timeouts.size>0,timerDelay:()=>timeouts.values().next().value?.delay,fireTimer:()=>{const [id,timer]=timeouts.entries().next().value;timeouts.delete(id);return timer.callback();},setReport:value=>{report=value;},setFileTasks:value=>{fileTasks=value;}};
@@ -311,4 +314,487 @@ test('non-empty auto-capture errors surface exact backend error and reopening cl
   assert.equal(f2.q('.review-parent').title, '', 'stale meta title must clear when reopening fails');
   assert.match(status2.textContent, /读取第二份审核失败/);
   f2.controller.stop();
+});
+
+test('Codex rpc feedback sends directly in one step, focuses parent, and keeps draft open on failure or cancel', async () => {
+  const prepared = [], sent = [];
+  let sendOutcome = { id: 'task-1', stage: 'accepted', message: 'Codex 已接收审核报告' };
+  const state = {
+    terminals: new Map([['codex:parent', { exited: false }]]),
+    closedTokens: new Set(),
+    realToNew: new Map(),
+    newToReal: new Map(),
+    pendingNew: [],
+    agentProviders: new Map([['codex', { fileSendMode: 'rpc' }]]),
+    unreadReviewReports: new Set(['review']),
+  };
+  const seen = [];
+  const f = fixture({
+    GetReviewFeedbackView: async id => ({
+      review: { id, parentId: 'codex:parent', parentName: 'Codex 主会话', parentProvider: 'codex', dir: 'project' },
+      report: { id: 'rep-1', body: 'audit report', hash: 'abcdef123456' },
+      reportPath: 'project/.theone/reviews/' + id + '/report.md',
+      fileTasks: [],
+      canSendFile: true,
+    }),
+    PrepareFileInstruction: async req => { prepared.push(req); return { id: 'task-' + prepared.length, stage: 'prepared' }; },
+    SendFileInstruction: async (id, ready) => { sent.push({ id, ready }); return sendOutcome; },
+  }, {
+    state,
+    onFileFeedback: () => assert.fail('Codex direct RPC send must not open a second confirmation dialog'),
+    onReportSeen: id => seen.push(id),
+    classifyAgent: () => 'open',
+  });
+
+  await f.controller.open({ reviewId: 'review' });
+  assert.deepEqual(seen, ['review']);
+  assert.equal(state.unreadReviewReports.has('review'), false);
+  assert.equal(f.q('#review-parent-status').hidden, false);
+  assert.equal(f.q('#review-parent-status').dataset.status, 'open');
+  assert.equal(f.q('#review-feedback-parent').textContent, '切换到原会话');
+  assert.equal(f.q('#review-feedback-send').textContent, '回传审核报告');
+
+  // Canceled send keeps modal open and preserves typed opinions.
+  sendOutcome = { id: 'task-1', stage: 'canceled', message: '原会话正忙，请稍后重试' };
+  f.q('#review-feedback-body').value = '先核对第一条';
+  f.q('#review-feedback-body').listeners.get('input')();
+  assert.equal(f.q('#review-feedback-send').textContent, '回传报告与意见');
+  await f.q('#review-feedback-send').click();
+  assert.equal(prepared.length, 1);
+  assert.equal(prepared[0].reviewId, undefined, 'feedback tasks must not set continuation reviewId');
+  assert.equal(sent[0].ready, false);
+  assert.equal(f.q('#review-feedback-overlay').hidden, false);
+  assert.equal(f.q('#review-feedback-body').value, '先核对第一条');
+  assert.equal(f.focused.length, 0);
+
+  // Accepted send via Ctrl+Enter closes modal and focuses parent session.
+  sendOutcome = { id: 'task-2', stage: 'accepted', message: 'Codex 已接收审核报告' };
+  const imeEvt = { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, isComposing: true, preventDefault() { this.prevented = true; }, stopPropagation() {} };
+  f.q('#review-feedback-body').listeners.get('keydown')(imeEvt);
+  assert.equal(imeEvt.prevented, undefined);
+  assert.equal(sent.length, 1);
+
+  const submitEvt = { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, preventDefault() { this.prevented = true; }, stopPropagation() {} };
+  f.q('#review-feedback-body').listeners.get('keydown')(submitEvt);
+  await Promise.resolve();await Promise.resolve();await Promise.resolve();await Promise.resolve();
+  assert.equal(submitEvt.prevented, true);
+  assert.equal(sent.length, 2);
+  assert.equal(f.q('#review-feedback-overlay').hidden, true);
+  assert.deepEqual(f.focused, ['codex:parent']);
+  assert.equal(f.statuses.at(-1)[1], 'ok');
+});
+
+test('closed parent opens in background without losing opinion draft and AG handoff supports back-to-draft', async () => {
+  const state = {
+    terminals: new Map(),
+    closedTokens: new Set(),
+    realToNew: new Map(),
+    newToReal: new Map(),
+    pendingNew: [],
+    agentProviders: new Map([['antigravity', { fileSendMode: 'terminal_guarded' }]]),
+  };
+  const handoffs = [];
+  const f = fixture({
+    GetReviewFeedbackView: async id => ({
+      review: { id, parentId: 'antigravity:parent', parentName: 'AG 主会话', parentProvider: 'antigravity', dir: 'project' },
+      report: { id: 'rep-1', body: 'audit report', hash: 'abcdef123456' },
+      reportPath: 'project/.theone/reviews/' + id + '/report.md',
+      fileTasks: [],
+      canSendFile: true,
+    }),
+  }, {
+    state,
+    onOpenParent: async (parent, openOpts) => {
+      f.opened.push({ parent, openOpts });
+      state.terminals.set(parent.id, { exited: false });
+      return true;
+    },
+    onFileFeedback: async value => { handoffs.push(value); },
+    classifyAgent: () => 'open',
+  });
+
+  await f.controller.open({ reviewId: 'review' });
+  assert.equal(f.q('#review-parent-status').dataset.status, 'closed');
+  assert.equal(f.q('#review-feedback-parent').textContent, '打开原会话');
+  f.q('#review-feedback-body').value = '保留我写的意见';
+
+  // Opening a closed parent runs in background and keeps the modal open with the draft intact.
+  await f.q('#review-feedback-parent').click();
+  assert.deepEqual(f.opened[0].openOpts, { show: false, focus: false });
+  assert.equal(f.q('#review-feedback-overlay').hidden, false);
+  assert.equal(f.q('#review-feedback-body').value, '保留我写的意见');
+  assert.equal(f.q('#review-parent-status').dataset.status, 'open');
+  assert.equal(f.q('#review-feedback-parent').textContent, '切换到原会话');
+
+  // New report event while modal is open notifies user without replacing draft or pinned report.
+  await f.controller.observeDeliveryChanged({ kind: 'review_report', reviewId: 'review', reportId: 'report-new' });
+  const msgNode = f.q('.review-feedback-dialog').children.find(node => node.className === 'review-note');
+  assert.match(msgNode.textContent, /检测到新版审核报告/);
+  assert.equal(f.q('#review-feedback-body').value, '保留我写的意见');
+
+  // AG handoff exposes onDismiss: returning restores modal and opinion draft; final close dismisses cleanly.
+  await f.q('#review-feedback-send').click();
+  assert.equal(handoffs.length, 1);
+  assert.equal(typeof handoffs[0].onDismiss, 'function');
+  assert.equal(f.q('#review-feedback-overlay').hidden, true);
+  handoffs[0].onDismiss(true);
+  assert.equal(f.q('#review-feedback-overlay').hidden, false);
+  assert.equal(f.q('#review-feedback-body').value, '保留我写的意见');
+  assert.equal(f.documentRef.activeElement, f.q('#review-feedback-body'));
+  await f.q('#review-feedback-send').click();
+  handoffs[1].onDismiss(false);
+  assert.equal(f.q('#review-feedback-overlay').hidden, true);
+  assert.equal(f.workspaceRoot.inert, false);
+});
+
+test('background parent restore unlocks modal even when delivery events arrive mid-restore and ignores retired restores', async () => {
+  for (const [label, eventPayload, outcome] of [
+    ['review_report + success', { kind: 'review_report', reviewId: 'review', reportId: 'rep-2' }, () => Promise.resolve(true)],
+    ['review_feedback + false', { kind: 'review_feedback', reviewId: 'review' }, () => Promise.resolve(false)],
+    ['file_instruction + throw', { kind: 'file_instruction', targetId: 'antigravity:parent' }, () => Promise.reject(new Error('restore boom'))],
+  ]) {
+    const state = {
+      terminals: new Map(),
+      closedTokens: new Set(),
+      realToNew: new Map(),
+      newToReal: new Map(),
+      pendingNew: [],
+      agentProviders: new Map([['antigravity', { fileSendMode: 'terminal_guarded' }]]),
+    };
+    let finishOpen;
+    const f = fixture({
+      GetReviewFeedbackView: async id => ({
+        review: { id, parentId: 'antigravity:parent', parentName: 'AG', parentProvider: 'antigravity', dir: 'project' },
+        report: { id: 'rep-1', body: 'audit', hash: 'abcdef12' },
+        reportPath: 'project/report.md',
+        fileTasks: [],
+        canSendFile: true,
+      }),
+    }, {
+      state,
+      onOpenParent: () => new Promise((resolve, reject) => {
+        finishOpen = () => outcome().then(resolve, reject);
+      }),
+    });
+    await f.controller.open({ reviewId: 'review' });
+    f.q('#review-feedback-body').value = '草稿-' + label;
+    const restoring = f.q('#review-feedback-parent').click();
+    assert.equal(f.q('#review-feedback-parent').textContent, '正在打开原会话…');
+    await f.controller.observeDeliveryChanged(eventPayload);
+    finishOpen();
+    await restoring;
+    assert.equal(f.q('#review-feedback-body').value, '草稿-' + label, label);
+    assert.equal(f.q('#review-feedback-send').disabled, false, label);
+    f.controller.close();
+    assert.equal(f.q('#review-feedback-overlay').hidden, true, label);
+    assert.equal(f.workspaceRoot.inert, false, label);
+  }
+
+  // Retired restore resolving after stop + reopen cannot clear openingParent of the new dialog.
+  const state = {
+    terminals: new Map(), closedTokens: new Set(), realToNew: new Map(), newToReal: new Map(), pendingNew: [],
+    agentProviders: new Map([['antigravity', { fileSendMode: 'terminal_guarded' }]]),
+  };
+  let resolveOld, resolveNew;
+  let openCalls = 0;
+  const f = fixture({
+    GetReviewFeedbackView: async id => ({
+      review: { id, parentId: 'antigravity:parent', parentName: 'AG', parentProvider: 'antigravity', dir: 'project' },
+      report: { id: 'rep-1', body: 'audit', hash: 'abcdef12' },
+      reportPath: 'project/report.md',
+      fileTasks: [],
+      canSendFile: true,
+    }),
+  }, {
+    state,
+    onOpenParent: () => new Promise(resolve => { if (++openCalls === 1) resolveOld = resolve; else resolveNew = resolve; }),
+  });
+  await f.controller.open({ reviewId: 'old' });
+  const firstRestore = f.q('#review-feedback-parent').click();
+  f.controller.stop();
+  await f.controller.open({ reviewId: 'new' });
+  const secondRestore = f.q('#review-feedback-parent').click();
+  resolveOld(true);
+  await firstRestore;
+  assert.equal(f.q('#review-feedback-parent').textContent, '正在打开原会话…', 'old restore must not unlock new panel');
+  resolveNew(true);
+  await secondRestore;
+  assert.equal(f.q('#review-feedback-send').disabled, false);
+  f.controller.close();
+  assert.equal(f.workspaceRoot.inert, false);
+});
+
+test('held Ctrl+Enter repeat never triggers AG confirmation send without an independent user action', async () => {
+  const prepared = [], sent = [];
+  const state = {
+    terminals: new Map([['antigravity:parent', { exited: false }]]),
+    closedTokens: new Set(), realToNew: new Map(), newToReal: new Map(), pendingNew: [],
+    agentProviders: new Map([['antigravity', { name: 'Antigravity', shortName: 'AG', fileSendMode: 'terminal_guarded' }]]),
+  };
+  let documentRef;
+  class Node {
+    constructor(tag, cls = '', text = '') {Object.assign(this,{tag,className:cls,textContent:text,children:[],value:'',dataset:{},listeners:new Map(),hidden:false,disabled:false});}
+    set innerHTML(_v) {this.children = [];}
+    append(...nodes) {this.children.push(...nodes);}
+    appendChild(node) {this.children.push(node);return node;}
+    setAttribute() {}
+    addEventListener(type, fn) {this.listeners.set(type,fn);}
+    click() {return this.listeners.get('click')?.({target:this});}
+    focus() {if (this.disabled) return; documentRef.activeElement=this;}
+    querySelectorAll(selector) {const nodes=this.children.flatMap(node=>[node,...node.querySelectorAll('*')]);return nodes.filter(node=>selector.split(',').some(value=>{const s=value.trim();return s==='*'||s.startsWith('#')&&node.id===s.slice(1)||s.startsWith('.')&&node.className.split(' ').includes(s.slice(1))||node.tag===s;}));}
+    querySelector(selector) {return this.querySelectorAll(selector)[0];}
+  }
+  documentRef = { body: new Node('body') };
+  const workspaceRoot = new Node('main');
+  const el = (...args) => new Node(...args);
+  const backend = {
+    GetReviewFeedbackView: async () => ({
+      review: { id: 'rev', parentId: 'antigravity:parent', parentName: 'AG', parentProvider: 'antigravity', dir: 'project' },
+      report: { id: 'rep-1', body: 'audit', hash: 'abcdef12' },
+      reportPath: 'project/report.md',
+      fileTasks: [],
+      canSendFile: true,
+    }),
+    SaveReviewFeedbackFile: async () => ({ path: 'project/report.md', hash: 'h1', size: 10 }),
+    ListFileInstructions: async () => [],
+    PrepareFileInstruction: async req => { prepared.push(req); return { id: 'made-' + prepared.length, stage: 'prepared' }; },
+    SendFileInstruction: async (id, ready) => { sent.push({ id, ready }); return { id, stage: 'submitted', message: '已写入' }; },
+  };
+  const fileCtrl = createFileInstructionController({
+    state, backend, documentRef, el, workspaceRoot, setStatus() {}, onFocusTarget() {},
+    setTimeoutFn: () => 1, clearTimeoutFn() {},
+  });
+  const fbCtrl = createReviewFeedbackController({
+    state, backend, documentRef, el, workspaceRoot, setStatus() {},
+    onFileFeedback: ({ session, file, instruction, message, onDismiss }) =>
+      fileCtrl.open(session, { file, instruction, message, lockFile: true, onDismiss }),
+    setTimeoutFn: () => 1, clearTimeoutFn() {},
+  });
+
+  await fbCtrl.open({ reviewId: 'rev' });
+  const body = documentRef.body.querySelector('#review-feedback-body');
+  body.listeners.get('keydown')({ key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, repeat: false, preventDefault() {}, stopPropagation() {} });
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  assert.equal(documentRef.body.querySelector('#file-instruction-overlay').hidden, false);
+  assert.equal(documentRef.activeElement, documentRef.body.querySelector('#file-instruction-send'));
+  assert.equal(prepared.length, 0);
+  assert.equal(sent.length, 0);
+
+  // Key-repeat events while user is still holding Ctrl+Enter must never confirm AG send.
+  const confirmDialog = documentRef.body.querySelector('#file-instruction-overlay').children[0];
+  const repeatChord = { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, repeat: true, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  confirmDialog.listeners.get('keydown')(repeatChord);
+  assert.equal(repeatChord.prevented, true);
+  assert.equal(prepared.length, 0);
+  assert.equal(sent.length, 0);
+
+  // Independent fresh Ctrl+Enter after release does confirm AG send once.
+  confirmDialog.listeners.get('keydown')({ key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, repeat: false, preventDefault() {}, stopPropagation() {} });
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  assert.equal(prepared.length, 1);
+  assert.deepEqual(sent, [{ id: 'made-1', ready: true }]);
+  fbCtrl.stop();fileCtrl.stop();
+});
+
+test('Codex direct RPC locks panel on unknown result or post-prepare error while still allowing retry after prepare error or cancel', async () => {
+  const makeState = () => ({
+    terminals: new Map([['codex:parent', { exited: false }]]),
+    closedTokens: new Set(), realToNew: new Map(), newToReal: new Map(), pendingNew: [],
+    agentProviders: new Map([['codex', { fileSendMode: 'rpc' }]]),
+  });
+
+  // 1. Unknown stage locks send button so clicking again cannot create a second task ID.
+  const prep1 = [], sent1 = [];
+  const f1 = fixture({
+    GetReviewFeedbackView: async id => ({
+      review: { id, parentId: 'codex:parent', parentName: 'Codex', parentProvider: 'codex', dir: 'project' },
+      report: { id: 'rep-1', body: 'audit', hash: 'abcdef12' },
+      reportPath: 'project/report.md',
+      fileTasks: [],
+      canSendFile: true,
+    }),
+    PrepareFileInstruction: async req => { prep1.push(req); return { id: 'task-' + prep1.length, stage: 'prepared' }; },
+    SendFileInstruction: async (id, ready) => { sent1.push({ id, ready }); return { id, stage: 'unknown', message: '发送结果未知' }; },
+  }, { state: makeState() });
+  await f1.controller.open({ reviewId: 'rev' });
+  f1.q('#review-feedback-body').value = '保留我的意见';
+  await f1.q('#review-feedback-send').click();
+  assert.equal(f1.q('#review-feedback-send').disabled, true);
+  assert.equal(f1.q('#review-feedback-body').value, '保留我的意见');
+  await f1.q('#review-feedback-send').click();
+  assert.equal(prep1.length, 1);
+  assert.equal(sent1.length, 1);
+  f1.controller.stop();
+
+  // 2. Post-prepare transport error (response lost) also locks send button.
+  const prep2 = [], sent2 = [];
+  const f2 = fixture({
+    GetReviewFeedbackView: async id => ({
+      review: { id, parentId: 'codex:parent', parentName: 'Codex', parentProvider: 'codex', dir: 'project' },
+      report: { id: 'rep-1', body: 'audit', hash: 'abcdef12' },
+      reportPath: 'project/report.md',
+      fileTasks: [],
+      canSendFile: true,
+    }),
+    PrepareFileInstruction: async req => { prep2.push(req); return { id: 'task-' + prep2.length, stage: 'prepared' }; },
+    SendFileInstruction: async (id, ready) => { sent2.push({ id, ready }); throw new Error('响应丢失'); },
+  }, { state: makeState() });
+  await f2.controller.open({ reviewId: 'rev' });
+  await f2.q('#review-feedback-send').click();
+  assert.equal(f2.q('#review-feedback-send').disabled, true);
+  await f2.q('#review-feedback-send').click();
+  assert.equal(prep2.length, 1);
+  assert.equal(sent2.length, 1);
+  f2.controller.stop();
+
+  // 3. Prepare failure before any task ID still permits retry and succeeds on next click.
+  let prepCount = 0;
+  const f3 = fixture({
+    GetReviewFeedbackView: async id => ({
+      review: { id, parentId: 'codex:parent', parentName: 'Codex', parentProvider: 'codex', dir: 'project' },
+      report: { id: 'rep-1', body: 'audit', hash: 'abcdef12' },
+      reportPath: 'project/report.md',
+      fileTasks: [],
+      canSendFile: true,
+    }),
+    PrepareFileInstruction: async () => {
+      if (++prepCount === 1) throw new Error('原会话暂忙');
+      return { id: 'task-ok', stage: 'prepared' };
+    },
+    SendFileInstruction: async id => ({ id, stage: 'accepted', message: '已接收' }),
+  }, { state: makeState() });
+  await f3.controller.open({ reviewId: 'rev' });
+  await f3.q('#review-feedback-send').click();
+  assert.equal(f3.q('#review-feedback-send').disabled, false);
+  await f3.q('#review-feedback-send').click();
+  assert.equal(prepCount, 2);
+  assert.equal(f3.q('#review-feedback-overlay').hidden, true);
+});
+
+test('new report delivered during initial load shows stale-report prompt for v1, stays quiet when v2 is already loaded, and restores unread on load failure close', async () => {
+  // 1. Initial load returns v1 after v2 review_report arrived -> keeps v1 pinned and surfaces refresh prompt.
+  let finishInitial;
+  let calls = 0;
+  const f = fixture({
+    GetReviewFeedbackView: () => {
+      calls++;
+      if (calls === 1) return new Promise(resolve => { finishInitial = resolve; });
+      return Promise.resolve({
+        review: { id: 'rev', parentId: 'codex:parent', parentName: 'A', dir: 'project' },
+        report: { id: 'v2', body: 'report v2', hash: '22222222' },
+        reportPath: 'project/report.md',
+        fileTasks: [],
+        canSendFile: true,
+      });
+    },
+    CaptureReviewReport: async () => ({ id: 'v2', body: 'report v2', hash: '22222222' }),
+  });
+  const opening = f.controller.open({ reviewId: 'rev' });
+  f.controller.observeDeliveryChanged({ kind: 'review_report', reviewId: 'rev', reportId: 'v2' });
+  finishInitial({
+    review: { id: 'rev', parentId: 'codex:parent', parentName: 'A', dir: 'project' },
+    report: { id: 'v1', body: 'report v1', hash: '11111111' },
+    reportPath: 'project/report.md',
+    fileTasks: [],
+    canSendFile: true,
+  });
+  await opening;
+  const msg = () => f.q('.review-feedback-dialog').children.find(node => node.className === 'review-note');
+  assert.equal(f.q('#review-report-preview').textContent, 'report v1');
+  assert.match(msg().textContent, /检测到新版审核报告/);
+  await f.q('#review-feedback-refresh').click();
+  assert.equal(f.q('#review-report-preview').textContent, 'report v2');
+  assert.doesNotMatch(msg().textContent, /检测到新版审核报告/);
+  f.controller.stop();
+
+  // 2. Initial load already returns v2 -> no false new-report warning.
+  let finishAlreadyNew;
+  let calls2 = 0;
+  const v2View = {
+    review: { id: 'rev', parentId: 'codex:parent', parentName: 'A', dir: 'project' },
+    report: { id: 'v2', body: 'report v2', hash: '22222222' },
+    reportPath: 'project/report.md',
+    fileTasks: [],
+    canSendFile: true,
+  };
+  const f2 = fixture({
+    GetReviewFeedbackView: () => ++calls2 === 1
+      ? new Promise(resolve => { finishAlreadyNew = resolve; })
+      : Promise.resolve(v2View),
+  });
+  const opening2 = f2.controller.open({ reviewId: 'rev' });
+  f2.controller.observeDeliveryChanged({ kind: 'review_report', reviewId: 'rev', reportId: 'v2' });
+  finishAlreadyNew(v2View);
+  await opening2;
+  const msg2 = f2.q('.review-feedback-dialog').children.find(node => node.className === 'review-note');
+  assert.doesNotMatch(msg2.textContent, /检测到新版审核报告/);
+  f2.controller.stop();
+
+  // 3. Initial load fails after v2 arrived and user closes -> unreadReviewReports retains rev.
+  let rejectInitial;
+  let calls3 = 0;
+  const state3 = { unreadReviewReports: new Set() };
+  const f3 = fixture({
+    GetReviewFeedbackView: () => ++calls3 === 1
+      ? new Promise((_, reject) => { rejectInitial = reject; })
+      : Promise.reject(new Error('load failed')),
+  }, { state: state3 });
+  const opening3 = f3.controller.open({ reviewId: 'rev' });
+  f3.controller.observeDeliveryChanged({ kind: 'review_report', reviewId: 'rev', reportId: 'v2' });
+  rejectInitial(new Error('load failed'));
+  await opening3;
+  f3.controller.close();
+  assert.equal(state3.unreadReviewReports.has('rev'), true);
+});
+
+test('returning from AG confirmation enables opinion field before focusing and refreshes pending AG receipts', async () => {
+  let taskStage = 'submitted';
+  let reads = 0;
+  const state = {
+    terminals: new Map([['antigravity:parent', { exited: false }]]),
+    closedTokens: new Set(), realToNew: new Map(), newToReal: new Map(), pendingNew: [],
+    agentProviders: new Map([['antigravity', { fileSendMode: 'terminal_guarded' }]]),
+  };
+  const handoffs = [];
+  const f = fixture({
+    GetReviewFeedbackView: async () => {
+      reads++;
+      return {
+        review: { id: 'rev', parentId: 'antigravity:parent', parentName: 'AG', parentProvider: 'antigravity', dir: 'project' },
+        report: { id: 'rep-1', body: 'audit', hash: 'abcdef12' },
+        reportPath: 'project/report.md',
+        fileTasks: [{ id: 'task-ag', stage: taskStage, message: taskStage === 'accepted' ? '已接收' : '待核验' }],
+        canSendFile: true,
+      };
+    },
+  }, {
+    state,
+    onFileFeedback: async value => { handoffs.push(value); },
+  });
+
+  await f.controller.open({ reviewId: 'rev' });
+  assert.equal(f.hasTimer(), true, 'initial submitted AG task arms backoff timer');
+  f.q('#review-feedback-body').value = '保留草稿';
+
+  // Enter confirmation dialog -> timer cleared; return while still submitted -> body enabled BEFORE focus and timer re-armed.
+  await f.q('#review-feedback-send').click();
+  assert.equal(f.hasTimer(), false);
+  f.documentRef.activeElement = null;
+  handoffs[0].onDismiss(true);
+  assert.equal(f.q('#review-feedback-body').disabled, false);
+  assert.equal(f.documentRef.activeElement, f.q('#review-feedback-body'), 'focus must succeed after body is re-enabled');
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(reads, 2);
+  assert.equal(f.hasTimer(), true, 'returning while AG task is still submitted must re-arm backoff polling');
+
+  // Enter again, transition task to accepted while confirmation is shown, return -> record updates and timer stays off.
+  await f.q('#review-feedback-send').click();
+  taskStage = 'accepted';
+  handoffs[1].onDismiss(true);
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(reads, 3);
+  assert.equal(f.q('.review-feedback-record').children[0].textContent, '已接收');
+  assert.equal(f.hasTimer(), false, 'accepted receipt must stop backoff polling');
+  assert.equal(f.q('#review-feedback-body').value, '保留草稿');
+  f.controller.stop();
 });

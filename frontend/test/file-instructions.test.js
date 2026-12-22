@@ -283,3 +283,50 @@ test('ordinary file send allows retry when preparation fails before send or send
   assert.equal(f.q('#file-instruction-send').hidden, true);
   f.controller.stop();
 });
+
+test('locked file feedback hides chooser, focuses send, supports Back onDismiss and Ctrl+Enter submit', async () => {
+  const f = fixture();
+  const dismissals = [];
+  const preset = {
+    file: { path: 'D:/work/report.md', hash: 'hash', size: 12 },
+    instruction: '请读取审核报告',
+    lockFile: true,
+    onDismiss: back => dismissals.push(back),
+  };
+  await f.controller.open({ id: 'antigravity:one', provider: 'antigravity', name: 'AG 主会话' }, preset);
+  assert.equal(f.q('#file-instruction-choose').hidden, true);
+  assert.equal(f.documentRef.activeElement, f.q('#file-instruction-send'));
+  assert.equal(f.q('#file-instruction-close').textContent, '返回');
+
+  // Clicking 返回 before send signals back=true.
+  await f.q('#file-instruction-close').click();
+  assert.deepEqual(dismissals, [true]);
+
+  // Reopen and test IME-safe and repeat-safe Ctrl+Enter submission.
+  await f.controller.open({ id: 'antigravity:one', provider: 'antigravity', name: 'AG 主会话' }, preset);
+  const dialog = f.q('.review-dialog');
+  const imeEvt = { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, isComposing: true, preventDefault() { this.prevented = true; }, stopPropagation() {} };
+  dialog.listeners.get('keydown')(imeEvt);
+  assert.equal(imeEvt.prevented, undefined);
+  assert.equal(f.sent.length, 0);
+
+  const repeatChord = { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, repeat: true, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  dialog.listeners.get('keydown')(repeatChord);
+  assert.equal(repeatChord.prevented, true);
+  assert.equal(repeatChord.stopped, true);
+  const repeatFocusedSend = { target: f.q('#file-instruction-send'), key: 'Enter', ctrlKey: false, altKey: false, metaKey: false, repeat: true, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  dialog.listeners.get('keydown')(repeatFocusedSend);
+  assert.equal(repeatFocusedSend.prevented, true);
+  assert.equal(f.prepared.length, 0);
+  assert.equal(f.sent.length, 0);
+
+  const sendEvt = { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, repeat: false, preventDefault() { this.prevented = true; }, stopPropagation() {} };
+  dialog.listeners.get('keydown')(sendEvt);
+  await Promise.resolve();await Promise.resolve();await Promise.resolve();
+  assert.equal(sendEvt.prevented, true);
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.sent[0].ready, true);
+  assert.equal(f.q('#file-instruction-close').textContent, '关闭');
+  await f.q('#file-instruction-close').click();
+  assert.deepEqual(dismissals, [true, false]);
+});

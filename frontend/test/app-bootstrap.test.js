@@ -53,6 +53,7 @@ class FakeNode {
   }
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
   getAttribute(name) { return this.attributes.get(name); }
+  focus() {}
 }
 
 function makeDocument(missing, extraIds = []) {
@@ -140,7 +141,7 @@ function makeFixture(options = {}) {
         applyAgents: (value) => calls.routed.push(['agents', value]),
         renderUnreadMarks: () => {},
         hasTaskbarAttention: () => options.hasTaskbarAttention?.(deps.state) ?? false,
-        showToast: (value) => calls.routed.push(['toast', value]),
+        showToast: (value, toastOptions) => calls.routed.push(toastOptions ? ['toast', value, toastOptions] : ['toast', value]),
       });
     },
     terminal: (deps) => {
@@ -1226,5 +1227,138 @@ test('background session history refresh keeps Git Diff open and preserves unsav
   f.app.controllers.panes.setLayout('split-cols-2');
   assert.equal(f.app.controllers.gitDiff.isOpen(), false, 'explicit layout switch must close Diff');
 
+  f.app.stop();
+});
+
+test('bootstrap notifies on new review report with clickable toast, skips feedback return receipts, and clears on stop', async () => {
+  const f = makeFixture();
+  await f.app.start();
+  f.app.state.reviewSessions = [{
+    id: 'rev-toast',
+    parentId: 'codex:parent',
+    parentName: '主任务',
+    childId: 'antigravity:child',
+    dir: 'C:\\repo',
+    provider: 'antigravity',
+  }];
+  f.app.state.sessionNames.set('antigravity:child', '审核 · 主任务');
+  const feedbackOpened = [];
+  f.app.controllers.reviewFeedback.open = async (session) => { feedbackOpened.push(session); };
+  const emit = f.runtimeListeners.get('delivery:changed');
+
+  // Feedback return events (reportId starting with feedback:) must NOT fire report-ready toast or unread flag.
+  await emit({ kind: 'review_report', reviewId: 'rev-toast', reportId: 'feedback:task-9' });
+  assert.equal(f.app.state.unreadReviewReports.has('rev-toast'), false);
+  assert.equal(f.calls.routed.filter(([k]) => k === 'toast').length, 0);
+
+  // Actual new report fires one clickable toast and marks unreadReviewReports.
+  await emit({ kind: 'review_report', reviewId: 'rev-toast', reportId: 'report-101' });
+  assert.equal(f.app.state.unreadReviewReports.has('rev-toast'), true);
+  const toasts = f.calls.routed.filter(([k]) => k === 'toast');
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0][1], /审核报告已就绪.*审核 · 主任务/);
+  assert.equal(typeof toasts[0][2]?.onClick, 'function');
+
+  // Clicking the toast opens reviewFeedbackController for that review.
+  toasts[0][2].onClick();
+  assert.equal(feedbackOpened.length, 1);
+  assert.equal(feedbackOpened[0].reviewId, 'rev-toast');
+
+  // When feedback dialog is already open for this review, subsequent report does not add unread or toast.
+  f.app.state.unreadReviewReports.delete('rev-toast');
+  f.app.controllers.reviewFeedback.isOpenFor = (id) => id === 'rev-toast';
+  await emit({ kind: 'review_report', reviewId: 'rev-toast', reportId: 'report-102' });
+  assert.equal(f.app.state.unreadReviewReports.has('rev-toast'), false);
+  assert.equal(f.calls.routed.filter(([k]) => k === 'toast').length, 1);
+
+  f.app.stop();
+  assert.equal(f.app.state.unreadReviewReports.size, 0);
+});
+
+test('bootstrap wires lockFile and onDismiss when review feedback hands off to Antigravity file instruction dialog', async () => {
+  const f = makeFixture({
+    backendOverrides: {
+      GetReviewFeedbackView: async () => ({
+        review: { id: 'rev-ag', parentId: 'antigravity:parent', parentName: 'AG 主会话', parentProvider: 'antigravity', dir: 'C:\\repo' },
+        report: { id: 'rep-1', body: 'audit report', hash: 'abcdef12' },
+        reportPath: 'C:\\repo\\.theone\\reviews\\rev-ag\\report.md',
+        fileTasks: [],
+        canSendFile: true,
+      }),
+      SaveReviewFeedbackFile: async () => ({ path: 'C:\\repo\\.theone\\reviews\\rev-ag\\report.md', hash: 'h1', size: 12 }),
+    },
+  });
+  await f.app.start();
+  const openedPresets = [];
+  f.app.controllers.fileInstruction.open = async (session, preset) => { openedPresets.push({ session, preset }); };
+  await f.app.controllers.reviewFeedback.open({ reviewId: 'rev-ag' });
+  const findById = (node, id) => {
+    if (node.id === id) return node;
+    for (const child of node.children || []) {
+      const hit = findById(child, id);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  await findById(f.documentRef.body, 'review-feedback-send').listeners.get('click')();
+  assert.equal(openedPresets.length, 1);
+  assert.equal(openedPresets[0].session.id, 'antigravity:parent');
+  assert.equal(openedPresets[0].preset.lockFile, true);
+  assert.equal(typeof openedPresets[0].preset.onDismiss, 'function');
+  f.app.stop();
+});
+
+test('bootstrap refreshes feedback parent status banner after runningAgents updates on each agents:update push', async () => {
+  const f = makeFixture({
+    controllerFactories: {
+      agent: deps => createAgentController({
+        ...deps, listRoot: null, documentRef: null,
+        setIntervalFn: () => 1, clearIntervalFn() {}, setTimeoutFn: () => 1,
+      }),
+    },
+    backendOverrides: {
+      GetAgents: async () => [],
+      GetReviewFeedbackView: async () => ({
+        review: { id: 'rev-live', parentId: 'codex:parent', parentName: 'Codex 主会话', parentProvider: 'codex', dir: 'C:\\repo' },
+        report: { id: 'rep-1', body: 'audit report', hash: 'abcdef12' },
+        reportPath: 'C:\\repo\\.theone\\reviews\\rev-live\\report.md',
+        fileTasks: [],
+        canSendFile: true,
+      }),
+    },
+  });
+  await f.app.start();
+  f.app.state.agentProviders.set('codex', { id: 'codex', name: 'Codex', hasStatus: true, fileSendMode: 'rpc' });
+  f.app.state.sessionProviders.set('codex:parent', 'codex');
+  f.app.state.terminals.set('codex:parent', { exited: false });
+  await f.app.controllers.reviewFeedback.open({ reviewId: 'rev-live' });
+  const findById = (node, id) => {
+    if (node.id === id) return node;
+    for (const child of node.children || []) {
+      const hit = findById(child, id);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const banner = findById(f.documentRef.body, 'review-parent-status');
+  const pushAgents = async (agentState, status = 'idle') => {
+    f.runtimeListeners.get('agents:update')([{
+      sessionId: 'codex:parent',
+      provider: 'codex',
+      kind: 'interactive',
+      state: agentState,
+      status,
+    }]);
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+
+  assert.equal(banner.dataset.status, 'open');
+  await pushAgents('working', 'busy');
+  assert.equal(banner.dataset.status, 'busy');
+  await pushAgents('blocked', 'waiting');
+  assert.equal(banner.dataset.status, 'blocked');
+  await pushAgents('idle', 'idle');
+  assert.equal(banner.dataset.status, 'open');
   f.app.stop();
 });
