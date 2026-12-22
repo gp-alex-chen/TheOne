@@ -116,7 +116,8 @@ function makeFixture(options = {}) {
   };
   const calls = {
     factories: {}, starts: {}, stops: {}, initializes: {}, routed: [],
-    resize: 0, cancels: 0, clipboardReads: 0, clipboardWrites: [], dailyStarts: 0, dailyStops: 0,
+    resize: 0, resizeCalls: [], resizeHolds: [], resizeCancels: 0,
+    cancels: 0, clipboardReads: 0, clipboardWrites: [], dailyStarts: 0, dailyStops: 0,
   };
   const makeController = (name, extra = {}) => {
     calls.starts[name] = 0;
@@ -149,8 +150,10 @@ function makeFixture(options = {}) {
       return makeController('terminal', {
         handleData: (...value) => calls.routed.push(['data', value]),
         handleExit: (...value) => calls.routed.push(['exit', value]),
-        resizeActive: () => { calls.resize += 1; },
-        resizeVisible: () => { calls.resize += 1; },
+        resizeActive: (options) => { calls.resize += 1; calls.resizeCalls.push({ tokens: null, options }); },
+        resizeVisible: (tokens, options) => { calls.resize += 1; calls.resizeCalls.push({ tokens, options }); },
+        setResizeHold: (key, active, options) => { calls.resizeHolds.push({ key, active, options }); },
+        cancelPendingResize: () => { calls.resizeCancels += 1; },
       });
     },
     session: (deps) => {
@@ -1361,4 +1364,34 @@ test('bootstrap refreshes feedback parent status banner after runningAgents upda
   await pushAgents('idle', 'idle');
   assert.equal(banner.dataset.status, 'open');
   f.app.stop();
+});
+
+test('bootstrap debounces window resize, wires sidebar drag hold, and cancels pending resize on stop', async () => {
+  const f = makeFixture();
+  const docListeners = new Map();
+  f.documentRef.addEventListener = (name, callback) => docListeners.set(name, callback);
+  f.documentRef.removeEventListener = (name, callback) => {
+    if (docListeners.get(name) === callback) docListeners.delete(name);
+  };
+  await f.app.start();
+  f.app.state.panes[0].token = 'agy-1';
+
+  f.windowListeners.get('resize')();
+  assert.deepEqual(f.calls.resizeCalls.at(-1), { tokens: ['agy-1'], options: { debounce: true } });
+
+  const divider = f.elements.get('sidebar-divider');
+  divider.listeners.get('pointerdown')({ button: 0, pointerId: 5, clientX: 240, preventDefault() {} });
+  assert.deepEqual(f.calls.resizeHolds.at(-1), { key: 'sidebar-divider', active: true, options: undefined });
+  docListeners.get('pointermove')({ pointerId: 5, clientX: 300, preventDefault() {} });
+  assert.equal(f.calls.resizeCalls.length, 1);
+
+  docListeners.get('pointerup')({ pointerId: 5 });
+  assert.deepEqual(f.calls.resizeHolds.at(-1), { key: 'sidebar-divider', active: false, options: { flush: false } });
+  assert.deepEqual(f.calls.resizeCalls.at(-1), { tokens: ['agy-1'], options: undefined });
+
+  f.app.controllers.workspace.setSidebarCollapsed(true);
+  assert.deepEqual(f.calls.resizeCalls.at(-1), { tokens: ['agy-1'], options: undefined });
+
+  f.app.stop();
+  assert.equal(f.calls.resizeCancels, 1);
 });

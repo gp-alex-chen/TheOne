@@ -95,6 +95,7 @@ export function createPaneController(deps) {
     terminalRoot,
     statusBar,
     documentRef = typeof document === 'undefined' ? null : document,
+    windowRef = null,
     storageRef = null,
     el,
     setStatus,
@@ -114,7 +115,10 @@ export function createPaneController(deps) {
   let layoutSwitching = false;
   let layoutFramePending = false;
   let resizeFramePending = false;
+  let resizeObserverEpoch = 0;
   let geometryFramePending = false;
+  let geometryResizeDebounce = false;
+  let frameEpoch = 0;
   let dividerDrag = null;
   let sessionDrag = null;
   const resizeTargets = new Set();
@@ -144,7 +148,7 @@ export function createPaneController(deps) {
 
   const resizeObserver = typeof ResizeObserverCtor === 'function'
     ? new ResizeObserverCtor((entries) => {
-      if (layoutSwitching) return;
+      if (layoutSwitching || dividerDrag) return;
       for (const entry of entries) {
         const paneId = entry.target?.dataset?.paneId;
         const pane = paneById(state, paneId);
@@ -152,11 +156,15 @@ export function createPaneController(deps) {
       }
       if (resizeFramePending || !resizeTargets.size) return;
       resizeFramePending = true;
+      const epoch = frameEpoch;
+      const observerEpoch = resizeObserverEpoch;
       requestFrame(() => {
+        if (epoch !== frameEpoch || observerEpoch !== resizeObserverEpoch) return;
         resizeFramePending = false;
         const tokens = [...resizeTargets];
         resizeTargets.clear();
-        terminalController.resizeVisible?.(tokens);
+        if (layoutSwitching || dividerDrag || !tokens.length) return;
+        terminalController.resizeVisible?.(tokens, { debounce: true });
       });
     })
     : null;
@@ -220,12 +228,21 @@ export function createPaneController(deps) {
     writeStorage(storageRef, SPLIT_STORAGE_KEY, JSON.stringify(persistedSplitRatios(splitRatios)));
   }
 
-  function scheduleGeometryResize() {
-    if (geometryFramePending) return;
+  function scheduleGeometryResize(options = {}) {
+    const debounce = Boolean(options?.debounce);
+    if (geometryFramePending) {
+      if (!debounce) geometryResizeDebounce = false;
+      return;
+    }
     geometryFramePending = true;
+    geometryResizeDebounce = debounce;
+    const epoch = frameEpoch;
     requestFrame(() => {
+      if (epoch !== frameEpoch) return;
+      const useDebounce = geometryResizeDebounce;
       geometryFramePending = false;
-      resizeVisible();
+      geometryResizeDebounce = false;
+      resizeVisible(useDebounce ? { debounce: true } : undefined);
     });
   }
 
@@ -237,8 +254,14 @@ export function createPaneController(deps) {
     splitRatios[mode][axis] = splitPair({ first });
     view.setSplitRatios(splitRatios[mode]);
     if (options.persist !== false) persistSplitRatios();
-    if (options.resize !== false) scheduleGeometryResize();
+    if (options.resize !== false) scheduleGeometryResize(options);
     return first;
+  }
+
+  const dragWindow = () => windowRef || documentRef?.defaultView || null;
+
+  function handleDividerDragBlur() {
+    finishDividerDrag();
   }
 
   function startDividerDrag(axis, event = {}) {
@@ -257,7 +280,9 @@ export function createPaneController(deps) {
     if (!Number.isFinite(dimension) || dimension <= SPLIT_DIVIDER_TRACK_SIZE
       || !Number.isFinite(point)) return;
 
+    finishDividerDrag({}, { flush: false });
     const divider = view.divider(axis);
+    const target = event.currentTarget || divider;
     dividerDrag = {
       axis,
       mode,
@@ -265,11 +290,16 @@ export function createPaneController(deps) {
       startPoint: point,
       startRatio: splitRatios[mode][axis].first,
       availableSize: dimension - SPLIT_DIVIDER_TRACK_SIZE,
-      target: event.currentTarget || divider,
+      target,
     };
+    terminalController.setResizeHold?.('pane-divider', true);
     event.preventDefault?.();
-    event.currentTarget?.setPointerCapture?.(event.pointerId);
+    if (event.pointerId !== undefined) {
+      try { target?.setPointerCapture?.(event.pointerId); } catch { /* ignore */ }
+    }
     view.setDividerDragging?.(axis, true);
+    target?.addEventListener?.('lostpointercapture', finishDividerDrag);
+    dragWindow()?.addEventListener?.('blur', handleDividerDragBlur);
     documentRef.addEventListener?.('pointermove', onDividerPointerMove);
     documentRef.addEventListener?.('pointerup', finishDividerDrag);
     documentRef.addEventListener?.('pointercancel', finishDividerDrag);
@@ -283,24 +313,34 @@ export function createPaneController(deps) {
 
   function onDividerPointerMove(event = {}) {
     if (!pointerBelongsToDividerDrag(event)) return;
+    if (typeof event.buttons === 'number' && (event.buttons & 1) === 0) {
+      finishDividerDrag(event);
+      return;
+    }
     const point = dividerDrag.axis === 'vertical' ? event.clientX : event.clientY;
     if (!Number.isFinite(point)) return;
     const next = dividerDrag.startRatio
       + (point - dividerDrag.startPoint) / dividerDrag.availableSize;
-    setSplitRatio(dividerDrag.axis, next, { persist: false });
+    setSplitRatio(dividerDrag.axis, next, { persist: false, resize: false });
     event.preventDefault?.();
   }
 
-  function finishDividerDrag(event = {}) {
+  function finishDividerDrag(event = {}, options = {}) {
     if (!dividerDrag || (event.type && !pointerBelongsToDividerDrag(event))) return;
     const current = dividerDrag;
-    current.target?.releasePointerCapture?.(current.pointerId);
+    dividerDrag = null;
+    if (current.pointerId !== undefined) {
+      try { current.target?.releasePointerCapture?.(current.pointerId); } catch { /* ignore */ }
+    }
+    current.target?.removeEventListener?.('lostpointercapture', finishDividerDrag);
+    dragWindow()?.removeEventListener?.('blur', handleDividerDragBlur);
     view.setDividerDragging?.(current.axis, false);
     documentRef.removeEventListener?.('pointermove', onDividerPointerMove);
     documentRef.removeEventListener?.('pointerup', finishDividerDrag);
     documentRef.removeEventListener?.('pointercancel', finishDividerDrag);
     persistSplitRatios();
-    dividerDrag = null;
+    terminalController.setResizeHold?.('pane-divider', false, { flush: false });
+    if (options.flush !== false) resizeVisible();
   }
 
   function handleDividerKeydown(axis, event = {}) {
@@ -318,7 +358,7 @@ export function createPaneController(deps) {
     else if (axis === 'horizontal' && key === 'ArrowDown') next = current + step;
     if (next === null) return;
     event.preventDefault?.();
-    setSplitRatio(axis, next);
+    setSplitRatio(axis, next, { debounce: true });
   }
 
   function syncView() {
@@ -568,7 +608,9 @@ export function createPaneController(deps) {
     focusFirstAssigned(options.focusOptions || { focus: false, resize: false });
     if (!layoutFramePending) {
       layoutFramePending = true;
+      const epoch = frameEpoch;
       requestFrame(() => {
+        if (epoch !== frameEpoch) return;
         layoutFramePending = false;
         layoutSwitching = false;
         resizeVisible();
@@ -594,8 +636,15 @@ export function createPaneController(deps) {
     syncView();
   }
 
-  function resizeVisible() {
-    terminalController.resizeVisible?.(visibleIds().map((id) => paneById(state, id)?.token).filter(Boolean));
+  function resizeVisible(options) {
+    if (!options?.debounce) {
+      resizeObserverEpoch += 1;
+      resizeFramePending = false;
+      resizeTargets.clear();
+    }
+    const tokens = visibleIds().map((id) => paneById(state, id)?.token).filter(Boolean);
+    if (options) terminalController.resizeVisible?.(tokens, options);
+    else terminalController.resizeVisible?.(tokens);
   }
 
   function handleTerminalExit(token) {
@@ -635,12 +684,17 @@ export function createPaneController(deps) {
     finishSessionDrag();
     if (!started) return;
     started = false;
-    finishDividerDrag();
+    frameEpoch += 1;
+    resizeObserverEpoch += 1;
+    layoutFramePending = false;
+    layoutSwitching = false;
+    finishDividerDrag({}, { flush: false });
     view.stop();
     resizeObserver?.disconnect?.();
     resizeTargets.clear();
     resizeFramePending = false;
     geometryFramePending = false;
+    geometryResizeDebounce = false;
   }
 
   syncView();

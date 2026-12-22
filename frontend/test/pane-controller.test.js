@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createPaneController } from '../src/panes/controller.js';
+import { createWorkspaceController } from '../src/workspace/controller.js';
+import { createTerminalController } from '../src/terminal/controller.js';
+import { createTermOptions, THEMES } from '../src/themes/catalog.js';
 import { createAppState } from '../src/state/app-state.js';
 
 class FakeClassList {
@@ -99,6 +102,8 @@ function makeFixture(options = {}) {
   const disposes = [];
   const focuses = [];
   const resizes = [];
+  const resizeCalls = [];
+  const resizeHolds = [];
   const statuses = [];
   const changes = [];
   const terminalController = {
@@ -106,7 +111,11 @@ function makeFixture(options = {}) {
     unmountSession(token, pool) { unmounts.push([token, pool]); },
     disposeSession(token) { disposes.push(token); state.terminals.delete(token); },
     focusSession(token, options) { focuses.push([token, options]); },
-    resizeVisible(tokens) { resizes.push(tokens); },
+    resizeVisible(tokens, options) {
+      resizes.push(tokens);
+      resizeCalls.push({ tokens, options });
+    },
+    setResizeHold(key, active, options) { resizeHolds.push({ key, active, options }); },
   };
   const controller = createPaneController({
     state,
@@ -144,6 +153,8 @@ function makeFixture(options = {}) {
     disposes,
     focuses,
     resizes,
+    resizeCalls,
+    resizeHolds,
     statuses,
     changes,
     storageValues,
@@ -333,10 +344,11 @@ test('split layouts expose only the divider orientation they need', () => {
   assert.equal(horizontal.hidden, false);
 });
 
-test('pointer dragging adjusts a vertical divider, persists it, and resizes visible terminals', () => {
+test('pointer dragging adjusts a vertical divider, holds resize mid-drag, persists and resizes once on release', () => {
   const fixture = makeFixture();
   fixture.controller.setLayout('split-cols-2');
   fixture.flushFrame();
+  const resizesBeforeDrag = fixture.resizeCalls.length;
   const divider = fixture.controller.view.divider('vertical');
   let prevented = false;
 
@@ -351,6 +363,7 @@ test('pointer dragging adjusts a vertical divider, persists it, and resizes visi
   });
   assert.equal(prevented, true);
   assert.equal(fixture.terminalRoot.classList.contains('is-resizing'), true);
+  assert.deepEqual(fixture.resizeHolds.at(-1), { key: 'pane-divider', active: true, options: undefined });
 
   fixture.documentRef.dispatchEvent({
     type: 'pointermove',
@@ -363,12 +376,17 @@ test('pointer dragging adjusts a vertical divider, persists it, and resizes visi
     fixture.terminalRoot.style.getPropertyValue('--terminal-split-columns-first'),
   );
   assert.ok(ratio > 0.7 && ratio < 0.73, ratio);
-  assert.equal(fixture.frames.length, 1);
+  // Mid-drag pointer moves and ResizeObserver notifications must not resize PTYs before pointerup.
+  const pane0Body = fixture.controller.view.paneBody('pane-0');
+  fixture.observer().callback([{ target: pane0Body }]);
+  assert.equal(fixture.frames.length, 0);
+  assert.equal(fixture.resizeCalls.length, resizesBeforeDrag);
 
-  fixture.flushFrame();
-  assert.deepEqual(fixture.resizes.at(-1), ['a', 'b']);
   fixture.documentRef.dispatchEvent({ type: 'pointerup', pointerId: 7 });
   assert.equal(fixture.terminalRoot.classList.contains('is-resizing'), false);
+  assert.deepEqual(fixture.resizeHolds.at(-1), { key: 'pane-divider', active: false, options: { flush: false } });
+  assert.equal(fixture.resizeCalls.length, resizesBeforeDrag + 1);
+  assert.deepEqual(fixture.resizeCalls.at(-1), { tokens: ['a', 'b'], options: undefined });
 
   const persisted = JSON.parse(fixture.storageValues.get('terminal-layout-split-ratios'));
   assert.deepEqual(persisted['split-cols-2'].vertical, { first: ratio });
@@ -867,4 +885,386 @@ test('abnormal terminal exit reports detailed status and clearing disposes the e
 
   fixture.controller.clearPane('pane-0');
   assert.deepEqual(fixture.disposes, ['a']);
+});
+
+test('resize observer and keyboard divider steps debounce terminal resizes and stop cancels active drag cleanly', () => {
+  const fixture = makeFixture();
+  fixture.controller.initialize();
+  fixture.controller.setLayout('split-cols-2');
+  fixture.flushFrame();
+  fixture.controller.start();
+
+  const pane0Body = fixture.controller.view.paneBody('pane-0');
+  fixture.observer().callback([{ target: pane0Body }]);
+  fixture.flushFrame();
+  assert.deepEqual(fixture.resizeCalls.at(-1), { tokens: ['a'], options: { debounce: true } });
+
+  const divider = fixture.controller.view.divider('vertical');
+  divider.dispatchEvent({ type: 'keydown', key: 'ArrowRight', shiftKey: false, preventDefault() {} });
+  fixture.flushFrame();
+  assert.deepEqual(fixture.resizeCalls.at(-1), { tokens: ['a', 'b'], options: { debounce: true } });
+
+  // Active divider drag cancelled by stop() releases hold without issuing a stray resize.
+  const countBeforeStop = fixture.resizeCalls.length;
+  divider.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 9, clientX: 50, currentTarget: divider });
+  fixture.observer().callback([{ target: pane0Body }]);
+  fixture.controller.stop();
+  while (fixture.frames.length) fixture.flushFrame();
+  assert.equal(fixture.resizeCalls.length, countBeforeStop);
+  assert.deepEqual(fixture.resizeHolds.at(-1), { key: 'pane-divider', active: false, options: { flush: false } });
+});
+
+test('pane divider recovers on lostpointercapture, blur, and buttons=0 while immediate resize and stop cancel stale observer/layout frames', () => {
+  const fixture = makeFixture();
+  const windowListeners = new Map();
+  fixture.documentRef.defaultView = {
+    getComputedStyle: () => ({ paddingLeft: '4px', paddingRight: '4px', paddingTop: '4px', paddingBottom: '4px' }),
+    addEventListener: (name, cb) => windowListeners.set(name, cb),
+    removeEventListener: (name, cb) => { if (windowListeners.get(name) === cb) windowListeners.delete(name); },
+  };
+  fixture.controller.initialize();
+  fixture.controller.setLayout('split-cols-2');
+  fixture.flushFrame();
+  fixture.controller.start();
+
+  const pane0Body = fixture.controller.view.paneBody('pane-0');
+  const divider = fixture.controller.view.divider('vertical');
+  let throwRelease = false;
+  divider.setPointerCapture = () => {};
+  divider.releasePointerCapture = () => { if (throwRelease) throw new Error('already lost'); };
+
+  // 1. Queued ResizeObserver frame is cancelled when immediate resizeVisible runs before the frame fires.
+  const beforeImmediate = fixture.resizeCalls.length;
+  fixture.observer().callback([{ target: pane0Body }]);
+  assert.equal(fixture.frames.length, 1);
+  fixture.controller.resizeVisible();
+  assert.equal(fixture.resizeCalls.length, beforeImmediate + 1);
+  fixture.flushFrame();
+  assert.equal(fixture.resizeCalls.length, beforeImmediate + 1, 'stale observer frame must not fire after immediate resize');
+
+  // 2. Divider recovers from lostpointercapture even if releasePointerCapture throws.
+  throwRelease = true;
+  const beforeLost = fixture.resizeCalls.length;
+  divider.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 21, clientX: 50, currentTarget: divider });
+  divider.dispatchEvent({ type: 'lostpointercapture', pointerId: 21 });
+  assert.equal(fixture.terminalRoot.classList.contains('is-resizing'), false);
+  assert.equal(fixture.resizeCalls.length, beforeLost + 1);
+  assert.deepEqual(fixture.resizeHolds.at(-1), { key: 'pane-divider', active: false, options: { flush: false } });
+  assert.equal(windowListeners.size, 0);
+
+  // 3. Divider recovers from window blur and pointermove with buttons === 0.
+  const beforeBlur = fixture.resizeCalls.length;
+  divider.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 22, clientX: 50, currentTarget: divider });
+  windowListeners.get('blur')();
+  assert.equal(fixture.resizeCalls.length, beforeBlur + 1);
+  assert.equal(fixture.terminalRoot.classList.contains('is-resizing'), false);
+
+  const beforeButtonsZero = fixture.resizeCalls.length;
+  divider.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 23, clientX: 50, currentTarget: divider });
+  fixture.documentRef.dispatchEvent({ type: 'pointermove', pointerId: 99, clientX: 60, buttons: 0 });
+  assert.equal(fixture.terminalRoot.classList.contains('is-resizing'), true);
+  fixture.documentRef.dispatchEvent({ type: 'pointermove', pointerId: 23, clientX: 60, buttons: 0 });
+  assert.equal(fixture.terminalRoot.classList.contains('is-resizing'), false);
+  assert.equal(fixture.resizeCalls.length, beforeButtonsZero + 1);
+
+  // 4. Layout frame queued before stop() never fires after stop(), and restart still works cleanly.
+  const beforeLayoutStop = fixture.resizeCalls.length;
+  fixture.controller.setLayout('grid-2x2');
+  assert.equal(fixture.frames.length, 1);
+  fixture.controller.stop();
+  fixture.flushFrame();
+  assert.equal(fixture.resizeCalls.length, beforeLayoutStop, 'layout frame queued before stop must stay silent');
+
+  fixture.controller.start();
+  fixture.controller.setLayout('split-cols-2');
+  fixture.flushFrame();
+  assert.equal(fixture.resizeCalls.length, beforeLayoutStop + 1, 'layout resize works again after restart');
+  fixture.controller.stop();
+});
+
+test('combined workspace + pane + terminal flow prevents duplicate fits on late observer, recovers dropped pointerup, and holds across focus/overlap', () => {
+  const state = createAppState();
+  const docListeners = new Map();
+  const documentRef = new FakeNode('document');
+  documentRef.addEventListener = (name, cb) => {
+    let set = docListeners.get(name);
+    if (!set) { set = new Set(); docListeners.set(name, set); }
+    set.add(cb);
+  };
+  documentRef.removeEventListener = (name, cb) => { docListeners.get(name)?.delete(cb); };
+  documentRef.dispatchEvent = (event) => {
+    for (const cb of [...(docListeners.get(event.type) || [])]) cb(event);
+  };
+  const windowListeners = new Map();
+  const windowRef = {
+    devicePixelRatio: 1,
+    addEventListener: (name, cb) => {
+      let set = windowListeners.get(name);
+      if (!set) { set = new Set(); windowListeners.set(name, set); }
+      set.add(cb);
+    },
+    removeEventListener: (name, cb) => { windowListeners.get(name)?.delete(cb); },
+    dispatchEvent: (event) => {
+      for (const cb of [...(windowListeners.get(event.type) || [])]) cb(event);
+    },
+  };
+  documentRef.defaultView = windowRef;
+  documentRef.documentElement = new FakeNode('html');
+  documentRef.createElement = (tag) => new FakeNode(tag);
+
+  const nodes = Object.fromEntries([
+    'app', 'sidebar', 'sidebar-divider', 'btn-sidebar-toggle',
+    'workspace-toolbar', 'window-controls', 'btn-window-minimize', 'btn-window-maximize', 'btn-window-close',
+    'workspace-project', 'workspace-directory', 'workspace-summary', 'status-message',
+  ].map((id) => [id, new FakeNode('div')]));
+  const terminalRoot = new FakeNode('main');
+  terminalRoot.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 620 });
+
+  const frames = [];
+  const timers = new Map();
+  let nextTimerId = 0;
+  const termResizes = [];
+  let windowWidth = 1280;
+  let sidebarWidthPx = 242;
+  let sidebarCollapsed = false;
+  let splitRatio = 0.5;
+  const hostWidthFor = (token) => {
+    const avail = windowWidth - (sidebarCollapsed ? 0 : sidebarWidthPx + 5) - 36;
+    if (state.layoutMode === 'split-cols-2') {
+      return Math.round(token === 'a' ? avail * splitRatio : avail * (1 - splitRatio));
+    }
+    return avail;
+  };
+
+  class RealishTerm {
+    constructor(opts) { this.options = { ...opts }; this.cols = 80; this.rows = 24; }
+    loadAddon(addon) { addon.term = this; }
+    open() {}
+    resize(cols, rows) { this.cols = cols; this.rows = rows; this.resizeHandler?.(); }
+    onData() {}
+    onResize(fn) { this.resizeHandler = fn; }
+    attachCustomKeyEventHandler() {}
+    focus() { this.focused = true; }
+    dispose() {}
+  }
+
+  // Exact xterm 5.5.0 DomRenderer + FitAddon 0.10.0 rounding behavior (952px -> 116 -> 115 on second fit).
+  class RealishFit {
+    constructor() { this.fitCalls = 0; this.cellWidth = 8.203125; this.cellHeight = 20; }
+    proposeDimensions() {
+      const w = this.host?.getBoundingClientRect?.().width || 0;
+      const h = this.host?.getBoundingClientRect?.().height || 0;
+      if (w <= 0 || h <= 0) return undefined;
+      return { cols: Math.max(2, Math.floor(w / this.cellWidth)), rows: Math.max(1, Math.floor(h / this.cellHeight)) };
+    }
+    fit() {
+      this.fitCalls += 1;
+      const dims = this.proposeDimensions();
+      if (!dims || !this.term) return;
+      if (this.term.cols !== dims.cols || this.term.rows !== dims.rows) {
+        this.term.resize(dims.cols, dims.rows);
+        this.cellWidth = Math.round(dims.cols * 8.203125) / dims.cols;
+      }
+    }
+  }
+
+  let currentHostToken = 'a';
+  const terminalController = createTerminalController({
+    state,
+    backend: {
+      TermWrite() {},
+      TermResize: (token, cols, rows) => termResizes.push({ token, cols, rows }),
+      TermKill() {},
+    },
+    TerminalCtor: RealishTerm,
+    FitAddonCtor: RealishFit,
+    termOptions: createTermOptions(),
+    themes: THEMES,
+    documentRef,
+    hostFactory: () => {
+      const tok = currentHostToken;
+      const host = new FakeNode('div');
+      host.getBoundingClientRect = () => ({ width: hostWidthFor(tok), height: 620 });
+      return host;
+    },
+    appendHost() {},
+    requestFrame: (cb) => { frames.push(cb); return frames.length; },
+    resizeDebounceMs: 160,
+    setTimeoutFn: (cb, delay) => { const id = ++nextTimerId; timers.set(id, { cb, delay }); return id; },
+    clearTimeoutFn: (id) => { timers.delete(id); },
+  });
+
+  const paneController = createPaneController({
+    state,
+    terminalController,
+    terminalRoot,
+    statusBar: nodes['workspace-toolbar'],
+    documentRef,
+    windowRef,
+    el: (tag, className, text) => {
+      const node = new FakeNode(tag);
+      node.className = className || '';
+      node.textContent = text || '';
+      return node;
+    },
+    requestFrame: (cb) => { frames.push(cb); return frames.length; },
+    ResizeObserverCtor: FakeResizeObserver,
+  });
+
+  const workspaceController = createWorkspaceController({
+    state,
+    nodes,
+    documentRef,
+    windowRef,
+    runtime: {},
+    onResize: (options) => paneController.resizeVisible(options),
+    onResizeHold: (active, options) => terminalController.setResizeHold('sidebar-divider', active, options),
+    setTimeoutFn: (cb, delay) => { const id = ++nextTimerId; timers.set(id, { cb, delay }); return id; },
+    clearTimeoutFn: (id) => { timers.delete(id); },
+  });
+
+  // Track sidebar width / collapsed state from rendered DOM so hostWidthFor stays live.
+  const origSetProp = nodes.app.style.setProperty;
+  nodes.app.style.setProperty = (k, v) => {
+    origSetProp(k, v);
+    if (k === '--sidebar-width') sidebarWidthPx = parseInt(v, 10);
+  };
+  const origSplitProp = terminalRoot.style.setProperty;
+  terminalRoot.style.setProperty = (k, v) => {
+    origSplitProp(k, v);
+    if (k === '--terminal-split-columns-first') splitRatio = parseFloat(v);
+  };
+
+  workspaceController.initialize();
+  workspaceController.start();
+  paneController.initialize();
+  paneController.start();
+
+  currentHostToken = 'a';
+  const sessionA = terminalController.openTab('a', 'AGY A');
+  paneController.showSession('a', { paneId: 'pane-0' });
+  sessionA.fit.host = sessionA.host;
+  const flushFrames = () => { while (frames.length) frames.shift()?.(); };
+  const flushTimers = () => {
+    for (const [id, entry] of [...timers.entries()]) {
+      timers.delete(id);
+      entry.cb();
+    }
+  };
+  flushFrames();
+  flushTimers();
+  assert.equal(sessionA.term.cols, 121);
+
+  const observer = FakeResizeObserver.instances.at(-1);
+  const pane0Body = paneController.view.paneBody('pane-0');
+  const sidebarDivider = nodes['sidebar-divider'];
+
+  // Scenario 1: Same-frame final drag move + pointerup (952px host) followed by late ResizeObserver.
+  const fits0 = sessionA.fit.fitCalls;
+  const resizes0 = termResizes.length;
+  sidebarDivider.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 1, clientX: 242, currentTarget: sidebarDivider, preventDefault() {} });
+  documentRef.dispatchEvent({ type: 'pointermove', pointerId: 1, clientX: 255, buttons: 1, preventDefault() {} });
+  observer.callback([{ target: pane0Body }]);
+  flushFrames();
+  documentRef.dispatchEvent({ type: 'pointermove', pointerId: 1, clientX: 287, buttons: 1, preventDefault() {} });
+  assert.equal(hostWidthFor('a'), 952);
+  assert.equal(sessionA.fit.fitCalls, fits0);
+  assert.equal(termResizes.length, resizes0);
+  documentRef.dispatchEvent({ type: 'pointerup', pointerId: 1 });
+  assert.equal(sessionA.fit.fitCalls, fits0 + 1);
+  assert.equal(termResizes.length, resizes0 + 1);
+  assert.deepEqual(termResizes.at(-1), { token: 'a', cols: 116, rows: 31 });
+
+  // Late ResizeObserver arrives 1ms later reporting the same 952px host -> must NOT drift to 115!
+  observer.callback([{ target: pane0Body }]);
+  flushFrames();
+  flushTimers();
+  assert.equal(sessionA.fit.fitCalls, fits0 + 1);
+  assert.equal(termResizes.length, resizes0 + 1);
+  assert.equal(sessionA.term.cols, 116);
+
+  // Scenario 2: Observer frame queued BEFORE release is cancelled on release.
+  const fits1 = sessionA.fit.fitCalls;
+  const resizes1 = termResizes.length;
+  sidebarDivider.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 2, clientX: 287, currentTarget: sidebarDivider, preventDefault() {} });
+  documentRef.dispatchEvent({ type: 'pointermove', pointerId: 2, clientX: 300, buttons: 1, preventDefault() {} });
+  observer.callback([{ target: pane0Body }]); // queued frame
+  documentRef.dispatchEvent({ type: 'pointerup', pointerId: 2 });
+  flushFrames();
+  flushTimers();
+  assert.equal(sessionA.fit.fitCalls, fits1 + 1);
+  assert.equal(termResizes.length, resizes1 + 1);
+
+  // Scenario 3: Collapse -> expand back to 287px (952px host) + late observer + next real window resize.
+  workspaceController.setWidth(287);
+  sidebarCollapsed = true;
+  workspaceController.setSidebarCollapsed(true);
+  sidebarCollapsed = false;
+  const fitsExpand = sessionA.fit.fitCalls;
+  const resizesExpand = termResizes.length;
+  workspaceController.setSidebarCollapsed(false);
+  assert.equal(hostWidthFor('a'), 952);
+  assert.equal(sessionA.fit.fitCalls, fitsExpand + 1);
+  assert.equal(termResizes.length, resizesExpand + 1);
+  assert.equal(termResizes.at(-1).cols, 116);
+  observer.callback([{ target: pane0Body }]);
+  flushFrames();
+  flushTimers();
+  assert.equal(sessionA.fit.fitCalls, fitsExpand + 1);
+  assert.equal(termResizes.length, resizesExpand + 1);
+
+  // Next real width change after expand still fits once after debounce.
+  windowWidth = 1180;
+  paneController.resizeVisible({ debounce: true });
+  observer.callback([{ target: pane0Body }]);
+  flushFrames();
+  flushTimers();
+  assert.equal(sessionA.fit.fitCalls, fitsExpand + 2);
+  assert.equal(termResizes.length, resizesExpand + 2);
+
+  // Scenario 4: Dropped pointerup recovered by blur/buttons=0 so later window resize is not blocked.
+  windowWidth = 1280;
+  sidebarDivider.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 3, clientX: 287, currentTarget: sidebarDivider, preventDefault() {} });
+  documentRef.dispatchEvent({ type: 'pointermove', pointerId: 3, clientX: 310, buttons: 1, preventDefault() {} });
+  windowRef.dispatchEvent({ type: 'blur' }); // pointerup never arrived
+  const resizesAfterBlur = termResizes.length;
+  windowWidth = 1100;
+  paneController.resizeVisible({ debounce: true });
+  flushTimers();
+  assert.equal(termResizes.length, resizesAfterBlur + 1, 'window resize must work after blur recovery');
+
+  // Scenario 5: Alt+1 focus switch and overlapping pane+sidebar drags cannot bypass active hold.
+  currentHostToken = 'b';
+  const sessionB = terminalController.openTab('b', 'AGY B');
+  paneController.setLayout('split-cols-2');
+  paneController.showSession('b', { paneId: 'pane-1' });
+  sessionB.fit.host = sessionB.host;
+  flushFrames();
+  flushTimers();
+  const paneDivider = paneController.view.divider('vertical');
+  const fitsABefore = sessionA.fit.fitCalls;
+  const fitsBBefore = sessionB.fit.fitCalls;
+  const resizesBeforeOverlap = termResizes.length;
+
+  sidebarDivider.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 4, clientX: 310, currentTarget: sidebarDivider, preventDefault() {} });
+  documentRef.dispatchEvent({ type: 'pointermove', pointerId: 4, clientX: 260, buttons: 1, preventDefault() {} });
+  paneController.focusPane('pane-0');
+  assert.equal(state.activeToken, 'a');
+  assert.equal(sessionA.fit.fitCalls, fitsABefore, 'focus switch during drag must not fit early');
+
+  paneDivider.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 5, clientX: 500, currentTarget: paneDivider, preventDefault() {} });
+  documentRef.dispatchEvent({ type: 'pointermove', pointerId: 5, clientX: 620, buttons: 1, preventDefault() {} });
+  documentRef.dispatchEvent({ type: 'pointerup', pointerId: 5 }); // sidebar drag still held!
+  assert.equal(sessionA.fit.fitCalls, fitsABefore);
+  assert.equal(sessionB.fit.fitCalls, fitsBBefore);
+  assert.equal(termResizes.length, resizesBeforeOverlap);
+
+  documentRef.dispatchEvent({ type: 'pointerup', pointerId: 4 }); // final hold released!
+  assert.equal(sessionA.fit.fitCalls, fitsABefore + 1);
+  assert.equal(sessionB.fit.fitCalls, fitsBBefore + 1);
+  assert.equal(termResizes.length, resizesBeforeOverlap + 2);
+
+  workspaceController.stop();
+  paneController.stop();
+  terminalController.cancelPendingResize();
 });

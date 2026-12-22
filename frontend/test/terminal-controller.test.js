@@ -1350,3 +1350,264 @@ test('exited terminal blocks Ctrl+Enter, paste, onData, and TermResize while kee
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(copied, ['fatal error 0xC0000005']);
 });
+
+test('debounced resize coalesces continuous events, respects drag holds, and cleans up on unmount/exit/cancel', () => {
+  const state = createAppState();
+  const resizes = [];
+  const timers = new Map();
+  let nextTimerId = 0;
+  let desiredSize = { cols: 80, rows: 24 };
+  class DynamicFit {
+    constructor() { this.fitCalls = 0; }
+    fit() {
+      this.fitCalls += 1;
+      if (this.term) this.term.resize(desiredSize.cols, desiredSize.rows);
+    }
+  }
+  const controller = createTerminalController({
+    state,
+    backend: {
+      TermWrite() {},
+      TermResize: (token, cols, rows) => resizes.push({ token, cols, rows }),
+      TermKill() {},
+    },
+    TerminalCtor: FakeTerm,
+    FitAddonCtor: DynamicFit,
+    termOptions: createTermOptions(),
+    themes: THEMES,
+    documentRef: { documentElement: { style: { setProperty() {} } } },
+    hostFactory: () => new FakeHost(),
+    appendHost() {},
+    resizeDebounceMs: 160,
+    setTimeoutFn: (callback, delay) => {
+      const id = ++nextTimerId;
+      timers.set(id, { callback, delay });
+      return id;
+    },
+    clearTimeoutFn: (id) => { timers.delete(id); },
+  });
+
+  const session = controller.openTab('agy-1', 'AGY');
+  controller.mountSession('agy-1', new FakeHost(), { fit: false });
+  controller.focusSession('agy-1');
+  assert.deepEqual(resizes, [{ token: 'agy-1', cols: 80, rows: 24 }]);
+  const initialFits = session.fit.fitCalls;
+
+  // Rapid continuous window-resize triggers coalesce into one trailing fit + TermResize.
+  desiredSize = { cols: 92, rows: 24 };
+  controller.resizeVisible(['agy-1'], { debounce: true });
+  desiredSize = { cols: 104, rows: 26 };
+  controller.resizeVisible(['agy-1'], { debounce: true });
+  desiredSize = { cols: 118, rows: 28 };
+  controller.resizeVisible(['agy-1'], { debounce: true });
+  assert.equal(timers.size, 1);
+  assert.equal([...timers.values()][0].delay, 160);
+  assert.equal(session.fit.fitCalls, initialFits);
+  assert.equal(resizes.length, 1);
+
+  const [timerId, entry] = timers.entries().next().value;
+  timers.delete(timerId);
+  entry.callback();
+  assert.equal(session.fit.fitCalls, initialFits + 1);
+  assert.deepEqual(resizes.at(-1), { token: 'agy-1', cols: 118, rows: 28 });
+
+  // Active resize hold suppresses timers until released.
+  desiredSize = { cols: 130, rows: 28 };
+  controller.setResizeHold('sidebar-divider', true);
+  controller.resizeVisible(['agy-1'], { debounce: true });
+  assert.equal(timers.size, 0);
+  assert.equal(resizes.length, 2);
+  controller.setResizeHold('sidebar-divider', false);
+  assert.deepEqual(resizes.at(-1), { token: 'agy-1', cols: 130, rows: 28 });
+
+  // Immediate resize clears a pending debounced timer for the same token.
+  desiredSize = { cols: 140, rows: 28 };
+  controller.resizeVisible(['agy-1'], { debounce: true });
+  assert.equal(timers.size, 1);
+  controller.resizeVisible(['agy-1']);
+  assert.equal(timers.size, 0);
+  assert.deepEqual(resizes.at(-1), { token: 'agy-1', cols: 140, rows: 28 });
+
+  // Unmount, exit, and cancelPendingResize drop pending timers safely.
+  desiredSize = { cols: 150, rows: 28 };
+  controller.resizeVisible(['agy-1'], { debounce: true });
+  assert.equal(timers.size, 1);
+  controller.unmountSession('agy-1', new FakeHost());
+  assert.equal(timers.size, 0);
+
+  controller.mountSession('agy-1', new FakeHost(), { fit: false });
+  controller.resizeVisible(['agy-1'], { debounce: true });
+  assert.equal(timers.size, 1);
+  controller.cancelPendingResize();
+  assert.equal(timers.size, 0);
+
+  // Exited visible terminal still runs local fit after debounce without calling TermResize.
+  const resizeCountBeforeExit = resizes.length;
+  controller.handleExit('agy-1', { code: 1, hasCode: true });
+  const fitsAfterExit = session.fit.fitCalls;
+  desiredSize = { cols: 160, rows: 30 };
+  controller.resizeVisible(['agy-1'], { debounce: true });
+  assert.equal(timers.size, 1);
+  const [exitTimerId, exitEntry] = timers.entries().next().value;
+  timers.delete(exitTimerId);
+  exitEntry.callback();
+  assert.equal(session.fit.fitCalls, fitsAfterExit + 1);
+  assert.equal(resizes.length, resizeCountBeforeExit);
+});
+
+test('host geometry dedupe prevents xterm 5.5 DomRenderer/FitAddon rounding drift, holds block focus/overlap bypasses, and cancelPendingResize stops font frames', () => {
+  const state = createAppState();
+  const resizes = [];
+  const timers = new Map();
+  const frames = [];
+  let nextTimerId = 0;
+  let hostWidth = 995;
+  const hostHeight = 620;
+  let rendererReady = true;
+
+  // Mirrors xterm 5.5.0 DomRenderer (Math.round(hostWidth) / cols) + FitAddon 0.10.0
+  // (Math.floor(hostWidth / cellWidth)), where a second fit at 952px drifts 116 -> 115.
+  class RoundingDriftFit {
+    constructor() {
+      this.fitCalls = 0;
+      this.cellWidth = 8.203125;
+      this.cellHeight = 20;
+    }
+    proposeDimensions() {
+      if (!rendererReady) return undefined;
+      return {
+        cols: Math.max(2, Math.floor(hostWidth / this.cellWidth)),
+        rows: Math.max(1, Math.floor(hostHeight / this.cellHeight)),
+      };
+    }
+    fit() {
+      this.fitCalls += 1;
+      const dims = this.proposeDimensions();
+      if (!dims || !this.term) return;
+      if (this.term.cols !== dims.cols || this.term.rows !== dims.rows) {
+        this.term.resize(dims.cols, dims.rows);
+        this.cellWidth = Math.round(dims.cols * 8.203125) / dims.cols;
+      }
+    }
+  }
+
+  class MeasurableHost extends FakeHost {
+    getBoundingClientRect() {
+      return { width: hostWidth, height: hostHeight };
+    }
+  }
+
+  const controller = createTerminalController({
+    state,
+    backend: {
+      TermWrite() {},
+      TermResize: (token, cols, rows) => resizes.push({ token, cols, rows }),
+      TermKill() {},
+    },
+    TerminalCtor: FakeTerm,
+    FitAddonCtor: RoundingDriftFit,
+    termOptions: createTermOptions(),
+    themes: THEMES,
+    documentRef: { defaultView: { devicePixelRatio: 1 }, documentElement: { style: { setProperty() {} } } },
+    hostFactory: () => new MeasurableHost(),
+    appendHost() {},
+    requestFrame: (cb) => { frames.push(cb); return frames.length; },
+    resizeDebounceMs: 160,
+    setTimeoutFn: (callback, delay) => {
+      const id = ++nextTimerId;
+      timers.set(id, { callback, delay });
+      return id;
+    },
+    clearTimeoutFn: (id) => { timers.delete(id); },
+  });
+
+  const flushTimers = () => {
+    for (const [id, entry] of [...timers.entries()]) {
+      timers.delete(id);
+      entry.callback();
+    }
+  };
+
+  const session = controller.openTab('agy-1', 'AGY');
+  controller.mountSession('agy-1', new FakeHost(), { fit: false });
+  controller.focusSession('agy-1');
+  assert.deepEqual(resizes.at(-1), { token: 'agy-1', cols: 121, rows: 31 });
+
+  // 1. Immediate sync at 952px produces 116x31; trailing debounced ResizeObserver at the
+  // same 952px host must NOT run a second fit() (which would round 952/(952/116) -> 115).
+  hostWidth = 952;
+  const fitsBeforeRelease = session.fit.fitCalls;
+  const resizesBeforeRelease = resizes.length;
+  controller.resizeVisible(['agy-1']);
+  assert.equal(session.fit.fitCalls, fitsBeforeRelease + 1);
+  assert.equal(resizes.length, resizesBeforeRelease + 1);
+  assert.deepEqual(resizes.at(-1), { token: 'agy-1', cols: 116, rows: 31 });
+
+  controller.resizeVisible(['agy-1'], { debounce: true });
+  assert.equal(timers.size, 0, 'identical host geometry must not schedule a duplicate debounce');
+  flushTimers();
+  assert.equal(session.fit.fitCalls, fitsBeforeRelease + 1);
+  assert.equal(resizes.length, resizesBeforeRelease + 1);
+
+  // 2. Subsequent real width change still debounces and resizes cleanly.
+  hostWidth = 880;
+  controller.resizeVisible(['agy-1'], { debounce: true });
+  assert.equal(timers.size, 1);
+  flushTimers();
+  assert.equal(session.fit.fitCalls, fitsBeforeRelease + 2);
+  assert.equal(resizes.length, resizesBeforeRelease + 2);
+  assert.equal(resizes.at(-1).cols, 107);
+
+  // 3. Returning to the previously fitted width before debounce fires cancels the pending fit.
+  hostWidth = 820;
+  controller.resizeVisible(['agy-1'], { debounce: true });
+  assert.equal(timers.size, 1);
+  hostWidth = 880;
+  controller.resizeVisible(['agy-1'], { debounce: true });
+  assert.equal(timers.size, 0);
+
+  // 4. Focus switch and overlapping holds cannot bypass an active hold.
+  controller.setResizeHold('sidebar-divider', true);
+  controller.setResizeHold('pane-divider', true);
+  hostWidth = 800;
+  session.term.focused = false;
+  const fitsDuringHold = session.fit.fitCalls;
+  const resizesDuringHold = resizes.length;
+  controller.focusSession('agy-1');
+  assert.equal(session.term.focused, true, 'focus still transfers immediately during drag');
+  assert.equal(session.fit.fitCalls, fitsDuringHold);
+  assert.equal(resizes.length, resizesDuringHold);
+
+  // Releasing only one of two holds + calling immediate resizeVisible must remain held.
+  controller.setResizeHold('pane-divider', false, { flush: false });
+  controller.resizeVisible(['agy-1']);
+  assert.equal(session.fit.fitCalls, fitsDuringHold);
+  assert.equal(resizes.length, resizesDuringHold);
+
+  // Releasing the final hold flushes once.
+  controller.setResizeHold('sidebar-divider', false, { flush: false });
+  controller.resizeVisible(['agy-1']);
+  assert.equal(session.fit.fitCalls, fitsDuringHold + 1);
+  assert.equal(resizes.length, resizesDuringHold + 1);
+
+  // 5. Font change invalidates cached geometry; cancelPendingResize cancels queued font frames.
+  const fitsBeforeFont = session.fit.fitCalls;
+  controller.applyFontSize(16, false);
+  assert.equal(frames.length, 1);
+  controller.cancelPendingResize();
+  frames.shift()?.();
+  assert.equal(session.fit.fitCalls, fitsBeforeFont, 'stopped font fit frame must not fire');
+
+  // 6. Unready renderer (proposeDimensions === undefined) does not poison geometry cache.
+  controller.unmountSession('agy-1', new FakeHost());
+  controller.mountSession('agy-1', new FakeHost(), { fit: false });
+  rendererReady = false;
+  hostWidth = 760;
+  controller.resizeVisible(['agy-1']);
+  const fitsWhileUnready = session.fit.fitCalls;
+  rendererReady = true;
+  controller.resizeVisible(['agy-1'], { debounce: true });
+  assert.equal(timers.size, 1);
+  flushTimers();
+  assert.equal(session.fit.fitCalls, fitsWhileUnready + 1);
+});

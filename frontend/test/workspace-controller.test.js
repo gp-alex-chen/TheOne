@@ -31,12 +31,16 @@ function fixture(storage, runtime = {}, flags) {
   const state = createAppState();
   const timers = new Map();
   let resizes = 0;
+  const resizeCalls = [];
+  const resizeHolds = [];
   let timerId = 0;
   const controller = createWorkspaceController({ state, nodes, documentRef, storage, runtime,
-    onResize: () => { resizes++; }, setTimeoutFn: cb => { timers.set(++timerId,cb); return timerId; },
+    onResize: (options) => { resizes++; resizeCalls.push(options); },
+    onResizeHold: (active, options) => resizeHolds.push({ active, options }),
+    setTimeoutFn: cb => { timers.set(++timerId,cb); return timerId; },
     clearTimeoutFn: id => timers.delete(id) });
   controller.initialize();controller.start();
-  return {controller,state,nodes,documentRef,timers,get resizes(){return resizes;}};
+  return {controller,state,nodes,documentRef,timers,resizeCalls,resizeHolds,get resizes(){return resizes;}};
 }
 
 test('window controls use native actions and toolbar double clicks ignore interactive targets', () => {
@@ -268,4 +272,86 @@ test('clicking a persistent warning status clears it immediately', () => {
   f.nodes['status-message'].emit('click');
   assert.equal(f.nodes['status-message'].textContent, '');
   assert.equal(f.nodes['status-message'].className, '');
+});
+
+test('sidebar drag suspends terminal resize until release while collapse resizes immediately and keyboard steps debounce', () => {
+  const f = fixture();
+  const divider = f.nodes['sidebar-divider'];
+
+  divider.emit('pointerdown', { button: 0, pointerId: 3, clientX: 250 });
+  assert.deepEqual(f.resizeHolds, [{ active: true, options: undefined }]);
+  f.documentRef.emit('pointermove', { pointerId: 3, clientX: 290 });
+  f.documentRef.emit('pointermove', { pointerId: 3, clientX: 320 });
+  assert.equal(f.nodes.app.styles.get('--sidebar-width'), '312px');
+  assert.equal(f.resizeCalls.length, 0, 'pointermove must not trigger terminal resize mid-drag');
+
+  f.documentRef.emit('pointerup', { pointerId: 3 });
+  assert.deepEqual(f.resizeHolds.at(-1), { active: false, options: { flush: false } });
+  assert.deepEqual(f.resizeCalls, [undefined]);
+
+  f.controller.setSidebarCollapsed(true);
+  assert.deepEqual(f.resizeCalls, [undefined, undefined]);
+  f.controller.setSidebarCollapsed(false);
+
+  divider.emit('keydown', { key: 'ArrowRight' });
+  assert.deepEqual(f.resizeCalls.at(-1), { debounce: true });
+
+  // Teardown during an active drag releases the hold without calling onResize.
+  const countBeforeStop = f.resizeCalls.length;
+  divider.emit('pointerdown', { button: 0, pointerId: 4, clientX: 260 });
+  f.controller.stop();
+  assert.equal(f.resizeCalls.length, countBeforeStop);
+  assert.deepEqual(f.resizeHolds.at(-1), { active: false, options: { flush: false } });
+});
+
+test('sidebar drag captures pointer and recovers cleanly on blur, lostpointercapture, buttons=0, and capture release errors', () => {
+  const f = fixture();
+  const divider = f.nodes['sidebar-divider'];
+  const windowListeners = new Map();
+  f.documentRef.defaultView.addEventListener = (name, cb) => windowListeners.set(name, cb);
+  f.documentRef.defaultView.removeEventListener = (name, cb) => {
+    if (windowListeners.get(name) === cb) windowListeners.delete(name);
+  };
+  const captures = [];
+  const releases = [];
+  let throwRelease = false;
+  divider.setPointerCapture = (id) => captures.push(id);
+  divider.releasePointerCapture = (id) => {
+    releases.push(id);
+    if (throwRelease) throw new Error('capture already lost');
+  };
+
+  // 1. Recovery via window blur when pointerup is dropped.
+  divider.emit('pointerdown', { button: 0, pointerId: 11, clientX: 250, currentTarget: divider });
+  assert.deepEqual(captures, [11]);
+  assert.equal(windowListeners.has('blur'), true);
+  f.documentRef.emit('pointermove', { pointerId: 11, clientX: 280, buttons: 1 });
+  assert.equal(f.resizeCalls.length, 0);
+  windowListeners.get('blur')();
+  assert.deepEqual(releases, [11]);
+  assert.equal(windowListeners.size, 0);
+  assert.equal(f.documentRef.listeners.size, 0);
+  assert.deepEqual(f.resizeHolds.at(-1), { active: false, options: { flush: false } });
+  assert.equal(f.resizeCalls.length, 1);
+
+  // 2. Recovery via pointermove with buttons === 0 (wrong pointerId must be ignored).
+  divider.emit('pointerdown', { button: 0, pointerId: 12, clientX: 280, currentTarget: divider });
+  f.documentRef.emit('pointermove', { pointerId: 99, clientX: 300, buttons: 0 });
+  assert.equal(f.resizeCalls.length, 1, 'unrelated pointer with buttons=0 must not finish drag');
+  f.documentRef.emit('pointermove', { pointerId: 12, clientX: 300, buttons: 0 });
+  assert.equal(f.resizeCalls.length, 2);
+  assert.deepEqual(f.resizeHolds.at(-1), { active: false, options: { flush: false } });
+
+  // 3. Recovery via lostpointercapture even when releasePointerCapture throws; repeated finish is idempotent.
+  throwRelease = true;
+  divider.emit('pointerdown', { button: 0, pointerId: 13, clientX: 280, currentTarget: divider });
+  divider.emit('lostpointercapture', { pointerId: 99 });
+  assert.equal(f.resizeCalls.length, 2);
+  divider.emit('lostpointercapture', { pointerId: 13 });
+  assert.equal(f.resizeCalls.length, 3);
+  assert.equal(f.documentRef.listeners.size, 0);
+  assert.equal(windowListeners.size, 0);
+  assert.deepEqual(f.resizeHolds.at(-1), { active: false, options: { flush: false } });
+  f.documentRef.emit('pointerup', { pointerId: 13 });
+  assert.equal(f.resizeCalls.length, 3, 'duplicate finish after lostpointercapture must be a no-op');
 });

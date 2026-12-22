@@ -9,6 +9,8 @@ import {
   normalizeExitInfo,
 } from './exit-status.js';
 
+const DEFAULT_RESIZE_DEBOUNCE_MS = 160;
+
 export function createTerminalController(deps) {
   const {
     state,
@@ -22,6 +24,9 @@ export function createTerminalController(deps) {
     documentRef = typeof document === 'undefined' ? null : document,
     navigatorRef = typeof navigator === 'undefined' ? null : navigator,
     storageRef = null,
+    setTimeoutFn = setTimeout,
+    clearTimeoutFn = clearTimeout,
+    resizeDebounceMs = DEFAULT_RESIZE_DEBOUNCE_MS,
     onActivate,
     onBeforeClose,
     onExit,
@@ -38,7 +43,11 @@ export function createTerminalController(deps) {
     return globalThis.setTimeout(callback, 0);
   });
   let fontFitPending = false;
+  let fitFrameEpoch = 0;
   const fontFitTargets = new Set();
+  let resizeDebounceTimer = null;
+  const deferredResizeTokens = new Set();
+  const resizeHolds = new Set();
   const launching = new Map();
   const earlyExits = new Map();
   const pathMenu = documentRef?.body && typeof backend.OpenTerminalPath === 'function'
@@ -546,6 +555,7 @@ export function createTerminalController(deps) {
   function mountSession(token, body, options = {}) {
     const session = state.terminals.get(token);
     if (!session) return null;
+    session.lastFitGeometry = null;
     if (body?.appendChild) body.appendChild(session.host);
     session.host.classList.toggle('is-mounted', true);
     session.visible = true;
@@ -555,8 +565,11 @@ export function createTerminalController(deps) {
   }
 
   function unmountSession(token, hostPool) {
+    clearDeferredResize(token);
+    fontFitTargets.delete(token);
     const session = state.terminals.get(token);
     if (!session) return;
+    session.lastFitGeometry = null;
     pathMenu?.close(session);
     session.visible = false;
     session.host.classList.toggle('is-mounted', false);
@@ -623,6 +636,131 @@ export function createTerminalController(deps) {
     return term;
   }
 
+  function measureHostGeometry(session) {
+    const host = session?.host;
+    if (!host) return null;
+    let width = NaN;
+    let height = NaN;
+    if (typeof host.getBoundingClientRect === 'function') {
+      const rect = host.getBoundingClientRect();
+      if (rect) {
+        width = Number(rect.width);
+        height = Number(rect.height);
+      }
+    }
+    if ((!Number.isFinite(width) || width <= 0) && typeof host.clientWidth === 'number') {
+      width = host.clientWidth;
+    }
+    if ((!Number.isFinite(height) || height <= 0) && typeof host.clientHeight === 'number') {
+      height = host.clientHeight;
+    }
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
+    const dpr = Number(documentRef?.defaultView?.devicePixelRatio) || 1;
+    const opts = session.term?.options || {};
+    return {
+      width,
+      height,
+      dpr,
+      fontSize: opts.fontSize ?? null,
+      fontFamily: opts.fontFamily ?? '',
+      lineHeight: opts.lineHeight ?? null,
+      exited: Boolean(session.exited),
+    };
+  }
+
+  function sameHostGeometry(a, b) {
+    return Boolean(a && b)
+      && a.width === b.width
+      && a.height === b.height
+      && a.dpr === b.dpr
+      && a.fontSize === b.fontSize
+      && a.fontFamily === b.fontFamily
+      && a.lineHeight === b.lineHeight
+      && a.exited === b.exited;
+  }
+
+  function isUnchangedFitGeometry(session) {
+    if (!session?.lastFitGeometry) return false;
+    if (!session.exited && !session.lastResize) return false;
+    const current = measureHostGeometry(session);
+    return sameHostGeometry(session.lastFitGeometry, current);
+  }
+
+  function clearResizeTimer() {
+    if (resizeDebounceTimer !== null) {
+      clearTimeoutFn(resizeDebounceTimer);
+      resizeDebounceTimer = null;
+    }
+  }
+
+  function clearDeferredResize(token) {
+    if (!token) return;
+    deferredResizeTokens.delete(token);
+    if (!deferredResizeTokens.size) clearResizeTimer();
+  }
+
+  function cancelPendingResize() {
+    fitFrameEpoch += 1;
+    fontFitPending = false;
+    fontFitTargets.clear();
+    clearResizeTimer();
+    deferredResizeTokens.clear();
+    resizeHolds.clear();
+  }
+
+  function flushDeferredResizes() {
+    clearResizeTimer();
+    if (!deferredResizeTokens.size || resizeHolds.size > 0) return;
+    const pending = [...deferredResizeTokens];
+    deferredResizeTokens.clear();
+    for (const token of pending) {
+      const session = state.terminals.get(token);
+      if (!session?.visible || !session.term) continue;
+      if (isUnchangedFitGeometry(session)) continue;
+      fitAndSync(session);
+    }
+  }
+
+  function scheduleDeferredResize(tokens) {
+    for (const token of tokens) {
+      const session = state.terminals.get(token);
+      if (!session?.visible || !session.term) continue;
+      if (isUnchangedFitGeometry(session)) {
+        deferredResizeTokens.delete(token);
+        continue;
+      }
+      deferredResizeTokens.add(token);
+    }
+    if (!deferredResizeTokens.size) {
+      clearResizeTimer();
+      return;
+    }
+    clearResizeTimer();
+    if (resizeHolds.size > 0) return;
+    resizeDebounceTimer = setTimeoutFn(() => {
+      resizeDebounceTimer = null;
+      flushDeferredResizes();
+    }, resizeDebounceMs);
+  }
+
+  function setResizeHold(key, active, options = {}) {
+    if (!key) return;
+    if (active) {
+      resizeHolds.add(key);
+      clearResizeTimer();
+      return;
+    }
+    const removed = resizeHolds.delete(key);
+    if (!removed || resizeHolds.size > 0) return;
+    if (options.flush === false) {
+      clearResizeTimer();
+      deferredResizeTokens.clear();
+      return;
+    }
+    if (deferredResizeTokens.size > 0) flushDeferredResizes();
+    else if (options.tokens !== undefined) resizeVisible(options.tokens);
+  }
+
   function syncResize(session) {
     if (!session?.term || !session.visible || session.exited) return;
     const size = { cols: session.term.cols, rows: session.term.rows };
@@ -634,10 +772,22 @@ export function createTerminalController(deps) {
   }
 
   function fitAndSync(session) {
+    if (!session?.term || !session.visible) return;
+    if (resizeHolds.size > 0) {
+      if (session.token) deferredResizeTokens.add(session.token);
+      return;
+    }
+    if (session.token) clearDeferredResize(session.token);
     try {
-      if (!session?.term || !session.visible) return;
       session.resizeSuppressed = true;
+      const proposed = typeof session.fit?.proposeDimensions === 'function'
+        ? session.fit.proposeDimensions()
+        : true;
       session.fit.fit();
+      if (proposed) {
+        const geometry = measureHostGeometry(session);
+        if (geometry) session.lastFitGeometry = geometry;
+      }
     } catch (error) {
       // A hidden or disposed host can fail measurement during a resize.
       return;
@@ -664,6 +814,8 @@ export function createTerminalController(deps) {
   }
 
   function disposeSession(token) {
+    clearDeferredResize(token);
+    fontFitTargets.delete(token);
     earlyExits.delete(token);
     const session = state.terminals.get(token);
     if (!session) return;
@@ -695,16 +847,20 @@ export function createTerminalController(deps) {
     disposeSession(token);
   }
 
-  function resizeVisible(tokens = null) {
+  function resizeVisible(tokens = null, options = {}) {
     const wanted = tokens || [...state.terminals.keys()];
+    if (options?.debounce) {
+      scheduleDeferredResize(wanted);
+      return;
+    }
     for (const token of wanted) {
       const session = state.terminals.get(token);
       if (session?.visible && session.term) fitAndSync(session);
     }
   }
 
-  function resizeActive() {
-    resizeVisible();
+  function resizeActive(options) {
+    resizeVisible(null, options);
   }
 
   function scheduleFontFit(tokens = null) {
@@ -717,7 +873,9 @@ export function createTerminalController(deps) {
     if (fontFitPending) return;
 
     fontFitPending = true;
+    const epoch = fitFrameEpoch;
     requestFrame(() => {
+      if (epoch !== fitFrameEpoch) return;
       fontFitPending = false;
       const pending = [...fontFitTargets];
       fontFitTargets.clear();
@@ -769,6 +927,7 @@ export function createTerminalController(deps) {
   }
 
   function handleExit(token, detail) {
+    clearDeferredResize(token);
     if (state.closedTokens.has(token)) {
       earlyExits.delete(token);
       onExit?.(token);
@@ -862,6 +1021,7 @@ export function createTerminalController(deps) {
     applyTheme,
     activate,
     beginLaunch,
+    cancelPendingResize,
     closePathMenu: pathMenu?.close,
     closeTab,
     commitLaunch,
@@ -880,6 +1040,7 @@ export function createTerminalController(deps) {
     refreshExitBanner,
     resizeActive,
     resizeVisible,
+    setResizeHold,
     unmountSession,
     writeTerm,
   };

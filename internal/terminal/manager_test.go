@@ -17,6 +17,7 @@ type fakePty struct {
 	closed      int
 	writes      int
 	resizes     int
+	resizeErr   error
 	writeStart  chan struct{}
 	resizeStart chan struct{}
 	allowWrite  chan struct{}
@@ -51,12 +52,13 @@ func (p *fakePty) Write([]byte) (int, error) {
 func (p *fakePty) Resize(int, int) error {
 	p.mu.Lock()
 	p.resizes++
+	err := p.resizeErr
 	p.mu.Unlock()
 	if p.resizeStart != nil {
 		signal(p.resizeStart)
 		<-p.allowResize
 	}
-	return nil
+	return err
 }
 func (p *fakePty) Close() error {
 	p.mu.Lock()
@@ -163,6 +165,53 @@ func TestResizeAndCloseAreMutuallyExclusive(t *testing.T) {
 	_ = r.Resize(80, 24)
 	if got := p.resizeCount(); got != 1 {
 		t.Fatalf("Resize after Close touched PTY, count=%d", got)
+	}
+}
+
+func TestResizeDeduplicatesSameDimensionsAndIgnoresNonPositive(t *testing.T) {
+	p := &fakePty{read: make(chan struct{})}
+	m := NewManagerWithStart(Callbacks{}, nil, func(cmd, dir string, cols, rows int, env []string) (Pty, error) {
+		return p, nil
+	})
+	m.SetDimensions(120, 32)
+	if err := m.Start("agy", "cmd", "."); err != nil {
+		t.Fatal(err)
+	}
+	defer m.CloseAll()
+
+	// Initial dimensions match Start; invalid dimensions must also be ignored.
+	m.Resize("agy", 120, 32)
+	m.Resize("agy", 0, 32)
+	m.Resize("agy", 120, -4)
+	if got := p.resizeCount(); got != 0 {
+		t.Fatalf("redundant/invalid Resize touched PTY, count=%d, want 0", got)
+	}
+
+	// Real change forwards once; repeat with the same size is deduplicated.
+	m.Resize("agy", 100, 32)
+	m.Resize("agy", 100, 32)
+	if got := p.resizeCount(); got != 1 {
+		t.Fatalf("deduplicated Resize count=%d, want 1", got)
+	}
+
+	// Failed resize must not cache target dimensions so a later retry still runs.
+	p.mu.Lock()
+	p.resizeErr = errors.New("temporary conpty failure")
+	p.mu.Unlock()
+	m.Resize("agy", 90, 30)
+	if got := p.resizeCount(); got != 2 {
+		t.Fatalf("failed Resize count=%d, want 2", got)
+	}
+	p.mu.Lock()
+	p.resizeErr = nil
+	p.mu.Unlock()
+	m.Resize("agy", 90, 30)
+	if got := p.resizeCount(); got != 3 {
+		t.Fatalf("retry Resize count=%d, want 3", got)
+	}
+	m.Resize("agy", 90, 30)
+	if got := p.resizeCount(); got != 3 {
+		t.Fatalf("post-retry duplicate Resize count=%d, want 3", got)
 	}
 }
 

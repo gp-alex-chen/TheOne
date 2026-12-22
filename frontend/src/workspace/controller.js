@@ -9,8 +9,9 @@ function sidebarWidth(value) {
     ? Math.round(Math.max(220, Math.min(360, number))) : 242;
 }
 
-export function createWorkspaceController({ state, nodes, storage, documentRef, runtime,
-  onResize, classifyAgent = () => 'idle', setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout }) {
+export function createWorkspaceController({ state, nodes, storage, documentRef, windowRef = null, runtime,
+  onResize, onResizeHold, classifyAgent = () => 'idle', setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout }) {
+  const dragWindow = () => windowRef || documentRef?.defaultView || null;
   let width = 242;
   let collapsed = false;
   let started = false;
@@ -61,37 +62,63 @@ export function createWorkspaceController({ state, nodes, storage, documentRef, 
     nodes['workspace-summary'].title = summaryText + '；全部项目中仍存活的终端，以及当前待处理和未读动态；不随导航筛选变化';
   }
 
-  function setWidth(value, persist = true) {
+  function setWidth(value, persist = true, options = {}) {
     width = sidebarWidth(value);
     render();
     if (persist) storage?.setItem(WIDTH_KEY, String(width));
-    onResize?.();
+    if (options.resize !== false) {
+      if (options.debounce) onResize?.({ debounce: true });
+      else onResize?.();
+    }
   }
 
-  function finishDrag(event) {
-    if (!drag || (event?.pointerId !== undefined && event.pointerId !== drag.id)) return;
+  function handleDragBlur() {
+    finishDrag();
+  }
+
+  function finishDrag(event, options = {}) {
+    if (!drag || (event?.pointerId !== undefined && drag.id !== undefined && event.pointerId !== drag.id)) return;
+    const current = drag;
     drag = null;
+    if (current.id !== undefined) {
+      try { current.target?.releasePointerCapture?.(current.id); } catch { /* ignore */ }
+    }
+    current.target?.removeEventListener?.('lostpointercapture', finishDrag);
+    dragWindow()?.removeEventListener?.('blur', handleDragBlur);
     nodes.app.classList.remove('sidebar-resizing');
     nodes['sidebar-divider'].classList.remove('is-dragging');
     documentRef.removeEventListener?.('pointermove', moveDrag);
     documentRef.removeEventListener?.('pointerup', finishDrag);
     documentRef.removeEventListener?.('pointercancel', finishDrag);
     storage?.setItem(WIDTH_KEY, String(width));
-    onResize?.();
+    onResizeHold?.(false, { flush: false });
+    if (options.flush !== false) onResize?.();
   }
 
   function moveDrag(event) {
-    if (!drag || event.pointerId !== drag.id || !Number.isFinite(event.clientX)) return;
-    setWidth(drag.width + event.clientX - drag.x, false);
+    if (!drag || (drag.id !== undefined && event.pointerId !== undefined && event.pointerId !== drag.id)) return;
+    if (typeof event.buttons === 'number' && (event.buttons & 1) === 0) {
+      finishDrag(event);
+      return;
+    }
+    if (!Number.isFinite(event.clientX)) return;
+    setWidth(drag.width + event.clientX - drag.x, false, { resize: false });
     event.preventDefault?.();
   }
 
   function startDrag(event) {
     if (collapsed || (event.button !== undefined && event.button !== 0) || !Number.isFinite(event.clientX)) return;
-    finishDrag();
-    drag = { id: event.pointerId, x: event.clientX, width };
+    finishDrag(undefined, { flush: false });
+    const target = event.currentTarget || nodes['sidebar-divider'];
+    drag = { id: event.pointerId, x: event.clientX, width, target };
+    onResizeHold?.(true);
     nodes.app.classList.add('sidebar-resizing');
     nodes['sidebar-divider'].classList.add('is-dragging');
+    if (event.pointerId !== undefined) {
+      try { target?.setPointerCapture?.(event.pointerId); } catch { /* ignore */ }
+    }
+    target?.addEventListener?.('lostpointercapture', finishDrag);
+    dragWindow()?.addEventListener?.('blur', handleDragBlur);
     documentRef.addEventListener?.('pointermove', moveDrag);
     documentRef.addEventListener?.('pointerup', finishDrag);
     documentRef.addEventListener?.('pointercancel', finishDrag);
@@ -101,7 +128,7 @@ export function createWorkspaceController({ state, nodes, storage, documentRef, 
   function setSidebarCollapsed(next) {
     const target = Boolean(next);
     if (collapsed === target) return;
-    finishDrag();
+    finishDrag(undefined, { flush: false });
     collapsed = target;
     storage?.setItem(COLLAPSED_KEY, String(collapsed));
     render();
@@ -240,13 +267,13 @@ export function createWorkspaceController({ state, nodes, storage, documentRef, 
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
       event.preventDefault?.();
       setWidth(event.key === 'Home' ? 220 : event.key === 'End' ? 360
-        : width + (event.key === 'ArrowLeft' ? -1 : 1) * (event.shiftKey ? 30 : 10));
+        : width + (event.key === 'ArrowLeft' ? -1 : 1) * (event.shiftKey ? 30 : 10), true, { debounce: true });
     });
   }
 
   function stop() {
     if (!started) return;
-    finishDrag();
+    finishDrag(undefined, { flush: false });
     started = false;
     if (resizeTimer !== null) clearTimeoutFn(resizeTimer);
     resizeTimer = null;

@@ -49,6 +49,7 @@ type ptyRef struct {
 	opMu            sync.Mutex // Write/Resize/Close are mutually exclusive at the call site.
 	pty             Pty
 	dir             string
+	cols, rows      int
 	closed          bool
 	resourceClose   func()
 	closeErr        error
@@ -175,15 +176,25 @@ func (r *ptyRef) Write(p []byte) (int, error) {
 }
 
 func (r *ptyRef) Resize(cols, rows int) error {
+	if cols <= 0 || rows <= 0 {
+		return nil
+	}
 	r.opMu.Lock()
 	defer r.opMu.Unlock()
 	r.mu.Lock()
 	pty, alive := r.pty, !r.closed && !r.exitRecorded
+	same := r.cols == cols && r.rows == rows
 	r.mu.Unlock()
-	if pty == nil || !alive {
+	if pty == nil || !alive || same {
 		return nil
 	}
-	return pty.Resize(cols, rows)
+	err := pty.Resize(cols, rows)
+	if err == nil {
+		r.mu.Lock()
+		r.cols, r.rows = cols, rows
+		r.mu.Unlock()
+	}
+	return err
 }
 
 // Read intentionally does not take opMu. It is the one long-lived reader and
@@ -715,6 +726,8 @@ func (m *Manager) startWithOptions(token, cmdLine, dir string, overrides []strin
 	r := &ptyRef{
 		pty:           pty,
 		dir:           dir,
+		cols:          cols,
+		rows:          rows,
 		resourceClose: cleanup,
 		readDone:      make(chan struct{}),
 		batcher:       m.newOutputBatcher(token),

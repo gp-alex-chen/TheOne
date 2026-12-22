@@ -60,7 +60,7 @@ main.go
 
 会话控制器的领域协作者由 `sessions/controller.js` 接线：`projects.js` 独占项目入口绑定及导入/收藏/移除，`archive.js` 独占归档缓存、请求代次、徽标与弹窗生命周期，`identities.js` 独占 Claude adoption 队列、Codex 原生身份和 AG alias/观察缓存；`history.js` 独占历史缓存、来源筛选、request/filter 代次、告警及 5s/30s/回焦对账，`restore.js` 独占初始化 run、待恢复 ID、AG 批次凭据和首窗格焦点；history 仅通过回调读取 startup history，不能写入恢复凭据集合。通过显式回调更新域外缓存，controller 保留导航、菜单、启动/打开动作与模块装配，保留共享 app-state、原方法集以及 stop 代次和凭据回收契约。
 
-`frontend/src/workspace/controller.js` 管理侧栏宽度、收起状态、当前工作目录和顶部提示。默认侧栏宽度为 242px，会话名称最多两行并附来源、状态及未读信息；`sidebar-width` 限制为 220–360，`sidebar-collapsed` 使用 `true/false` 字符串，经共享 preferences 读写。侧栏拖动期间只更新几何与终端 fit，拖动结束、键盘调整和收起操作才保存设置。成功提示短暂显示，警告保持可见。
+`frontend/src/workspace/controller.js` 管理侧栏宽度、收起状态、当前工作目录和顶部提示。默认侧栏宽度为 242px，会话名称最多两行并附来源、状态及未读信息；`sidebar-width` 限制为 220–360，`sidebar-collapsed` 使用 `true/false` 字符串，经共享 preferences 读写。侧栏与分屏分隔线拖动期间捕获指针并挂起终端 resize，仅更新布局几何，在正常松手、失焦、捕获丢失或鼠标主键已释放时收尾并立即同步一次（多路挂起全部解除前不提前适配）；键盘微调走尾防抖，侧栏收起/展开立即同步并保存设置。成功提示短暂显示，警告保持可见。
 
 `main.go` 开启 Wails 无边框模式，保留窗口标题和系统边缘缩放。顶部 `workspace-toolbar` 放置布局菜单及 `status-bar`，后者显示提示、存活终端数、待处理和未读动态。工具栏支持拖动和双击切换最大化，按钮和布局菜单不触发拖动。右上角的 `window-controls` 独立于 `#app`，避免模态框的 `inert` 禁用窗口操作。控件使用和工具栏相同的不透明背景，弹窗遮罩不会改变图标底色。按钮区域拦截冒泡的 `mousemove` 和 `mousedown` 并清除残留的缩放状态，确保贴边点击仍执行按钮操作。关闭按钮经 `runtime.Quit()` 走正常退出流程。
 
@@ -131,7 +131,7 @@ provider.EventSink -> App eventDispatcher -> agents:update / history / usage / q
 Wails start 订阅（按代次） -> 对应 controller / app/events.js
 frontend domain bus -> terminal/session/agent/pane/review/usage/quota 状态广播
 agents:update -> agent controller（同步身份配对后状态差分） -> badge/unread/toast
-window resize -> terminal controller.resizeActive -> TermResize
+window resize / pane ResizeObserver / 分隔线键盘调整 -> pane controller -> terminal controller（160ms 尾防抖、拖拽挂起、宿主几何与同尺寸去重） -> TermResize（Go ptyRef 去重同尺寸与非正尺寸）
 update state/progress -> update controller -> settings menu
 ```
 

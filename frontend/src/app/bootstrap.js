@@ -128,9 +128,10 @@ export function createApplication(deps) {
       const token = resolveLiveSessionToken(state, id, runtimeToken);
       if (token) paneController?.showSession(token);
     }});
-  workspaceController = createWorkspaceController({ state, nodes, storage: preferences, documentRef, runtime,
+  workspaceController = createWorkspaceController({ state, nodes, storage: preferences, documentRef, windowRef, runtime,
     classifyAgent: id => agentController?.classifyAgent(id) || 'idle',
-    onResize: () => paneController?.resizeVisible?.() });
+    onResize: (options) => paneController?.resizeVisible?.(options),
+    onResizeHold: (active, options) => terminalController?.setResizeHold?.('sidebar-divider', active, options) });
   agentController = createAgent({
     state,
     GetAgents: backend.GetAgents,
@@ -182,6 +183,7 @@ export function createApplication(deps) {
     terminalRoot: nodes.terminal,
     statusBar: nodes['workspace-toolbar'],
     documentRef,
+    windowRef,
     storageRef: preferences,
     el,
     setStatus,
@@ -650,8 +652,8 @@ export function createApplication(deps) {
     resizeHandler = () => {
       if (!current()) return;
       workspaceController.onWindowResize();
-      if (typeof paneController.resizeVisible === 'function') paneController.resizeVisible();
-      else terminalController.resizeActive();
+      if (typeof paneController.resizeVisible === 'function') paneController.resizeVisible({ debounce: true });
+      else terminalController.resizeActive({ debounce: true });
     };
     windowRef.addEventListener('resize', resizeHandler);
     unregisterModalDismissal = registerModalDismissal(nodes.app, dismissTransientMenus);
@@ -742,6 +744,7 @@ export function createApplication(deps) {
     workspaceController.stop();
     updateController.stop?.();
     terminalController.closePathMenu?.();
+    terminalController.cancelPendingResize?.();
     sessionController.stop();
     paneController.stop();
     usageController.stop();
