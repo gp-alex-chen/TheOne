@@ -296,6 +296,10 @@ test('Antigravity renders two adaptive double rings and removes absent groups an
   assert.match(textOf(f.button), /Gemini/); assert.doesNotMatch(textOf(f.button), /第三方/);
   assert.doesNotMatch(f.button.getAttribute('aria-label'), /第三方/);
   assert.equal(findNodes(f.button, 'quota-summary-row').length, 2);
+  assert.deepEqual(
+    findNodes(f.button, 'quota-summary-caption').map(n => n.children[0].textContent),
+    ['Gemini · 5 小时', 'Gemini · 周'],
+  );
   assert.deepEqual(findNodes(f.button, 'quota-summary-pace').map(n => n.getAttribute('style')), ['left: 75%', 'left: 50%']);
   assert.match(textOf(f.button), /80%/); assert.match(textOf(f.button), /100%/);
   assert.match(textOf(f.panel), /第三方/); assert.match(textOf(f.panel), /0%/);
@@ -345,9 +349,31 @@ test('quota ring groups preserve unknown buckets and more than two windows witho
   assert.deepEqual(counts, [3, 1, 1]);
   assert.ok(Number(f.charts()[0].getAttribute('width')) > 36, 'extra layers need additional drawing room');
   assert.match(textOf(f.button), /90%.*80%.*70%/);
+  assert.deepEqual(
+    findNodes(f.button, 'quota-summary-caption').map(n => n.children[0].textContent),
+    ['Future group · First window', 'Future group · Second window', 'Future group · Third window', 'Unknown one', 'Unknown two'],
+  );
   assert.match(textOf(f.button), /100%/); assert.match(textOf(f.button), /0%/);
   assert.match(textOf(f.panel), /Unknown one/); assert.match(textOf(f.panel), /Unknown two/);
   assert.equal(f.charts()[1].children.filter(n => n.getAttribute('class') === 'quota-pace-marker').length, 0);
+  f.view.render({
+    provider: 'antigravity',
+    snapshot: {
+      status: 'available',
+      stale: true,
+      message: '终端额度回调已超过 15 分钟。请在 Antigravity 运行 /usage。',
+      windows: [
+        { id: 'opus-week', label: 'Opus 周', scope: 'Opus', windowMinutes: 10080, usedPercent: 10 },
+        { id: 'mystery', label: 'mystery', scope: 'bucket:mystery', windowMinutes: 0, usedPercent: 25 },
+        { id: 'empty-label', label: '', scope: 'Pro', windowMinutes: 300, usedPercent: 5 },
+      ],
+    },
+  });
+  assert.deepEqual(
+    findNodes(f.button, 'quota-summary-caption').map(n => n.children[0].textContent),
+    ['Opus 周', 'Pro', 'mystery'],
+  );
+  assert.match(textOf(f.button), /上次读取 · 终端额度回调已超过 15 分钟/);
 });
 test('reset cards show authoritative count and require explicit confirmation before consuming', () => {
  const f = fixture(); f.view.start();

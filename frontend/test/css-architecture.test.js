@@ -366,6 +366,7 @@ test('sidebar filter pills, quota bars, review child spacing, pane context divid
   assert.match(summaryPace, /background:\s*var\(--text\)/);
   const summaryGap = Number(splitBlock(quota, '\\.quota-summary').match(/gap:\s*(\d+)px/)?.[1]);
   assert.ok(summaryGap >= 11 && summaryGap <= 14, `expected wider quota bar gap, got ${summaryGap}px`);
+  assert.doesNotMatch(quota, /\.quota-stale\b[\s\S]*?opacity\s*:/, 'stale quota should keep normal contrast and rely on the text notice');
 
   // 3. Review child card gets top breathing room and softened connector line.
   assert.match(splitBlock(sidebar, '\\.session-item\\.review-session'), /margin-top:\s*4px/);

@@ -40,6 +40,17 @@ export function expectedRemainingPercent(window, now = Date.now()) {
   return Math.min(100, (resetMs - now) / (minutes * 60_000) * 100);
 }
 
+function summaryRowLabel(groupLabel, windowLabel) {
+  const group = String(groupLabel || '').trim();
+  const label = String(windowLabel || '').trim();
+  if (!label) return group || '额度';
+  if (!group || label === group || label.startsWith(group + ' · ')
+    || label.startsWith(group + '·') || label.startsWith(group + ' ')) {
+    return label;
+  }
+  return `${group} · ${label}`;
+}
+
 export function ringWindows(windows = []) {
   const shared = windows.filter(w => !w.scope && remainingPercent(w) !== null);
   const five = shared.find(w => w.windowMinutes === 300);
@@ -273,7 +284,7 @@ export function createQuotaView({ root, documentRef, onRefresh, onSourceChange, 
       const expected = expectedRemainingPercent(window, now);
       const row = el('span', 'quota-summary-row');
       const caption = el('span', 'quota-summary-caption');
-      const period = [group.label, window.label || '额度'].filter(Boolean).join(' · ');
+      const period = summaryRowLabel(group.label, window.label);
       caption.append(el('span', '', period), el('span', '', `剩余 ${remaining}%`));
       const track = el('span', 'quota-summary-track');
       const fill = el('span', 'quota-summary-fill' + (remaining <= 5 ? ' is-danger' : remaining <= 20 ? ' is-warn' : ''));
