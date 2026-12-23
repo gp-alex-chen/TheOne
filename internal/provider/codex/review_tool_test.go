@@ -30,7 +30,7 @@ func TestReviewToolNativeRegistrationAndCallback(t *testing.T) {
 		}
 		return reviewtool.Result{Status: "accepted"}
 	}
-	if data, err := host.client(raw); err != nil || !strings.Contains(string(data), "theone_review") || !strings.Contains(string(data), "submit_feedback") {
+	if data, err := host.client(raw); err != nil || !strings.Contains(string(data), "theone_review") || !strings.Contains(string(data), "submit_feedback") || strings.Contains(string(data), "resolve_report") {
 		t.Fatal(string(data), err)
 	}
 	source.id = "01900000-0000-7000-8000-000000000099"

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"unicode/utf8"
 )
@@ -42,27 +43,71 @@ const (
 	MaxHandoff     = 8 << 10
 )
 
-func Parse(data []byte) (Request, error) {
+func parseStrictStringObject(data []byte, invalidValueMsg string) (map[string]string, error) {
 	data = bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
-	var fields map[string]*string
-	if len(data) > MaxRequest || !utf8.Valid(data) || json.Unmarshal(data, &fields) != nil || fields == nil {
-		return Request{}, errors.New("请提供 UTF-8 JSON 对象")
+	if len(data) == 0 || len(data) > MaxRequest || !utf8.Valid(data) {
+		return nil, errors.New("请提供 UTF-8 JSON 对象")
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, errors.New("请提供 UTF-8 JSON 对象")
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return nil, errors.New("请提供 UTF-8 JSON 对象")
+	}
+	fields := make(map[string]string)
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, errors.New("请提供 UTF-8 JSON 对象")
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return nil, errors.New("请提供 UTF-8 JSON 对象")
+		}
+		if _, dup := fields[key]; dup {
+			return nil, errors.New("请求参数包含重复字段")
+		}
+		var value *string
+		if err := dec.Decode(&value); err != nil {
+			return nil, errors.New(invalidValueMsg)
+		}
+		if value == nil || strings.IndexByte(*value, 0) >= 0 {
+			return nil, errors.New(invalidValueMsg)
+		}
+		fields[key] = *value
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return nil, errors.New("请提供 UTF-8 JSON 对象")
+	}
+	if delim, ok := endTok.(json.Delim); !ok || delim != '}' {
+		return nil, errors.New("请提供 UTF-8 JSON 对象")
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("请提供 UTF-8 JSON 对象")
+	}
+	return fields, nil
+}
+
+func Parse(data []byte) (Request, error) {
+	fields, err := parseStrictStringObject(data, "反馈参数必须是有效文本")
+	if err != nil {
+		return Request{}, err
 	}
 	var req Request
 	for name, value := range fields {
-		if value == nil || strings.IndexByte(*value, 0) >= 0 {
-			return Request{}, errors.New("反馈参数必须是有效文本")
-		}
 		switch name {
 		case "feedback":
-			req.Feedback = strings.TrimSpace(*value)
+			req.Feedback = strings.TrimSpace(value)
 		case "instruction":
-			req.Instruction = strings.TrimSpace(*value)
+			req.Instruction = strings.TrimSpace(value)
 		case "resendOf":
-			if len(*value) != 36 {
+			if len(value) != 36 {
 				return Request{}, errors.New("再次发送需提供上次已接收的 taskId")
 			}
-			req.ResendOf = *value
+			req.ResendOf = value
 		default:
 			return Request{}, errors.New("仅支持 feedback、instruction 和 resendOf，原会话与报告由 TheOne 确定")
 		}
@@ -74,23 +119,19 @@ func Parse(data []byte) (Request, error) {
 }
 
 func ParseDraft(data []byte) (DraftRequest, error) {
-	data = bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
-	var fields map[string]*string
-	if len(data) > MaxRequest || !utf8.Valid(data) || json.Unmarshal(data, &fields) != nil || fields == nil {
-		return DraftRequest{}, errors.New("请提供 UTF-8 JSON 对象")
+	fields, err := parseStrictStringObject(data, "审核参数必须是有效文本")
+	if err != nil {
+		return DraftRequest{}, err
 	}
 	var req DraftRequest
 	for name, value := range fields {
-		if value == nil || strings.IndexByte(*value, 0) >= 0 {
-			return DraftRequest{}, errors.New("审核参数必须是有效文本")
-		}
 		switch name {
 		case "requirement":
-			req.Requirement = strings.TrimSpace(*value)
+			req.Requirement = strings.TrimSpace(value)
 		case "handoff":
-			req.Handoff = strings.TrimSpace(*value)
+			req.Handoff = strings.TrimSpace(value)
 		case "mode":
-			mode := strings.TrimSpace(*value)
+			mode := strings.TrimSpace(value)
 			if mode != "" && mode != "new" && mode != "reuse" {
 				return DraftRequest{}, errors.New("mode 仅支持 new 或 reuse")
 			}

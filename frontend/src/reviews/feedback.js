@@ -155,7 +155,8 @@ export function createReviewFeedbackController({
     dialog.append(header, meta, parentStatus, reportLocation, actions, details, intentField, field('待回传意见（可选）', body), message, history, footer);
     overlay.appendChild(dialog);documentRef.body.appendChild(overlay);
     modal = attachModalBehavior({overlay, dialog, documentRef, workspaceRoot,
-      focusableSelector: 'button, textarea, summary', onRequestClose: close});
+      focusableSelector: 'button, textarea, summary',
+      closeOnBackdrop: false, onRequestClose: close});
   }
   function update() {
     if (!overlay) return;
@@ -197,6 +198,7 @@ export function createReviewFeedbackController({
     if (!target || overlay.hidden || !event || typeof event !== 'object' || Array.isArray(event)) return;
     if (event.kind === 'review_report') {
       if (event.reviewId !== target.reviewId || typeof event.reportId !== 'string' || !event.reportId) return;
+      if (state?.handledReviewReports?.has(event.reportId)) return;
       deliveredReportID = event.reportId;
       if (view && view.report?.id !== event.reportId) {
         newerReportAvailable = true;
@@ -233,7 +235,10 @@ export function createReviewFeedbackController({
       const viewedReportID = view.report?.id || '';
       const serverReportID = result.report?.id || '';
       if (viewedReportID) state?.handledReviewReports?.add(viewedReportID);
-      if (deliveredReportID && viewedReportID === deliveredReportID) deliveredReportID = '';
+      if (deliveredReportID && (viewedReportID === deliveredReportID || state?.handledReviewReports?.has(deliveredReportID))) {
+        deliveredReportID = '';
+      }
+      const hadNewerReport = newerReportAvailable;
       const hasNewerServerReport = Boolean(serverReportID && viewedReportID && serverReportID !== viewedReportID);
       const hasNewerDeliveredReport = Boolean(deliveredReportID && deliveredReportID !== viewedReportID);
       newerReportAvailable = hasNewerServerReport || hasNewerDeliveredReport;
@@ -249,7 +254,7 @@ export function createReviewFeedbackController({
       reportLocation.textContent = result.reportPath ? '原始报告位置：' + result.reportPath : '';
       if (newerReportAvailable && !unresolvedDirectTaskID && !stickyErrorMessage) {
         message.textContent = '检测到新版审核报告，点击“读取最新报告”即可更新预览。';
-      } else if (updateMessage) {
+      } else if (updateMessage || (hadNewerReport && !newerReportAvailable && !unresolvedDirectTaskID && !stickyErrorMessage)) {
         message.textContent = defaultStatusMessage(view);
       }
       renderHistory();
@@ -406,7 +411,6 @@ export function createReviewFeedbackController({
     sessionGeneration++;loadGeneration++;openParentGeneration++;
     target = {...session};view = null;actionMode = 'verify';dismissConfirmation = null;unresolvedDirectTaskID = '';deliveredReportID = '';newerReportAvailable = false;stickyErrorMessage = '';
     body.value = '';meta.textContent = '';meta.title = '';parentStatus.hidden = true;parentStatus.textContent = '';reportPreview.textContent = '';reportLocation.textContent = '';history.innerHTML = '';message.textContent = '正在读取审核结果…';
-    state?.unreadReviewReports?.delete(session.reviewId);
     onReportSeen?.(session.reviewId);
     poller.reset();deferredFileTargets.clear();
     if(reportPreview.parentElement) reportPreview.parentElement.open = false;
@@ -416,20 +420,10 @@ export function createReviewFeedbackController({
   }
   function close() {
     if(busy || openingParent || !overlay) return;
-    const pendingUnreadReviewID = target?.reviewId && deliveredReportID && !view && !state?.handledReviewReports?.has(deliveredReportID) ? target.reviewId : '';
-    const pendingUnreadReportID = pendingUnreadReviewID ? deliveredReportID : '';
     sessionGeneration++;loadGeneration++;openParentGeneration++;
     target = null;loading = null;actionMode = 'verify';dismissConfirmation = null;unresolvedDirectTaskID = '';deliveredReportID = '';newerReportAvailable = false;stickyErrorMessage = '';
     poller.reset();deferredFileTargets.clear();
     modal.close();
-    if (pendingUnreadReviewID) {
-      if (typeof state?.unreadReviewReports?.set === 'function') {
-        state.unreadReviewReports.set(pendingUnreadReviewID, pendingUnreadReportID);
-      } else {
-        state?.unreadReviewReports?.add?.(pendingUnreadReviewID);
-      }
-      onReportSeen?.(pendingUnreadReviewID);
-    }
   }
   function stop() {busy = false;openingParent = false;deliveredReportID = '';close();}
   function isOpenFor(reviewId) {

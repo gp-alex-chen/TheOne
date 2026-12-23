@@ -44,7 +44,6 @@ export function createSessionController(deps) {
     setStatus,
     onPair,
     onReview,
-    onContinueReview,
     onReviewFeedback,
     onDeleteReview,
     getReusableReviews,
@@ -516,7 +515,6 @@ export function createSessionController(deps) {
       onOpen: openFromList,
       onClose: closeRealSession,
       onContextMenu: showContextMenu,
-      onReviewFeedback,
       favoriteProjects: state.projectFavorites,
       usageByProject: state.usageByProject,
       projectStats,
@@ -693,14 +691,12 @@ export function createSessionController(deps) {
     const canReview = Boolean(!target.temporary && !target.reviewParentId && !target.reviewContext
       && (!requireDirForReview || target.dir) && onReview);
     const canReviewFeedback = Boolean(target.reviewId && !target.deletionPending && onReviewFeedback);
-    const canContinueReview = Boolean(target.reviewId && target.reviewParentId && !target.temporary
-      && !target.deletionPending && onContinueReview);
     const canDeleteReview = Boolean(target.reviewId && !target.temporary && onDeleteReview);
     const canSyncAntigravity = Boolean(target.temporary && target.provider === 'antigravity' && identities.canSyncAntigravity(target.id));
     const restrictedTemporary = Boolean(target.temporary && (!provider?.hasLocalRename || !antigravityRenameKey(target)));
     const canRename = Boolean(!restrictedTemporary && !target.deletionPending && (provider?.hasLocalRename || provider?.hasRename !== false));
     const canArchive = Boolean(!target.temporary && !target.deletionPending);
-    return { canReview, canReviewFeedback, canContinueReview, canDeleteReview, canSyncAntigravity, restrictedTemporary, canRename, canArchive };
+    return { canReview, canReviewFeedback, canDeleteReview, canSyncAntigravity, restrictedTemporary, canRename, canArchive };
   }
 
   function showContextMenu(x, y, target) {
@@ -718,7 +714,6 @@ export function createSessionController(deps) {
     } else if (target.type === 'session') {
       const perms = sessionPermissions(target);
       if (perms.canReviewFeedback) addContextItem('审核结果与反馈…', () => onReviewFeedback(target));
-      if (perms.canContinueReview) addContextItem('继续复审…', () => onContinueReview(target));
       if (perms.canDeleteReview) addContextItem('删除会话（Agent 原生）…', () => onDeleteReview(target), true);
       if (perms.canReview) {
         addContextItem('审核…', () => onReview(target));
@@ -1103,7 +1098,7 @@ export function createSessionController(deps) {
         target.reviewParentId = reviewRec.parentId;
       }
     }
-    const { canReview, canReviewFeedback, canContinueReview, canDeleteReview, canSyncAntigravity, canRename, canArchive } = sessionPermissions(target, { requireDirForReview: true });
+    const { canReview, canReviewFeedback, canDeleteReview, canSyncAntigravity, canRename, canArchive } = sessionPermissions(target, { requireDirForReview: true });
     const parentSession = target.reviewParentId
       ? snapshot.find((item) => item.id === target.reviewParentId && !item.reviewContext) || null
       : null;
@@ -1125,7 +1120,6 @@ export function createSessionController(deps) {
       exited: Boolean(terminal?.exited),
       canReview,
       canReviewFeedback,
-      canContinueReview,
       canDeleteReview,
       canSyncAntigravity,
       canRename,

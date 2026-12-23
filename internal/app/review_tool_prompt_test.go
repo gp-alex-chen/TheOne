@@ -12,11 +12,11 @@ func TestReviewToolInstructionsAreScopedToSupportedReviewersAndParents(t *testin
 		for kind, want := range map[provider.ID]string{provider.Codex: "theone_review", provider.Antigravity: "THEONE_EXECUTABLE"} {
 			_, _, rec, _ := reviewToolFixtureFor(t, parent, kind)
 			text := reviewPublicationInstruction(rec, rec.ReportPath)
-			if !strings.Contains(text, want) || !strings.Contains(text, "report.ready.json") || !strings.Contains(text, "授权") || !strings.Contains(text, "submitted") {
+			if !strings.Contains(text, want) || !strings.Contains(text, "report.ready.json") || !strings.Contains(text, "授权") || !strings.Contains(text, "submitted") || strings.Contains(text, "resolve_report") || strings.Contains(text, "review resolve") {
 				t.Fatal(parent, kind, text)
 			}
 			cont := reviewPublicationInstructionFor(rec, rec.ReportPath, true)
-			if !strings.Contains(cont, want) || !strings.Contains(cont, "report.ready.json") || !strings.Contains(cont, "授权") || !strings.Contains(cont, "submitted") {
+			if !strings.Contains(cont, want) || !strings.Contains(cont, "report.ready.json") || !strings.Contains(cont, "授权") || !strings.Contains(cont, "submitted") || strings.Contains(cont, "resolve_report") || strings.Contains(cont, "review resolve") {
 				t.Fatal("continuation missing required contract:", parent, kind, cont)
 			}
 			if len(cont) >= len(text) {

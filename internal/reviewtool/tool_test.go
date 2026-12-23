@@ -6,7 +6,10 @@ import (
 )
 
 func TestReviewToolRejectsInvalidArgumentsAndRoutingOverrides(t *testing.T) {
-	for _, raw := range []string{"null", "[]", "{} {}", "{\"feedback\":null}", "{\"target\":\"other\"}", "{\"path\":\"file\"}", "{\"instruction\":\"" + strings.Repeat("x", 4097) + "\"}", "{\"feedback\":\"\\u0000\"}"} {
+	for _, raw := range []string{
+		"null", "[]", "{} {}", `{"feedback":null}`, `{"target":"other"}`, `{"path":"file"}`, `{"action":"resolve"}`,
+		`{"feedback":"a","feedback":"b"}`, `{"feedback":null,"feedback":"ok"}`, `{"instruction":"` + strings.Repeat("x", 4097) + `"}`, `{"feedback":"\u0000"}`,
+	} {
 		if _, err := Parse([]byte(raw)); err == nil {
 			t.Fatal("accepted malformed or out-of-scope request", raw)
 		}
@@ -27,6 +30,8 @@ func TestParseDraftValidatesScopeAndLimits(t *testing.T) {
 		`{"requirement":"   "}`,
 		`{"requirement":null}`,
 		`{"requirement":"ok"} {}`,
+		`{"requirement":"a","requirement":"b"}`,
+		`{"requirement":null,"requirement":"ok"}`,
 		`{"requirement":"ok","parentId":"codex:1"}`,
 		`{"requirement":"ok","dir":"C:/proj"}`,
 		`{"requirement":"ok","provider":"codex"}`,

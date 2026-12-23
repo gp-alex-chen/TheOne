@@ -1,5 +1,5 @@
 import {providerDisplayName} from '../agents/capabilities.js';
-import {isLiveTerminal, providerForSession, resolveLiveSessionToken} from '../sessions/identity.js';
+import {isLiveTerminal, resolveLiveSessionToken} from '../sessions/identity.js';
 import {attachModalBehavior, createButton, createField} from '../ui/modal.js';
 import { dirIdentity } from '../utils.js';
 
@@ -42,9 +42,6 @@ export function createReviewController({
   let newMode, reuseMode, reuseFields, reviewPicker, reuseNote, newConfig, reportNote;
   let choicesSignature = '';
   let dismissConfirmation = null;
-  let pendingReviewID = '';
-  let pendingReviewState = '';
-  let pendingReviewMissingReason = '';
 
   async function load() {
     if (typeof backend.LoadReviewState !== 'function') return;
@@ -54,7 +51,7 @@ export function createReviewController({
       if (request !== loadGeneration) return;
       if (!Array.isArray(doc?.rules) || !Array.isArray(doc?.sessions)) throw new Error('审核数据格式无效');
       const nextSignature = JSON.stringify(doc);
-      if (nextSignature === signature) {reconcilePendingReview();refreshReuse();return;}
+      if (nextSignature === signature) {refreshReuse();return;}
       signature = nextSignature;
       rules = doc.rules;
       savedReviews = doc.sessions;
@@ -70,17 +67,11 @@ export function createReviewController({
       }
       renderRules();
       renderReviewOptions();
-      reconcilePendingReview();
       syncOpenDefaults();
       refreshReuse();
       onChange?.();
     } catch (error) {
       if (request === loadGeneration) {
-        if (pendingReviewID && pendingReviewState === 'loading') {
-          pendingReviewState = 'missing';
-          pendingReviewMissingReason = '核对目标审核会话失败，请重试或从下拉框重新选择。';
-          updateButtons();
-        }
         setStatus('读取审核记录失败: ' + error, 'warn');
       }
     }
@@ -110,7 +101,7 @@ export function createReviewController({
     sessionOptions.append(el('div', 'review-field-label', '审核会话'), modes);
     reuseFields = el('div', 'review-reuse-fields');reuseFields.hidden = true;
     reviewPicker = el('select');reviewPicker.id = 'review-existing-session';
-    reviewPicker.addEventListener('change', () => {pendingReviewID = '';pendingReviewState = '';pendingReviewMissingReason = '';errorNode.textContent = '';updateButtons();});
+    reviewPicker.addEventListener('change', () => {errorNode.textContent = '';updateButtons();});
     reuseNote = el('p', 'review-note');reuseNote.id = 'review-reuse-status';reuseNote.setAttribute('role', 'status');
     reuseFields.append(field('已有审核会话', reviewPicker), reuseNote);
     sessionOptions.appendChild(reuseFields);
@@ -118,7 +109,7 @@ export function createReviewController({
     handoffGroup.appendChild(el('summary', '', '交付说明与文件（可选）'));
     handoff = el('textarea', 'review-requirement');handoff.id = 'review-handoff';handoff.rows = 3;handoff.maxLength = 8192;
     handoff.setAttribute('aria-label', '交给审核者的交付说明');
-    handoff.placeholder = '自动附带最近回复，或添加交付文件。可补充本次成果、验证和已知限制。';
+    handoff.placeholder = '默认留空。按需点击下方“读取最近结果”或“添加交付文件”，也可手动补充本次成果、验证与已知限制。';
     const handoffActions = el('div', 'review-save-row');
     handoffRead = button('读取最近结果', 'review-handoff-read', () => readHandoff(false, { expand: true }));
     handoffFile = button('添加交付文件', 'review-handoff-file', () => readHandoff(true, { expand: true }));
@@ -173,7 +164,8 @@ export function createReviewController({
       handoffGroup, handoffNote, reportNote, errorNode, footer);
     overlay.appendChild(dialog);documentRef.body.appendChild(overlay);
     modal = attachModalBehavior({overlay, dialog, documentRef, workspaceRoot,
-      focusableSelector: 'button, input, textarea, select, summary', onRequestClose: close});
+      focusableSelector: 'button, input, textarea, select, summary',
+      closeOnBackdrop: false, onRequestClose: close});
   }
 
   function availableReviews(session = target) {
@@ -223,53 +215,17 @@ export function createReviewController({
       option.value = choice.id;
       reviewPicker.appendChild(option);
     }
-    const preferred = pendingReviewID
-      ? (choices.some(choice => choice.id === pendingReviewID) ? pendingReviewID : '')
-      : selected;
-    reviewPicker.value = choices.some(choice => choice.id === preferred) ? preferred : '';
-    if (reviewPicker.value && reviewPicker.value === pendingReviewID) {
-      pendingReviewID = '';
-      pendingReviewState = 'matched';
-      pendingReviewMissingReason = '';
-    }
-  }
-
-  function reconcilePendingReview() {
-    if (!target || !overlay || overlay.hidden || mode !== 'reuse' || !pendingReviewID) return;
-    const reviews = availableReviews();
-    if (reviews.some(record => record.id === pendingReviewID)) {
-      reviewPicker.value = pendingReviewID;
-      pendingReviewID = '';
-      pendingReviewState = 'matched';
-      pendingReviewMissingReason = '';
-      updateButtons();
-      return;
-    }
-    reviewPicker.value = '';
-    pendingReviewState = 'missing';
-    const deleting = (state.reviewDeletions || []).some(op => op.reviewId === pendingReviewID);
-    const saved = savedReviews.find(record => record.id === pendingReviewID);
-    if (deleting) {
-      pendingReviewMissingReason = '所选审核会话正在删除或待核验，暂不可继续复审；如需复审其他审核，请手动选择。';
-    } else if (saved && !saved.childId) {
-      pendingReviewMissingReason = '所选审核会话身份尚未确认，暂不可继续复审；确认后再试，或手动选择其他审核。';
-    } else {
-      pendingReviewMissingReason = '所选审核会话已不可复用或不存在；如需复审其他审核，请从下拉框重新选择。';
-    }
-    updateButtons();
+    reviewPicker.value = choices.some(choice => choice.id === selected) ? selected : '';
   }
 
   function setMode(next) {
     if (busy || mode === next) return;
     mode = next;
     errorNode.textContent = '';
-    if (mode === 'reuse' && !reviewPicker.value && !pendingReviewID) {
+    if (mode === 'reuse' && !reviewPicker.value) {
       const reviews = availableReviews();
       if (reviews.length > 0) reviewPicker.value = reviews[0].id;
     } else if (mode === 'new') {
-      pendingReviewID = '';
-      pendingReviewState = '';
-      pendingReviewMissingReason = '';
       if (!modelLoading && loadedModelsProvider !== agent.value) {
         void loadModels();
         return;
@@ -505,9 +461,7 @@ export function createReviewController({
       const descriptions = {open: '已打开', closed: '已关闭，可打开后继续审核',
         waiting: '等待审核会话身份确认', switched: '终端已切换会话，请先核对或关闭该终端'};
       const detail = record ? [descriptions[status], reviewTime(record)].filter(Boolean).join(' · ')
-        : pendingReviewID && pendingReviewState === 'loading' ? '正在核对所选审核会话…'
-          : pendingReviewID && pendingReviewState === 'missing' ? pendingReviewMissingReason
-            : reviewPicker.options.length > 1 ? '从当前原会话关联的审核中选择。' : '当前原会话暂无可复用的审核会话。';
+        : reviewPicker.options.length > 1 ? '从当前原会话关联的审核中选择。' : '当前原会话暂无可复用的审核会话。';
       if (reuseNote.textContent !== detail) reuseNote.textContent = detail;
     }
     const empty = !input.value.trim();
@@ -701,20 +655,7 @@ export function createReviewController({
     const requestedReuse = options?.mode === 'reuse' || draft?.mode === 'reuse';
     if (requestedReuse && (!draft || reusable.length > 0)) {
       mode = 'reuse';
-      const requestedId = typeof options.reviewId === 'string' ? options.reviewId : '';
-      pendingReviewID = requestedId;
-      pendingReviewState = '';
-      pendingReviewMissingReason = '';
-      if (requestedId) {
-        if (reusable.some(record => record.id === requestedId)) {
-          reviewPicker.value = requestedId;
-          pendingReviewID = '';
-          pendingReviewState = 'matched';
-        } else {
-          reviewPicker.value = '';
-          pendingReviewState = 'loading';
-        }
-      } else if (reusable.length > 0) {
+      if (reusable.length > 0) {
         reviewPicker.value = reusable[0].id;
       } else {
         initialFocus = closeButton;
@@ -722,36 +663,17 @@ export function createReviewController({
       updateButtons();
       if (draft && !startButton.disabled) initialFocus = startButton;
       modal.open(initialFocus);void load();
-      if (!draft) void readHandoff(false);
       return;
     }
     if (draft && requestedReuse && reusable.length === 0) {
       handoffNote.textContent = '未找到可复用的历史审核，已自动切至新建审核，请核对后点击确认发起。';
     }
-    pendingReviewID = '';pendingReviewState = '';pendingReviewMissingReason = '';
     updateButtons();
     modal.open(initialFocus);void loadModels();void load();
-    if (!draft) void readHandoff(false);
-  }
-  function openForReview(childSession) {
-    if (!childSession?.reviewId) return;
-    const record = savedReviews.find(item => item.id === childSession.reviewId)
-      || (state.reviewSessions || []).find(item => item.id === childSession.reviewId);
-    if (!record) {
-      setStatus('未找到该审核会话记录', 'warn');
-      return;
-    }
-    const parentSession = {
-      id: record.parentId,
-      name: state.sessionNames.get(record.parentId) || record.parentName || '原会话',
-      dir: record.dir,
-      provider: providerForSession(state, record.parentId, {explicitProvider: record.parentProvider}),
-    };
-    open(parentSession, {mode: 'reuse', reviewId: record.id});
   }
   function close() {
     if (!overlay || busy) return;
-    generation++;target = null;dismissConfirmation = null;pendingReviewID = '';pendingReviewState = '';pendingReviewMissingReason = '';
+    generation++;target = null;dismissConfirmation = null;
     pendingSelection = null;userEditedConfig = false;loadedModelsProvider = '';
     ++handoffGeneration;
     ++modelGeneration;modelLoading = false;
@@ -767,5 +689,5 @@ export function createReviewController({
   function isOpen() {
     return Boolean(overlay && !overlay.hidden);
   }
-  return {load, open, openForReview, close, stop, isOpen, refreshReuse, getDefault, reusableReviewsFor};
+  return {load, open, close, stop, isOpen, refreshReuse, getDefault, reusableReviewsFor};
 }

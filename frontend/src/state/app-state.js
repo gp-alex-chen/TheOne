@@ -21,7 +21,6 @@ export function createAppState() {
     pendingNew: [],
     reviewSessions: [],
     reviewDeletions: [],
-    unreadReviewReports: new Map(),
     handledReviewReports: new Set(),
     realToNew: new Map(),
     newToReal: new Map(),

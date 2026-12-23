@@ -340,3 +340,63 @@ func TestReviewToolSuppressesReportReadyOnSuccessAndAnnouncesOnFailure(t *testin
 		t.Fatalf("retry autonomous send did not emit review_feedback_sent(V2): reports=%+v feedbacks=%+v", reports, feedbacks)
 	}
 }
+
+func TestReviewToolFailureSkipsAnnouncingStaleOrDeletedReport(t *testing.T) {
+	t.Run("superseded by newer report before validation", func(t *testing.T) {
+		a, p, rec, submit := reviewToolFixture(t, provider.Codex)
+		ctx := context.Background()
+		observer := newReviewReportObserver(a, ctx, a.currentEvents(), rec, false)
+		checks := 0
+		var v2Reports []deliveryChange
+		res := submit(ctx, rec.ChildID, reviewtool.Request{}, func() error {
+			checks++
+			if checks == 2 {
+				// V1 has been persisted silently; watcher scan of V1 is suppressed.
+				observer.scan()
+				if r, fb := reviewDeliveryEvents(a.currentEvents()); len(r) != 0 || len(fb) != 0 {
+					t.Fatalf("suppressed V1 scan leaked events: %+v %+v", r, fb)
+				}
+				// Now V2 supersedes V1 and watcher announces V2.
+				writePublicationFile(t, rec.ReportPath, "新版 V2 覆盖旧版 V1")
+				writeMinimalPublicationReceipt(t, rec.ReportPath, rec.ID)
+				observer.scan()
+				v2Reports, _ = reviewDeliveryEvents(a.currentEvents())
+			}
+			return nil
+		})
+		if res.Status != "report_changed" || p.sent != 0 {
+			t.Fatalf("expected report_changed without delivery, got %#v sent=%d", res, p.sent)
+		}
+		if len(v2Reports) != 1 {
+			t.Fatalf("expected V2 announcement during check, got %+v", v2Reports)
+		}
+		if reports, feedbacks := reviewDeliveryEvents(a.currentEvents()); len(reports) != 0 || len(feedbacks) != 0 {
+			t.Fatalf("stale V1 failure must not announce expired V1: reports=%+v feedbacks=%+v", reports, feedbacks)
+		}
+		tasks, err := a.store.FileTasks()
+		if err != nil || len(tasks) != 0 {
+			t.Fatalf("expected 0 file tasks, got %+v err=%v", tasks, err)
+		}
+	})
+
+	t.Run("review deleted before validation", func(t *testing.T) {
+		a, p, rec, submit := reviewToolFixture(t, provider.Codex)
+		ctx := context.Background()
+		checks := 0
+		res := submit(ctx, rec.ChildID, reviewtool.Request{}, func() error {
+			checks++
+			if checks == 2 {
+				if err := a.store.DeleteReviewSession(rec.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return nil
+		})
+		if res.Status != "rejected" || p.sent != 0 {
+			t.Fatalf("expected rejected after deletion, got %#v sent=%d", res, p.sent)
+		}
+		if reports, feedbacks := reviewDeliveryEvents(a.currentEvents()); len(reports) != 0 || len(feedbacks) != 0 {
+			t.Fatalf("deleted review failure must not announce V1: reports=%+v feedbacks=%+v", reports, feedbacks)
+		}
+	})
+}

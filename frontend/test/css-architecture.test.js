@@ -438,12 +438,10 @@ test('sidebar brand trigger hosts the enlarged inverted icon for agent filtering
   assert.equal(fs.existsSync(path.join(sourceDir, 'assets/one-white.png')), true);
 });
 
-test('review workflow enhancements expose report-ready indicator and parent status banner tokens', () => {
+test('review workflow enhancements expose parent status banner and fix-mode tokens without report indicator', () => {
   const sidebar = read('sidebar.css');
   const menus = read('menus.css');
-  const reportIndicator = splitBlock(sidebar, '\\.s-indicator\\[data-indicator="report"\\]');
-  assert.match(reportIndicator, /color:\s*var\(--accent\)/);
-  assert.match(reportIndicator, /cursor:\s*pointer/);
+  assert.doesNotMatch(sidebar, /\.s-indicator\[data-indicator="report"\]/);
   const parentStatus = splitBlock(menus, '\\.review-parent-status');
   assert.match(parentStatus, /border:\s*1px solid var\(--border\)/);
   assert.match(splitBlock(menus, '\\.review-parent-status\\[data-status="open"\\]'), /color:\s*var\(--ok\)/);

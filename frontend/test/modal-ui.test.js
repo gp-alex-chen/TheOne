@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {attachModalBehavior, createButton, createField, registerModalDismissal} from '../src/ui/modal.js';
 import {createReviewController} from '../src/reviews/controller.js';
+import {createReviewFeedbackController} from '../src/reviews/feedback.js';
+import {createReviewDeletionController} from '../src/reviews/deletion.js';
 import {createFileInstructionController} from '../src/sessions/file-instructions.js';
 import {createAppState} from '../src/state/app-state.js';
 
@@ -298,4 +300,100 @@ test('opening any modal invokes registered transient-menu dismissers and reverse
   assert.equal(dismissed, 2, 'unregistered dismisser must not fire again');
   modalA.modal.destroy();
   modalB.modal.destroy();
+});
+
+test('closeOnBackdrop=false prevents accidental backdrop dismissal across all review modals while keeping Escape and explicit buttons working', async () => {
+  const f = fixture();
+  const v = f.view({closeOnBackdrop: false});
+  v.modal.open(v.first);
+  v.overlay.dispatch('click');
+  assert.equal(v.requests, 0);
+  assert.equal(v.modal.isOpen(), true);
+  v.overlay.dispatch('keydown', {key: 'Escape'});
+  assert.equal(v.requests, 1);
+  assert.equal(v.modal.isOpen(), false);
+  v.modal.destroy();
+
+  const state = createAppState();
+  state.agentProviders.set('codex', {id: 'codex', name: 'Codex', fileSendMode: 'rpc'});
+  const parent = {id: 'codex:parent', name: '原会话', dir: 'work', provider: 'codex'};
+  const backend = {
+    LoadReviewState: async () => ({rules: [], sessions: []}),
+    ListReviewModels: async () => [],
+    GetReviewFeedbackView: async id => ({
+      review: {id, parentId: parent.id, parentName: parent.name, dir: parent.dir, provider: 'codex'},
+      report: {id: 'rep-1', body: 'ok', hash: '12345678'},
+      reportPath: 'work/report.md',
+      fileTasks: [],
+      canSendFile: true,
+    }),
+    ListFileInstructions: async () => [],
+    GetReviewDeleteInfo: async () => ({
+      id: 'codex:child', name: '审核会话', provider: 'codex', dir: 'work',
+      supported: true, exists: true, running: false, pending: false,
+    }),
+  };
+  const deps = {...f, state, backend, setStatus() {}, setTimeoutFn: () => 1, clearTimeoutFn() {}};
+  const q = selector => f.documentRef.body.querySelector(selector);
+
+  const review = createReviewController(deps);
+  review.open(parent);
+  await Promise.resolve();
+  assert.equal(f.workspaceRoot.inert, true);
+  q('#review-overlay').dispatch('click');
+  assert.equal(q('#review-overlay').hidden, false, 'review dialog must ignore backdrop clicks');
+  assert.equal(f.workspaceRoot.inert, true);
+  q('#review-overlay').querySelector('.review-close').click();
+  assert.equal(q('#review-overlay').hidden, true);
+  assert.equal(f.workspaceRoot.inert, false);
+  review.open(parent);
+  await Promise.resolve();
+  q('#review-overlay').dispatch('keydown', {key: 'Escape'});
+  assert.equal(q('#review-overlay').hidden, true);
+  assert.equal(f.workspaceRoot.inert, false);
+  review.stop();
+
+  const feedback = createReviewFeedbackController(deps);
+  await feedback.open({reviewId: 'rev-1', id: 'codex:child'});
+  assert.equal(f.workspaceRoot.inert, true);
+  q('#review-feedback-overlay').dispatch('click');
+  assert.equal(q('#review-feedback-overlay').hidden, false, 'feedback dialog must ignore backdrop clicks');
+  q('#review-feedback-overlay').querySelector('.review-close').click();
+  assert.equal(q('#review-feedback-overlay').hidden, true);
+  assert.equal(f.workspaceRoot.inert, false);
+  await feedback.open({reviewId: 'rev-1', id: 'codex:child'});
+  q('#review-feedback-overlay').dispatch('keydown', {key: 'Escape'});
+  assert.equal(q('#review-feedback-overlay').hidden, true);
+  assert.equal(f.workspaceRoot.inert, false);
+  feedback.stop();
+
+  const fileInst = createFileInstructionController(deps);
+  await fileInst.open(parent, {file: {path: 'work/report.md', hash: 'h1'}});
+  assert.equal(f.workspaceRoot.inert, true);
+  q('#file-instruction-overlay').dispatch('click');
+  assert.equal(q('#file-instruction-overlay').hidden, false, 'file instruction dialog must ignore backdrop clicks');
+  q('#file-instruction-close').click();
+  assert.equal(q('#file-instruction-overlay').hidden, true);
+  assert.equal(f.workspaceRoot.inert, false);
+  await fileInst.open(parent, {file: {path: 'work/report.md', hash: 'h1'}});
+  q('#file-instruction-overlay').dispatch('keydown', {key: 'Escape'});
+  assert.equal(q('#file-instruction-overlay').hidden, true);
+  assert.equal(f.workspaceRoot.inert, false);
+  fileInst.stop();
+
+  const deletion = createReviewDeletionController(deps);
+  deletion.open({reviewId: 'rev-1'});
+  await Promise.resolve();
+  assert.equal(f.workspaceRoot.inert, true);
+  q('#review-delete-overlay').dispatch('click');
+  assert.equal(q('#review-delete-overlay').hidden, false, 'delete review dialog must ignore backdrop clicks');
+  q('#review-delete-overlay').querySelector('.review-close').click();
+  assert.equal(q('#review-delete-overlay').hidden, true);
+  assert.equal(f.workspaceRoot.inert, false);
+  deletion.open({reviewId: 'rev-1'});
+  await Promise.resolve();
+  q('#review-delete-overlay').dispatch('keydown', {key: 'Escape'});
+  assert.equal(q('#review-delete-overlay').hidden, true);
+  assert.equal(f.workspaceRoot.inert, false);
+  deletion.stop();
 });

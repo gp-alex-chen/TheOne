@@ -210,12 +210,11 @@ export function createAgentController(deps) {
       item.classList?.toggle?.('has-unread', hasUnread);
       const info = sessionPresentation(state, id, classifyAgent(id));
       const deletionPending = item.dataset?.deletionPending === 'true';
-      const reportReady = Boolean(item.dataset?.reviewId && !deletionPending && state.unreadReviewReports?.has(item.dataset.reviewId));
       const indicator = item.querySelector?.('.s-indicator');
       if (indicator) {
-        paintSessionIndicator(indicator, sidebarIndicator(info, { deletionPending, reportReady }));
+        paintSessionIndicator(indicator, sidebarIndicator(info, { deletionPending }));
       }
-      syncSessionRowTitle(item, info, deletionPending, reportReady);
+      syncSessionRowTitle(item, info, deletionPending);
       const badge = item.querySelector?.('.badge');
       if (badge) {
         if (badge.dataset) badge.dataset.deletionPending = String(deletionPending);

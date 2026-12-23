@@ -158,10 +158,22 @@ func callRaw(ctx context.Context, prefix, id string, payload any, disconnectedMs
 		return rejected
 	}
 	name, _ := windows.UTF16PtrFromString(prefix + id)
-	pipe, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING,
-		windows.FILE_FLAG_OVERLAPPED|windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION, 0)
-	if err != nil {
-		return rejected
+	var pipe windows.Handle
+	var err error
+	for attempt := 0; ; attempt++ {
+		pipe, err = windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING,
+			windows.FILE_FLAG_OVERLAPPED|windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION, 0)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, windows.ERROR_PIPE_BUSY) || attempt >= 50 {
+			return rejected
+		}
+		select {
+		case <-ctx.Done():
+			return rejected
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 	defer windows.CloseHandle(pipe)
 	mode := uint32(windows.PIPE_READMODE_MESSAGE)

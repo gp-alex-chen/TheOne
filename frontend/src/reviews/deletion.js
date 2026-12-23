@@ -26,7 +26,7 @@ export function createReviewDeletionController({state,backend,documentRef,el,wor
     verify=button('核验删除结果','review-delete-verify',()=>run('verify'));remove=button('确认原生删除','review-delete-confirm',()=>run('delete'));
     footer.append(cancel,refresh,verify,remove);dialog.append(header,details,scope,instructions,message,footer);overlay.appendChild(dialog);documentRef.body.appendChild(overlay);
     modal = attachModalBehavior({overlay, dialog, documentRef, workspaceRoot,
-      focusableSelector: 'button', onRequestClose: close});
+      focusableSelector: 'button', closeOnBackdrop: false, onRequestClose: close});
   }
   function update(){closeButton.disabled=cancel.disabled=busy;refresh.disabled=busy||loading;verify.disabled=busy||loading||!info||info.running;remove.disabled=busy||loading||!info?.supported||info.pending||!info.exists;remove.hidden=Boolean(info&&!info.supported);remove.textContent=busy?'正在处理…':'确认原生删除';}
   async function loadInfo(keepMessage=false){

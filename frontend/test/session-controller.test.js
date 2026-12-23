@@ -219,7 +219,6 @@ function makeFixture(options = {}) {
     onProjects: (list) => projectCalls.push(list),
     loadReviews: options.loadReviews,
     onReview: options.onReview,
-    onContinueReview: options.onContinueReview,
     getReusableReviews: options.getReusableReviews,
     onReviewFeedback: options.onReviewFeedback,
     onFileInstruction: options.onFileInstruction,
@@ -3229,11 +3228,11 @@ test('session controller binds and cleans up ResizeObserver to refresh truncated
   assert.equal(observers[1].disconnected, true);
 });
 
-test('context menus expose continue-review directly on review children and parent sessions with reusable reviews', async () => {
+test('context menus expose continue-review on parent sessions only and keep review child menu focused', async () => {
   const dir = 'D:\\work\\demo';
   const parent = { id: 'claude-parent', name: '主会话', dir, provider: 'claude', time: 'now', updatedAtMs: 5000 };
   const child = { id: 'codex:child-1', name: '审核 · 主会话', dir, provider: 'codex', time: 'now', updatedAtMs: 6000 };
-  const reviewCalls = [], continueCalls = [];
+  const reviewCalls = [];
   const f = makeFixture({
     projectResults: [[dir]],
     ListAgentProviders: async () => [
@@ -3241,7 +3240,6 @@ test('context menus expose continue-review directly on review children and paren
       { id: 'codex', name: 'Codex', hasHistory: true, hasRename: true },
     ],
     onReview: (target, opts) => reviewCalls.push({ id: target.id, opts }),
-    onContinueReview: target => continueCalls.push(target),
     onReviewFeedback: () => {},
     onDeleteReview: () => {},
     getReusableReviews: target => target.id === parent.id ? [{ id: 'rev-1' }] : [],
@@ -3263,16 +3261,14 @@ test('context menus expose continue-review directly on review children and paren
   menu.children[1].listeners.get('click')({ stopPropagation() {} });
   assert.deepEqual(reviewCalls, [{ id: parent.id, opts: { mode: 'reuse' } }]);
 
-  // Review child context menu includes 继续复审… directly.
+  // Review child context menu omits 继续复审… and keeps feedback/delete/rename/archive.
   childRow.listeners.get('contextmenu')({ clientX: 20, clientY: 30, preventDefault() {} });
-  assert.deepEqual(menu.children.map(i => i.textContent), ['审核结果与反馈…', '继续复审…', '删除会话（Agent 原生）…', '重命名…', '归档（不再显示）']);
-  menu.children[1].listeners.get('click')({ stopPropagation() {} });
-  assert.equal(continueCalls.length, 1);
-  assert.equal(continueCalls[0].reviewId, 'rev-1');
+  assert.deepEqual(menu.children.map(i => i.textContent), ['审核结果与反馈…', '删除会话（Agent 原生）…', '重命名…', '归档（不再显示）']);
 
-  // Active context exposes canContinueReview for command palette.
+  // Active context does not expose retired canContinueReview / canDismissReviewReport flags.
   f.state.terminals.set(child.id, { exited: false, dir, provider: 'codex' });
   f.state.activeToken = child.id;
-  assert.equal(f.controller.getActiveSessionContext().canContinueReview, true);
+  assert.equal(f.controller.getActiveSessionContext().canContinueReview, undefined);
+  assert.equal(f.controller.getActiveSessionContext().canDismissReviewReport, undefined);
   f.controller.stop();
 });

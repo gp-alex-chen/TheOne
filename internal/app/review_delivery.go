@@ -517,6 +517,27 @@ func (a *App) emitReviewFeedbackSent(d *eventDispatcher, reviewID, reportID, tas
 	})
 }
 
+func (a *App) shouldAnnounceReviewReport(reviewID, reportID string) bool {
+	if reviewID == "" || reportID == "" || a.store == nil {
+		return false
+	}
+	doc, err := a.store.Reviews()
+	if err != nil {
+		return false
+	}
+	for _, op := range doc.Deletions {
+		if op.ReviewID == reviewID {
+			return false
+		}
+	}
+	for _, rec := range doc.Sessions {
+		if rec.ID == reviewID {
+			return rec.ReportID == reportID
+		}
+	}
+	return false
+}
+
 func (a *App) publishReport(ctx context.Context, d *eventDispatcher, rec state.ReviewSession, publication reviewfs.ReportPublication, announce bool) (state.ReviewReport, bool, error) {
 	return a.publishReportWithSuppression(ctx, d, rec, publication, announce, false)
 }
@@ -919,7 +940,7 @@ func (a *App) submitReviewFeedback(d *reviewDispatch, req reviewtool.Request) re
 	}
 	feedbackDelivered := false
 	defer func() {
-		if added && !feedbackDelivered {
+		if added && !feedbackDelivered && a.shouldAnnounceReviewReport(d.expected.ID, report.ID) {
 			a.emitReviewReturn(a.currentEvents(), d.expected.ID, report.ID)
 		}
 	}()

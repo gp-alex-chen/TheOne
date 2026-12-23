@@ -762,9 +762,9 @@ test('sidebar toggle command reflects real workspaceController collapsed state a
   workspaceController.stop();
 });
 
-test('command palette exposes 继续复审… when active session is a confirmed review child', () => {
+test('command palette omits retired child continue-review and report-dismiss commands on review children', () => {
   const state = createAppState();
-  const opened = [];
+  const feedbackOpened = [];
   const commands = buildWorkspaceCommands({
     state,
     sessionController: {
@@ -773,7 +773,6 @@ test('command palette exposes 继续复审… when active session is a confirmed
         session: { id: 'codex:child', reviewId: 'rev-1', reviewParentId: 'parent', name: '审核 · 原会话', dir: 'work', provider: 'codex' },
         canReview: false,
         canReviewFeedback: true,
-        canContinueReview: true,
         canDeleteReview: true,
         canRename: true,
         canArchive: true,
@@ -781,14 +780,15 @@ test('command palette exposes 继续复审… when active session is a confirmed
       }),
       verifySessionContext: () => true,
     },
-    reviewController: { openForReview: (session) => opened.push(session) },
-    reviewFeedbackController: { open() {} },
+    reviewController: {},
+    reviewFeedbackController: { open: (session) => feedbackOpened.push(session) },
     reviewDeletionController: { open() {} },
   });
-  const cmd = commands.find((c) => c.id === 'session.review-child-continue');
-  assert.ok(cmd);
-  assert.equal(cmd.title, '继续复审…');
-  cmd.run();
-  assert.equal(opened.length, 1);
-  assert.equal(opened[0].reviewId, 'rev-1');
+  assert.equal(commands.find((c) => c.id === 'session.review-child-continue'), undefined);
+  assert.equal(commands.find((c) => c.id === 'session.review-report-dismiss'), undefined);
+  const feedbackCmd = commands.find((c) => c.id === 'session.review-feedback');
+  assert.ok(feedbackCmd);
+  feedbackCmd.run();
+  assert.equal(feedbackOpened.length, 1);
+  assert.equal(feedbackOpened[0].reviewId, 'rev-1');
 });

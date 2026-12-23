@@ -326,7 +326,6 @@ test('Codex rpc feedback sends directly in one step, focuses parent, and keeps d
     newToReal: new Map(),
     pendingNew: [],
     agentProviders: new Map([['codex', { fileSendMode: 'rpc' }]]),
-    unreadReviewReports: new Map([['review', 'rep-1']]),
     handledReviewReports: new Set(),
   };
   const seen = [];
@@ -349,7 +348,6 @@ test('Codex rpc feedback sends directly in one step, focuses parent, and keeps d
 
   await f.controller.open({ reviewId: 'review' });
   assert.deepEqual(seen, ['review']);
-  assert.equal(state.unreadReviewReports.has('review'), false);
   assert.equal(state.handledReviewReports.has('rep-1'), true);
   assert.equal(f.q('#review-parent-status').hidden, false);
   assert.equal(f.q('#review-parent-status').dataset.status, 'open');
@@ -674,7 +672,7 @@ test('Codex direct RPC locks panel on unknown result or post-prepare error while
   assert.equal(f3.q('#review-feedback-overlay').hidden, true);
 });
 
-test('new report delivered during initial load shows stale-report prompt for v1, stays quiet when v2 is already loaded, and restores unread on load failure close', async () => {
+test('new report delivered during initial load shows stale-report prompt for v1, stays quiet when v2 is already loaded, and ignores handled or stale older report events', async () => {
   // 1. Initial load returns v1 after v2 review_report arrived -> keeps v1 pinned and surfaces refresh prompt.
   let finishInitial;
   let calls = 0;
@@ -733,38 +731,26 @@ test('new report delivered during initial load shows stale-report prompt for v1,
   assert.doesNotMatch(msg2.textContent, /检测到新版审核报告/);
   f2.controller.stop();
 
-  // 3. Initial load fails after v2 arrived and user closes -> unreadReviewReports retains rev with reportId v2.
-  let rejectInitial;
+  // 3. Handled or stale earlier report arriving while viewing v2 must NOT trigger a false new-report banner.
+  const state3 = { handledReviewReports: new Set(['v1-handled']) };
   let calls3 = 0;
-  const state3 = { unreadReviewReports: new Map(), handledReviewReports: new Set() };
   const f3 = fixture({
-    GetReviewFeedbackView: () => ++calls3 === 1
-      ? new Promise((_, reject) => { rejectInitial = reject; })
-      : Promise.reject(new Error('load failed')),
+    GetReviewFeedbackView: async () => {
+      calls3++;
+      return v2View;
+    },
   }, { state: state3 });
-  const opening3 = f3.controller.open({ reviewId: 'rev' });
-  f3.controller.observeDeliveryChanged({ kind: 'review_report', reviewId: 'rev', reportId: 'v2' });
-  rejectInitial(new Error('load failed'));
-  await opening3;
-  f3.controller.close();
-  assert.equal(state3.unreadReviewReports.get('rev'), 'v2');
-
-  // 4. If v2 was already handled (e.g., autonomously sent) before close, failed load does not re-add unread.
-  let rejectInitial4;
-  let calls4 = 0;
-  const state4 = { unreadReviewReports: new Map(), handledReviewReports: new Set() };
-  const f4 = fixture({
-    GetReviewFeedbackView: () => ++calls4 === 1
-      ? new Promise((_, reject) => { rejectInitial4 = reject; })
-      : Promise.reject(new Error('load failed')),
-  }, { state: state4 });
-  const opening4 = f4.controller.open({ reviewId: 'rev' });
-  f4.controller.observeDeliveryChanged({ kind: 'review_report', reviewId: 'rev', reportId: 'v2' });
-  state4.handledReviewReports.add('v2');
-  rejectInitial4(new Error('load failed'));
-  await opening4;
-  f4.controller.close();
-  assert.equal(state4.unreadReviewReports.has('rev'), false);
+  await f3.controller.open({ reviewId: 'rev' });
+  const msg3 = () => f3.q('.review-feedback-dialog').children.find(node => node.className === 'review-note');
+  // 3a. Already-handled older report is ignored immediately without triggering refresh or warning.
+  await f3.controller.observeDeliveryChanged({ kind: 'review_report', reviewId: 'rev', reportId: 'v1-handled' });
+  assert.equal(calls3, 1);
+  assert.doesNotMatch(msg3().textContent, /检测到新版审核报告/);
+  // 3b. A genuine unhandled newer report v3 still triggers the new-report prompt.
+  await f3.controller.observeDeliveryChanged({ kind: 'review_report', reviewId: 'rev', reportId: 'v3-new' });
+  assert.equal(calls3, 2);
+  assert.match(msg3().textContent, /检测到新版审核报告/);
+  f3.controller.stop();
 });
 
 test('returning from AG confirmation enables opinion field before focusing and refreshes pending AG receipts', async () => {

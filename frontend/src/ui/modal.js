@@ -73,6 +73,7 @@ export function createField(el, labelText, control) {
 export function attachModalBehavior({
   overlay, dialog, documentRef, workspaceRoot,
   focusableSelector = 'button, input, textarea, select',
+  closeOnBackdrop = true,
   onRequestClose, onBeforeOpen, keyboardTarget,
 }) {
   const keyTarget = keyboardTarget || (typeof documentRef?.addEventListener === 'function' ? documentRef : overlay);
@@ -93,7 +94,7 @@ export function attachModalBehavior({
   }
 
   function onBackdropClick(event) {
-    if (isOpen() && event.target === overlay) onRequestClose();
+    if (closeOnBackdrop && isOpen() && event.target === overlay) onRequestClose();
   }
 
   function onKeydown(event) {
@@ -193,7 +194,7 @@ export function attachModalBehavior({
   }
 
   instance.isOpen = isOpen;
-  overlay?.addEventListener('click', onBackdropClick);
+  if (closeOnBackdrop) overlay?.addEventListener('click', onBackdropClick);
   keyTarget?.addEventListener('keydown', onKeydown);
   return {open, close, isOpen, destroy};
 }

@@ -61,7 +61,7 @@ export function createFileInstructionController({state, backend, documentRef, el
       }
     });
     modal = attachModalBehavior({overlay, dialog, documentRef, workspaceRoot,
-      focusableSelector: 'button, input, textarea', onRequestClose: close,
+      focusableSelector: 'button, input, textarea', closeOnBackdrop: false, onRequestClose: close,
       onBeforeOpen: () => {
         onFocusTarget?.(target.id, target.runtimeToken);
         overlay.querySelector('#file-instruction-target').textContent = '目标会话 · ' + target.name;

@@ -146,10 +146,15 @@ test('Antigravity group selection shows the exact preset budget before submittin
   }
 });
 
-test('late delivery extraction cannot change the handoff after review submission starts', async()=>{
-  let resolveText,resolveLaunch;
-  const f=fixture({GetReviewHandoff:()=>new Promise(resolve=>{resolveText=resolve;}),StartReviewSession:request=>{f.calls.push(request);return new Promise(resolve=>{resolveLaunch=resolve;});}});
+test('manual open skips automatic handoff extraction and late manual read cannot change submitted handoff', async()=>{
+  let resolveText,resolveLaunch,reads=0;
+  const f=fixture({GetReviewHandoff:()=>{reads++;return new Promise(resolve=>{resolveText=resolve;});},StartReviewSession:request=>{f.calls.push(request);return new Promise(resolve=>{resolveLaunch=resolve;});}});
   f.controller.open(parent);await Promise.resolve();await Promise.resolve();
+  assert.equal(reads,0,'opening manually must not auto-read recent session output');
+  assert.equal(f.q('#review-handoff').value,'');
+  assert.equal(f.q('.review-handoff').open,false);
+  f.q('.review-handoff-read').click();
+  assert.equal(reads,1);
   f.q('#review-requirement').value='check delivery';
   const launching=f.q('.review-primary').click();
   resolveText({text:'late answer',source:'native'});await Promise.resolve();
@@ -206,7 +211,9 @@ test('the review form reuses only reviews linked to this original session and ke
   await f.controller.load();
   f.controller.open(parent);
   await Promise.resolve();
+  assert.deepEqual(handoffSources, [], 'manual open must leave handoff empty until user requests it');
   f.q('#review-requirement').value = '复核下载重试';
+  await f.q('.review-handoff-read').click();
   await f.q('.review-handoff-file').click();
   f.q('#review-mode-reuse').click();
   assert.deepEqual(f.q('#review-existing-session').options.map(item => item.value).filter(Boolean), [savedReview.id]);
@@ -602,7 +609,7 @@ test('model catalog uses short-TTL cache, supports manual refresh, skips reuse-m
   f.controller.stop();
 });
 
-test('reuse mode auto-selects the most recent review and openForReview targets a specific review child', async () => {
+test('reuse mode auto-selects the most recent review for the original session', async () => {
   const older = {...savedReview, id: 'rev-older', childId: 'codex:older', createdAt: '2026-12-01T08:00:00Z'};
   const newer = {...savedReview, id: 'rev-newer', childId: 'codex:newer', createdAt: '2026-12-06T09:00:00Z'};
   const f = fixture({
@@ -620,109 +627,8 @@ test('reuse mode auto-selects the most recent review and openForReview targets a
   f.controller.open(parent);
   f.q('#review-mode-reuse').click();
   assert.equal(f.q('#review-existing-session').value, 'rev-newer');
-  f.controller.close();
-
-  // openForReview directly targets the specific (older) review child and focuses the requirement textarea.
-  f.controller.openForReview({ id: older.childId, reviewId: older.id, reviewParentId: parent.id, dir: parent.dir, provider: 'codex' });
-  assert.equal(f.q('#review-model-config').hidden, true);
-  assert.equal(f.q('#review-existing-session').value, 'rev-older');
-  assert.equal(f.documentRef.activeElement, f.q('#review-requirement'));
+  assert.equal(f.controller.openForReview, undefined);
   f.controller.stop();
-});
-
-test('openForReview for a newly created child never falls back to an older sibling before or after refresh', async () => {
-  const olderA = {...savedReview, id: 'rev-A', childId: 'codex:old-a', createdAt: '2026-12-01T08:00:00Z'};
-  const newerB = {...savedReview, id: 'rev-B', childId: 'claude-new-b', provider: 'claude', createdAt: '2026-12-06T09:00:00Z'};
-  let nextLoad = deferred();
-  let mode = 'initial';
-  const prepared = [];
-  const resumed = [];
-  const f = fixture({
-    LoadReviewState: () => {
-      if (mode === 'initial') return Promise.resolve({rules: [], sessions: [olderA], deletions: []});
-      return nextLoad.promise;
-    },
-    SaveReviewContinuationFile: async req => {
-      prepared.push(req);
-      return savedContinuation(req.reviewId === newerB.id ? newerB : olderA);
-    },
-  }, {
-    onResumeReview: async session => { resumed.push(session.id); return true; },
-  });
-  f.state.terminals.set(olderA.childId, {exited: false});
-  f.state.terminals.set(newerB.childId, {exited: false});
-  await f.controller.load();
-
-  // Newly created child B is in navigation state.reviewSessions before LoadReviewState finishes.
-  mode = 'delayed';
-  f.state.reviewSessions.push({...newerB});
-  f.controller.openForReview({ id: newerB.childId, reviewId: newerB.id, reviewParentId: parent.id, dir: parent.dir, provider: 'claude' });
-  assert.equal(f.q('#review-existing-session').value, '', 'must not fall back to sibling A while B is loading');
-  assert.equal(f.q('.review-primary').disabled, true);
-  assert.match(f.q('#review-reuse-status').textContent, /正在核对/);
-  f.q('#review-requirement').value = '复审新会话 B';
-  f.q('#review-requirement').listeners.get('input')();
-  assert.equal(f.q('.review-primary').disabled, true);
-  await f.q('.review-primary').click();
-  assert.equal(prepared.length, 0);
-  assert.equal(resumed.length, 0);
-
-  // Case 1: LoadReviewState resolves with [B, A] -> selects B (never A) and prepares for B.
-  nextLoad.resolve({rules: [], sessions: [newerB, olderA], deletions: []});
-  await Promise.resolve();await Promise.resolve();
-  assert.equal(f.q('#review-existing-session').value, newerB.id);
-  assert.equal(f.q('.review-primary').disabled, false);
-  await f.q('.review-primary').click();
-  assert.equal(prepared.length, 1);
-  assert.equal(prepared[0].reviewId, newerB.id);
-  f.controller.close();
-
-  // Case 2: B entered deletion -> stays unselected with clear explanation, never falls back to A.
-  nextLoad = deferred();
-  f.controller.openForReview({ id: newerB.childId, reviewId: newerB.id, reviewParentId: parent.id, dir: parent.dir, provider: 'claude' });
-  // Simulate B missing from savedReviews before refresh, then arriving in deletions.
-  f.controller.close();
-  const f2 = fixture({
-    LoadReviewState: () => mode === 'initial'
-      ? Promise.resolve({rules: [], sessions: [olderA], deletions: []})
-      : nextLoad.promise,
-    SaveReviewContinuationFile: async req => { prepared.push(req); return savedContinuation(olderA); },
-  }, {
-    onResumeReview: async session => { resumed.push(session.id); return true; },
-  });
-  mode = 'initial';
-  await f2.controller.load();
-  mode = 'delayed';
-  f2.state.reviewSessions.push({...newerB});
-  f2.controller.openForReview({ id: newerB.childId, reviewId: newerB.id, reviewParentId: parent.id, dir: parent.dir, provider: 'claude' });
-  nextLoad.resolve({rules: [], sessions: [newerB, olderA], deletions: [{reviewId: newerB.id}]});
-  await Promise.resolve();await Promise.resolve();
-  assert.equal(f2.q('#review-existing-session').value, '', 'deleted target B must never fall back to A');
-  assert.equal(f2.q('.review-primary').disabled, true);
-  assert.match(f2.q('#review-reuse-status').textContent, /删除/);
-  await f2.q('.review-primary').click();
-  assert.equal(prepared.length, 1);
-  assert.equal(resumed.length, 0);
-
-  // Case 3: B disappeared altogether (LoadReviewState returns unchanged [A]) -> stays unselected, never falls back to A.
-  f2.controller.close();
-  nextLoad = deferred();
-  const f3 = fixture({
-    LoadReviewState: () => mode === 'initial'
-      ? Promise.resolve({rules: [], sessions: [olderA], deletions: []})
-      : nextLoad.promise,
-  });
-  mode = 'initial';
-  await f3.controller.load();
-  mode = 'delayed';
-  f3.state.reviewSessions.push({...newerB});
-  f3.controller.openForReview({ id: newerB.childId, reviewId: newerB.id, reviewParentId: parent.id, dir: parent.dir, provider: 'claude' });
-  nextLoad.resolve({rules: [], sessions: [olderA], deletions: []});
-  await Promise.resolve();await Promise.resolve();
-  assert.equal(f3.q('#review-existing-session').value, '');
-  assert.equal(f3.q('.review-primary').disabled, true);
-  assert.match(f3.q('#review-reuse-status').textContent, /不可复用|不存在/);
-  f.controller.stop();f2.controller.stop();f3.controller.stop();
 });
 
 test('manual model refresh preserves valid model/effort, reports removed effort or model, and ignores stale refresh on agent switch', async () => {

@@ -24,6 +24,10 @@ func TestReviewPipeDeliversArgumentsAndStopsWithSession(t *testing.T) {
 	if result.Status != "accepted" || result.Message != "审核结果" || int(<-received) != os.Getpid() {
 		t.Fatal(result)
 	}
+	second := call(client, pipe, Request{Feedback: "连续第二次"})
+	if second.Status != "accepted" || second.Message != "连续第二次" || int(<-received) != os.Getpid() {
+		t.Fatal(second)
+	}
 	cancel()
 	select {
 	case <-done:
