@@ -23,14 +23,7 @@ func nativeReviewTools() json.RawMessage {
 }
 
 func (h *nativeReviewRuntime) executeReviewTool(ctx context.Context, scope *referenceScope, name string, args map[string]json.RawMessage) (any, error) {
-	if name != "submit_feedback" || h.review == nil {
-		return nil, errors.New("无可用的审核回传工具")
-	}
 	raw, err := json.Marshal(args)
-	if err != nil {
-		return nil, err
-	}
-	req, err := reviewtool.Parse(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -41,9 +34,23 @@ func (h *nativeReviewRuntime) executeReviewTool(ctx context.Context, scope *refe
 		o.mu.Lock()
 		defer o.mu.Unlock()
 		if !o.referencesReadyLocked() || o.id != scope.threadID || o.generation != scope.generation || o.referenceEpoch != scope.epoch || o.turnID != scope.turnID || o.turnStatus != "inProgress" {
-			return errors.New("审核会话或轮次已切换，未回传")
+			return errors.New("当前会话或轮次已切换，未执行")
 		}
 		return ctx.Err()
 	}
-	return h.review(ctx, "codex:"+scope.threadID, req, check), nil
+	switch name {
+	case "submit_feedback":
+		if h.review == nil {
+			return nil, errors.New("无可用的审核回传工具")
+		}
+		req, err := reviewtool.Parse(raw)
+		if err != nil {
+			return nil, err
+		}
+		return h.review(ctx, "codex:"+scope.threadID, req, check), nil
+	case "request_review":
+		return nil, errors.New("该原生工具已停用，请改用 theone-review Skill 中的 TheOne.exe review request --json 命令，或在 TheOne 侧栏右键手动发起审核")
+	default:
+		return nil, errors.New("未知的审核工具")
+	}
 }

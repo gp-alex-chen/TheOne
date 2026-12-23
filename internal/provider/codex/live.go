@@ -89,11 +89,19 @@ func (p *Live) prepareLaunch(ctx context.Context, req provider.OpenRequest) (pre
 	o.relay = prepared.relay
 	if prepared.shared != nil {
 		o.generation = prepared.shared.generation
+		o.sharedPID = prepared.shared.pid
 	}
 	o.mu.Unlock()
 	if p.nativeTools && prepared.relay != nil {
 		host := newNativeReviewRuntime(p, o, prepared.relay)
 		host.review = req.ReviewFeedback
+		if req.ReviewFeedback == nil && len(req.ReviewRequestEnv) > 0 {
+			host.requestEnv = make(map[string]string, len(req.ReviewRequestEnv))
+			for k, v := range req.ReviewRequestEnv {
+				host.requestEnv[k] = v
+			}
+			host.requestAllow = req.ReviewRequestAllow
+		}
 		prepared.relay.transformClient = host.client
 		prepared.relay.consumeServer = host.server
 		prepared.relay.closeTransport = host.Close
@@ -301,6 +309,57 @@ func (p *Live) GuardRestorationIdentity(identity provider.RestorationIdentity) (
 	return p.referenceMu.Unlock, true
 }
 
+// ReviewRequestCaller atomically captures the live Codex thread identity, its
+// current native working directory, and the owning shared app-server PID for
+// a terminal token. Any concurrent thread/directory switch, disconnect, or
+// duplicate active connection invalidates the returned check function.
+func (p *Live) ReviewRequestCaller(token string) (string, string, int, func() error, error) {
+	snapshot := func() (*codexObservation, string, string, int, uint64, uint64, error) {
+		p.referenceMu.Lock()
+		defer p.referenceMu.Unlock()
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		o := p.records[token]
+		if o == nil {
+			return nil, "", "", 0, 0, 0, errors.New("原会话终端未就绪或已关闭")
+		}
+		o.mu.Lock()
+		ready := o.active && o.connected && !o.closing && len(o.pending) == 0 && o.id != "" && strings.TrimSpace(o.dir) != ""
+		id, dir, pid, gen, epoch := o.id, o.dir, o.sharedPID, o.generation, o.referenceEpoch
+		o.mu.Unlock()
+		if !ready {
+			return nil, "", "", 0, 0, 0, errors.New("原会话身份或工作目录尚未确认，请等待会话就绪后再审核")
+		}
+		for _, other := range p.records {
+			if other == o {
+				continue
+			}
+			other.mu.Lock()
+			dup := other.active && other.connected && other.id == id && other.generation == gen
+			other.mu.Unlock()
+			if dup {
+				return nil, "", "", 0, 0, 0, errors.New("原会话连接不唯一，请在侧栏手动发起审核")
+			}
+		}
+		return o, id, dir, pid, gen, epoch, nil
+	}
+	o, id, dir, pid, gen, epoch, err := snapshot()
+	if err != nil {
+		return "", "", 0, nil, err
+	}
+	check := func() error {
+		curO, curID, curDir, curPID, curGen, curEpoch, err := snapshot()
+		if err != nil {
+			return err
+		}
+		if curO != o || curID != id || !strings.EqualFold(filepath.Clean(curDir), filepath.Clean(dir)) || curPID != pid || curGen != gen || curEpoch != epoch {
+			return errors.New("原会话或工作目录已切换，未发起审核")
+		}
+		return nil
+	}
+	return id, dir, pid, check, nil
+}
+
 func (p *Live) Status(context.Context) ([]agent.AgentInfo, error) {
 	p.mu.Lock()
 	records := make([]*codexObservation, 0, len(p.records))
@@ -375,6 +434,7 @@ type codexObservation struct {
 	restorationRevision                                              uint64
 	turnRevision                                                     uint64
 	generation                                                       uint64
+	sharedPID                                                        int
 }
 type nativeTurnReservation struct {
 	state    string
@@ -498,6 +558,7 @@ func (o *codexObservation) server(data []byte) {
 			o.appliedIdentitySequence = request.sequence
 			o.restorationRevision++
 			if o.id != result.Thread.ID {
+				prevID := o.id
 				usageChanged = o.total != nil || o.usageWarning != ""
 				o.nativeTurns = nil
 				o.saved = false
@@ -506,6 +567,9 @@ func (o *codexObservation) server(data []byte) {
 				o.turnID = ""
 				o.turnStatus = ""
 				o.usageWarning = ""
+				if prevID != "" && result.Thread.Cwd == "" {
+					o.dir = ""
+				}
 			}
 			o.id = result.Thread.ID
 			observedID = o.id

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createAgentController} from '../src/agents/controller.js';
 import {createUsageController} from '../src/usage/controller.js';
+import {attachModalBehavior} from '../src/ui/modal.js';
 
 import { createApplication } from '../src/app/bootstrap.js';
 
@@ -9,8 +10,8 @@ const REQUIRED_IDS = [
   'terminal', 'status-bar', 'status-message', 'project-bar', 'btn-add-project', 'session-list', 'hidden-panel', 'hidden-count', 'provider-filters',
   'btn-hidden', 'btn-eye', 'btn-settings', 'update-notice', 'settings-menu', 'settings-dialog',
   'settings-close', 'settings-nav', 'settings-tab-appearance',
-  'settings-tab-terminal', 'settings-tab-notifications', 'settings-tab-update', 'settings-content',
-  'settings-panel-appearance', 'settings-panel-terminal', 'settings-panel-notifications', 'settings-panel-update',
+  'settings-tab-terminal', 'settings-tab-notifications', 'settings-tab-skills', 'settings-tab-update', 'settings-content',
+  'settings-panel-appearance', 'settings-panel-terminal', 'settings-panel-notifications', 'settings-panel-skills', 'settings-panel-update',
   'settings-version',
   'app', 'sidebar', 'sidebar-divider', 'workspace-toolbar', 'workspace-project',
   'workspace-directory', 'workspace-summary', 'btn-sidebar-toggle', 'account-quota',
@@ -290,7 +291,7 @@ test('start is idempotent and initializes session/settings once', async () => {
   const first = fixture.app.start();
   const second = fixture.app.start();
   assert.equal(first, second);
-  assert.equal(fixture.runtimeListeners.size, 11);
+  assert.equal(fixture.runtimeListeners.size, 12);
   assert.equal(fixture.windowListeners.size, 1);
   assert.deepEqual(fixture.calls.starts, { agent: 0, terminal: 0, session: 0, settings: 0, usage: 0 });
   await first;
@@ -414,7 +415,7 @@ test('stop falls back to EventsOff when EventsOn returns no cancel function', ()
   fixture.app.start();
   fixture.app.stop();
   assert.deepEqual(fixture.eventsOff, [
-    'dev:reload', 'dev:css-updated', 'update:progress', 'update:state', 'term:exit', 'term:data', 'sessions:history-changed', 'delivery:changed', 'usage:changed', 'quota:changed', 'agents:update',
+    'dev:reload', 'dev:css-updated', 'update:progress', 'update:state', 'term:exit', 'term:data', 'sessions:history-changed', 'review:draft', 'delivery:changed', 'usage:changed', 'quota:changed', 'agents:update',
   ]);
 });
 
@@ -426,7 +427,7 @@ test('stop permits a clean second start and fresh initialization', async () => {
   await ready;
   assert.deepEqual(fixture.calls.starts, { agent: 2, terminal: 0, session: 2, settings: 2, usage: 2 });
   assert.deepEqual(fixture.calls.initializes, { agent: 0, terminal: 0, session: 2, settings: 2, usage: 0 });
-  assert.equal(fixture.runtimeListeners.size, 11);
+  assert.equal(fixture.runtimeListeners.size, 12);
 });
 
 test('initializer failure is contained while the other initializer still runs', async () => {
@@ -706,7 +707,7 @@ test('all retired Wails handlers stay inactive after stop and restart', async ()
   const payloads = new Map([
     ['agents:update', [[]]], ['quota:changed', [{provider: 'codex', revision: 9}]],
     ['usage:changed', [[{provider: 'claude'}]]], ['delivery:changed', [{kind: 'file_instruction', targetId: 'one'}]],
-    ['sessions:history-changed', [['claude']]], ['term:data', ['one', 'data']], ['term:exit', ['one']],
+    ['sessions:history-changed', [['claude']]], ['review:draft', [{parentId: 'codex:one', dir: 'C:/work', requirement: '核对'}]], ['term:data', ['one', 'data']], ['term:exit', ['one']],
     ['update:state', ['late']], ['update:progress', [77]], ['dev:css-updated', [{file: 'main.css', updatedAt: 1}]], ['dev:reload', [{files: ['main.js'], updatedAt: 1}]],
   ]);
   f.app.stop();const stopped = f.calls.routed.length;
@@ -1394,4 +1395,179 @@ test('bootstrap debounces window resize, wires sidebar drag hold, and cancels pe
 
   f.app.stop();
   assert.equal(f.calls.resizeCancels, 1);
+});
+
+test('review:draft retains pending draft across early toast click and timeout, auto-opens when modal closes, and clears on source exit', async () => {
+  const timers = new Map();
+  let nextTimer = 1;
+  const f = makeFixture({
+    controllerFactories: {
+      agent: deps => createAgentController({
+        ...deps,
+        listRoot: null,
+        setIntervalFn: () => 1,
+        clearIntervalFn() {},
+        setTimeoutFn: fn => { const id = nextTimer++; timers.set(id, fn); return id; },
+        clearTimeoutFn: id => { timers.delete(id); },
+      }),
+    },
+  });
+  // Make created toast DOM nodes support remove() cleanly in FakeNode environment.
+  const origCreate = f.documentRef.createElement.bind(f.documentRef);
+  f.documentRef.createElement = tag => {
+    const node = origCreate(tag);
+    node.remove = () => {
+      if (node.parentNode) {
+        const idx = node.parentNode.children.indexOf(node);
+        if (idx !== -1) node.parentNode.children.splice(idx, 1);
+        node.parentNode = null;
+      }
+    };
+    return node;
+  };
+  await f.app.start();
+  const opened = [];
+  f.app.controllers.review.open = (session, options) => {
+    opened.push({ session, options });
+  };
+  f.app.controllers.review.isOpen = () => false;
+  f.app.state.sessionNames.set('codex:parent', '实时标题');
+  const emit = f.runtimeListeners.get('review:draft');
+  assert.equal(typeof emit, 'function');
+
+  // Invalid payloads are ignored.
+  await emit(null);
+  await emit({ parentId: 'codex:parent', dir: 'C:/work', requirement: '   ' });
+  assert.equal(opened.length, 0);
+
+  // Unblocked draft opens immediately with live session name and draft fields.
+  await emit({
+    parentId: 'codex:parent',
+    runtimeToken: 'new-codex-1',
+    parentName: '备用标题',
+    dir: 'C:/work',
+    provider: 'codex',
+    requirement: '检查并发锁边界',
+    handoff: '改动文件：a.go',
+    mode: 'reuse',
+  });
+  assert.equal(opened.length, 1);
+  assert.deepEqual(opened[0], {
+    session: { id: 'codex:parent', name: '实时标题', dir: 'C:/work', provider: 'codex' },
+    options: {
+      mode: 'reuse',
+      draft: { requirement: '检查并发锁边界', handoff: '改动文件：a.go', mode: 'reuse' },
+    },
+  });
+
+  // Open a real blocking modal via attachModalBehavior.
+  const overlay = origCreate('div');
+  const dialog = origCreate('section');
+  const blockingModal = attachModalBehavior({
+    overlay,
+    dialog,
+    documentRef: f.documentRef,
+    workspaceRoot: f.elements.get('app'),
+    onRequestClose: () => blockingModal.close(),
+  });
+  blockingModal.open();
+  assert.equal(f.elements.get('app').inert, true);
+
+  const secondPayload = {
+    parentId: 'antigravity:p2',
+    runtimeToken: 'new-ag-2',
+    parentName: 'AG 会话',
+    dir: 'C:/proj',
+    provider: 'antigravity',
+    requirement: '审核第二轮改动',
+  };
+  await emit(secondPayload);
+  assert.equal(opened.length, 1);
+
+  // Find real toast item and click body BEFORE closing the blocking modal:
+  // toast must remain visible and draft must NOT be lost.
+  const findByClass = (root, cls) => {
+    if ((root.className || '').split(' ').includes(cls)) return root;
+    for (const c of root.children || []) {
+      const hit = findByClass(c, cls);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const toastBody = findByClass(f.documentRef.body, 'toast-body');
+  assert.ok(toastBody, 'expected real toast body');
+  toastBody.listeners.get('click')();
+  assert.equal(opened.length, 1);
+  assert.ok(findByClass(f.documentRef.body, 'toast-item'), 'early click while blocked must not discard toast');
+
+  // Even if the 10s toast timer expires while modal is still open, closing the modal auto-opens the retained draft ONCE.
+  for (const fn of [...timers.values()]) fn();
+  timers.clear();
+  assert.equal(findByClass(f.documentRef.body, 'toast-item'), null);
+
+  blockingModal.close();
+  await Promise.resolve();
+  assert.equal(opened.length, 2);
+  assert.deepEqual(opened[1], {
+    session: { id: 'antigravity:p2', name: 'AG 会话', dir: 'C:/proj', provider: 'antigravity' },
+    options: {
+      mode: 'new',
+      draft: { requirement: '审核第二轮改动', handoff: '', mode: '' },
+    },
+  });
+
+  // Multiple drafts arriving while blocked queue in FIFO order and open sequentially as each modal closes.
+  const reviewOverlay = origCreate('div');
+  const reviewDialog = origCreate('section');
+  const reviewModal = attachModalBehavior({
+    overlay: reviewOverlay,
+    dialog: reviewDialog,
+    documentRef: f.documentRef,
+    workspaceRoot: f.elements.get('app'),
+    onRequestClose: () => reviewModal.close(),
+  });
+  f.app.controllers.review.open = (session, options) => {
+    opened.push({ session, options });
+    reviewModal.open();
+  };
+  f.app.controllers.review.isOpen = () => reviewModal.isOpen();
+
+  blockingModal.open();
+  const draftA = { parentId: 'codex:a', runtimeToken: 'new-codex-a', parentName: 'A', dir: 'C:/a', provider: 'codex', requirement: '审核 A' };
+  const draftB = { parentId: 'codex:b', runtimeToken: 'new-codex-b', parentName: 'B', dir: 'C:/b', provider: 'codex', requirement: '审核 B' };
+  await emit(draftA);
+  await emit(draftB);
+  blockingModal.close();
+  await Promise.resolve();
+  assert.equal(opened.length, 3);
+  assert.equal(opened[2].session.id, 'codex:a');
+  reviewModal.close();
+  await Promise.resolve();
+  assert.equal(opened.length, 4);
+  assert.equal(opened[3].session.id, 'codex:b');
+  reviewModal.close();
+  await Promise.resolve();
+
+  // If C and D are both queued and D exits while blocked, C is still preserved and opens cleanly.
+  blockingModal.open();
+  const draftC = { parentId: 'antigravity:c', runtimeToken: 'new-ag-c', parentName: 'C', dir: 'C:/c', provider: 'antigravity', requirement: '审核 C' };
+  const draftD = { parentId: 'antigravity:d', runtimeToken: 'new-ag-d', parentName: 'D', dir: 'C:/d', provider: 'antigravity', requirement: '审核 D' };
+  await emit(draftC);
+  await emit(draftD);
+  f.calls.factories.terminal.onExit('new-ag-d');
+  blockingModal.close();
+  await Promise.resolve();
+  assert.equal(opened.length, 5);
+  assert.equal(opened[4].session.id, 'antigravity:c');
+  reviewModal.close();
+  await Promise.resolve();
+  assert.equal(opened.length, 5);
+
+  // Stop clears any queued drafts so closing modal after stop does not open.
+  blockingModal.open();
+  await emit(secondPayload);
+  f.app.stop();
+  blockingModal.close();
+  await Promise.resolve();
+  assert.equal(opened.length, 5);
 });

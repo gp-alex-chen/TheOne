@@ -142,6 +142,13 @@
             aria-controls="settings-panel-notifications"
           >通知</button>
           <button
+            id="settings-tab-skills"
+            type="button"
+            role="tab"
+            data-category="skills"
+            aria-controls="settings-panel-skills"
+          >Skill</button>
+          <button
             id="settings-tab-update"
             type="button"
             role="tab"
@@ -171,6 +178,14 @@
             data-panel="notifications"
             role="tabpanel"
             aria-labelledby="settings-tab-notifications"
+            hidden
+          ></section>
+          <section
+            id="settings-panel-skills"
+            class="settings-panel"
+            data-panel="skills"
+            role="tabpanel"
+            aria-labelledby="settings-tab-skills"
             hidden
           ></section>
           <section

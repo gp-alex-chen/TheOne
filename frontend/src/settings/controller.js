@@ -1,5 +1,6 @@
 import { formatVersion } from '../utils.js';
 import { createNotificationSettings } from '../notifications/settings.js';
+import { createSkillSettings } from '../skills/settings.js';
 import { attachModalBehavior } from '../ui/modal.js';
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
@@ -27,6 +28,7 @@ export function createSettingsController(deps) {
     storage,
     el,
     setStatus,
+    writeClipboard,
     updateController,
   } = deps;
 
@@ -35,6 +37,7 @@ export function createSettingsController(deps) {
   let activeCategory = 'appearance';
   const categoryHandlers = new Map();
   const notificationSettings = createNotificationSettings({ backend, el, onSaved: deps.onNotificationSaved });
+  const skillSettings = createSkillSettings({ backend, el, setStatus, writeClipboard });
   const modal = workspaceRoot
     ? attachModalBehavior({
       overlay: settingsMenu,
@@ -96,6 +99,7 @@ export function createSettingsController(deps) {
 
   function hide(restoreFocus = false) {
     notificationSettings.stop();
+    skillSettings.stop();
     buildGeneration += 1;
     if (modal) {
       modal.close({ restoreFocus });
@@ -344,14 +348,16 @@ export function createSettingsController(deps) {
 
   async function build() {
     notificationSettings.stop();
+    skillSettings.stop();
     const generation = ++buildGeneration;
     for (const panel of Object.values(panels)) panel.innerHTML = '';
     addThemeGroups(panels.appearance);
     addFontSizeGroup(panels.terminal);
     const shellBuild = addShellGroup(generation, panels.terminal);
     const notificationBuild = panels.notifications ? notificationSettings.mount(panels.notifications) : Promise.resolve();
+    const skillBuild = panels.skills ? skillSettings.mount(panels.skills) : Promise.resolve();
     updateController.mount(panels.update);
-    await Promise.all([shellBuild, notificationBuild]);
+    await Promise.all([shellBuild, notificationBuild, skillBuild]);
     if (generation !== buildGeneration) return;
   }
 

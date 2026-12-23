@@ -790,3 +790,84 @@ test('manual model refresh preserves valid model/effort, reports removed effort 
   assert.equal(f.calls.length, 1);
   f.controller.stop();
 });
+
+test('opening with a main-agent draft pre-fills fields, skips GetReviewHandoff, expands non-empty handoff, and handles reuse fallback', async () => {
+  let handoffReads = 0;
+  let artifactReads = 0;
+  const existing = {
+    id: 'rev-1',
+    parentId: parent.id,
+    parentName: parent.name,
+    dir: parent.dir,
+    provider: 'codex',
+    childId: 'codex:01900000-0000-7000-8000-000000000011',
+    createdAt: '2026-12-22T10:00:00Z',
+  };
+  let savedList = [];
+  const f = fixture({
+    LoadReviewState: async () => ({ rules: [], sessions: [...savedList] }),
+    GetReviewHandoff: async () => { handoffReads++; return { text: '自动读取的旧回复', source: '最近回复' }; },
+    ChooseReviewArtifact: async () => { artifactReads++; return { text: '文件引用：doc.md', source: '交付文件' }; },
+  });
+  assert.equal(f.controller.isOpen(), false);
+
+  // 1. Draft with requirement + handoff expands details and skips automatic GetReviewHandoff.
+  f.controller.open(parent, {
+    draft: { requirement: '重点检查锁序与边界条件', handoff: '修改了 review_request.go 并已跑单测' },
+  });
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(f.controller.isOpen(), true);
+  assert.equal(f.q('.review-parent-dir').textContent, '目录 · work');
+  assert.equal(f.q('#review-requirement').value, '重点检查锁序与边界条件');
+  assert.equal(f.q('#review-handoff').value, '修改了 review_request.go 并已跑单测');
+  assert.equal(f.q('.review-handoff').open, true);
+  assert.equal(handoffReads, 0);
+  assert.equal(f.q('.review-primary').disabled, false);
+
+  // Human clicks confirm -> exact drafted requirement & handoff are submitted.
+  await f.q('.review-primary').click();
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].requirement, '重点检查锁序与边界条件');
+  assert.equal(f.calls[0].handoff, '修改了 review_request.go 并已跑单测');
+  assert.equal(f.controller.isOpen(), false);
+
+  // 2. Draft requesting reuse when no reusable review exists automatically falls back to new mode.
+  f.controller.open(parent, {
+    mode: 'reuse',
+    draft: { requirement: '继续核对改动', handoff: '', mode: 'reuse' },
+  });
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(f.q('#review-requirement').value, '继续核对改动');
+  assert.equal(f.q('.review-handoff').open, false);
+  assert.equal(f.q('#review-model-config').hidden, false);
+  assert.ok(f.q('#review-overlay').querySelectorAll('.review-note').some(node => /自动切至新建审核/.test(node.textContent)));
+  assert.equal(handoffReads, 0);
+
+  // Manual click on "读取最近结果" and "添加交付文件" still works and expands handoff details.
+  await f.q('.review-handoff-read').click();
+  assert.equal(handoffReads, 1);
+  assert.equal(f.q('#review-handoff').value, '自动读取的旧回复');
+  assert.equal(f.q('.review-handoff').open, true);
+  f.q('.review-handoff').open = false;
+  await f.q('.review-handoff-file').click();
+  assert.equal(artifactReads, 1);
+  assert.match(f.q('#review-handoff').value, /文件引用：doc\.md/);
+  assert.equal(f.q('.review-handoff').open, true);
+  f.controller.close();
+
+  // 3. Draft requesting reuse when a reusable review exists opens directly in reuse mode with pre-filled draft.
+  savedList = [existing];
+  await f.controller.load();
+  f.controller.open(parent, {
+    mode: 'reuse',
+    draft: { requirement: '复审修复结果', handoff: '已补齐边界测试', mode: 'reuse' },
+  });
+  await Promise.resolve();await Promise.resolve();
+  assert.equal(f.q('.review-reuse-fields').hidden, false);
+  assert.equal(f.q('#review-existing-session').value, existing.id);
+  assert.equal(f.q('#review-requirement').value, '复审修复结果');
+  assert.equal(f.q('#review-handoff').value, '已补齐边界测试');
+  assert.equal(f.q('.review-handoff').open, true);
+  assert.equal(handoffReads, 1);
+  f.controller.stop();
+});

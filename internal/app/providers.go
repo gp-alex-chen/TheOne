@@ -11,6 +11,7 @@ import (
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider/antigravity"
 	claudeprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/claude"
 	codexprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/codex"
+	"github.com/gp-alex-chen/claude-session-manager/internal/reviewtool"
 	"github.com/gp-alex-chen/claude-session-manager/internal/session"
 )
 
@@ -106,12 +107,47 @@ func (a *App) startAgentPTYWithReview(token string, id provider.ID, ref *provide
 		return nil
 	}
 	req := provider.OpenRequest{Ref: ref, Dir: dir, RuntimeToken: token, RuntimeContext: runtimeCtx}
+	var reviewRequest reviewtool.DraftSubmit
+	var codexRequestCancel func()
 	if id == provider.Codex {
 		req.ReviewFeedback = a.reviewToolForLaunch(id, ref, dir, review)
+		if req.ReviewFeedback == nil {
+			reviewRequest = a.reviewRequestForLaunch(id, token, ref, dir, review)
+			if reviewRequest != nil {
+				envMap, cancel, err := a.prepareReviewRequestCLI(runtimeCtx, id, token, nil, reviewRequest)
+				if err != nil {
+					return err
+				}
+				req.ReviewRequestEnv = envMap
+				req.ReviewRequestAllow = func(key string) bool { return !a.isReviewChildSession(key) }
+				codexRequestCancel = cancel
+			}
+		}
+	} else if id == provider.Claude {
+		reviewRequest = a.reviewRequestForLaunch(id, token, ref, dir, review)
 	}
 	spec, err := a.providers.PrepareLaunch(runtimeCtx, id, req)
 	if err != nil {
+		if codexRequestCancel != nil {
+			codexRequestCancel()
+		}
 		return err
+	}
+	if codexRequestCancel != nil {
+		closeProvider := spec.Close
+		spec.Close = func() {
+			codexRequestCancel()
+			if closeProvider != nil {
+				closeProvider()
+			}
+		}
+	} else if reviewRequest != nil {
+		if err = a.attachReviewRequestCLI(runtimeCtx, id, token, &spec, reviewRequest); err != nil {
+			if spec.Close != nil {
+				spec.Close()
+			}
+			return err
+		}
 	}
 	command, err := a.prepareAgentLaunchCommand(id, &spec, review)
 	if err == nil {

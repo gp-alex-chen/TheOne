@@ -1,7 +1,30 @@
 const workspaceOwners = new WeakMap();
 const modalDismissers = new WeakMap();
+const modalIdleListeners = new WeakMap();
 const openStack = [];
 const handledKeyEvents = new WeakSet();
+
+export function registerModalIdle(workspaceRoot, callback) {
+  if (!workspaceRoot || typeof callback !== 'function') return () => {};
+  let set = modalIdleListeners.get(workspaceRoot);
+  if (!set) {
+    set = new Set();
+    modalIdleListeners.set(workspaceRoot, set);
+  }
+  set.add(callback);
+  return () => {
+    set.delete(callback);
+    if (set.size === 0) modalIdleListeners.delete(workspaceRoot);
+  };
+}
+
+function notifyModalIdleFor(workspaceRoot) {
+  const set = workspaceRoot && modalIdleListeners.get(workspaceRoot);
+  if (!set) return;
+  for (const callback of [...set]) {
+    try { callback(); } catch { /* ignore modal idle listener failure */ }
+  }
+}
 
 export function registerModalDismissal(workspaceRoot, callback) {
   if (!workspaceRoot || typeof callback !== 'function') return () => {};
@@ -146,16 +169,19 @@ export function attachModalBehavior({
     opened = false;
     popStack();
     if (overlay) overlay.hidden = true;
+    let becameIdle = false;
     if (workspaceRoot) {
       const ownership = workspaceOwners.get(workspaceRoot);
       if (ownership && --ownership.count === 0) {
         workspaceRoot.inert = ownership.previousInert;
         workspaceOwners.delete(workspaceRoot);
+        becameIdle = !workspaceRoot.inert;
       }
     }
     const focus = restoreFocus === true ? previousFocus : restoreFocus;
     previousFocus = null;
     focus?.focus?.();
+    if (becameIdle) notifyModalIdleFor(workspaceRoot);
   }
 
   function destroy() {

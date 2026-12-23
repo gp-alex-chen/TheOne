@@ -25,7 +25,9 @@
 .review-header { justify-content: space-between; }
 .review-dialog h2 { margin: 0; font-size: 18px; }
 .review-dialog h3 { margin: 20px 0 8px; font-size: 12px; color: var(--text-dim); }
-.review-parent { margin: 6px 0 20px; font-size: 12px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.review-parent { margin: 6px 0 4px; font-size: 12px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.review-parent-dir { margin: 0 0 16px; font-family: Consolas, monospace; font-size: 11px; line-height: 1.4; color: var(--text-faint); overflow-wrap: anywhere; user-select: text; }
+.review-parent-dir[hidden] { display: none; }
 .review-field { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 .review-field-label { font-size: 12px; color: var(--text-dim); }
 .review-dialog input, .review-dialog textarea, .review-dialog select {
@@ -654,6 +656,90 @@ button.toast-body:focus-visible, .toast-close:focus-visible { outline: 2px solid
 textarea.notification-input { min-height: 76px; resize: vertical; font-family: monospace; }
 .notification-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 10px; }
 .notification-result { margin: 12px 0; padding: 10px; background: var(--panel-2); border-radius: var(--radius-sm); color: var(--text-dim); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.skill-source-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin: 12px 0 6px;
+}
+.skill-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.skill-source-link { font-size: 11.5px; }
+.skill-source-link[hidden] { display: none; }
+.skill-feedback { margin: 0 0 8px; padding-left: 0 !important; padding-right: 0 !important; }
+.skill-preview {
+  margin: 8px 0 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  overflow: hidden;
+}
+.skill-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+}
+.skill-preview-title { color: var(--text); font-weight: 600; }
+.skill-preview-hash { color: var(--text-faint); font-family: Consolas, monospace; font-size: 10.5px; }
+.skill-preview-code {
+  margin: 0;
+  padding: 10px;
+  max-height: 190px;
+  overflow: auto;
+  color: var(--text-dim);
+  font-family: Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.skill-preview-code.is-empty { color: var(--text-faint); font-family: inherit; }
+.skill-targets { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.skill-target-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+}
+.skill-target-meta { min-width: 0; flex: 1; }
+.skill-target-head { display: flex; align-items: center; gap: 8px; margin-bottom: 3px; }
+.skill-target-name { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.skill-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel-3);
+  color: var(--text-faint);
+  font-size: 10px;
+  line-height: 1.4;
+}
+.skill-badge.is-ok { color: var(--ok); border-color: var(--ok); }
+.skill-badge.is-warn { color: var(--warn); border-color: var(--warn); }
+.skill-badge.is-error { color: var(--danger); border-color: var(--danger); }
+.skill-target-path {
+  font-family: Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.skill-target-error { margin-top: 3px; font-size: 10.5px; color: var(--danger); overflow-wrap: anywhere; }
+.skill-target-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.skill-target-button { padding: 5px 10px; font-size: 11.5px; }
+.skill-target-button:disabled { cursor: not-allowed; }
+.skill-target-uninstall:hover:not(:disabled) { border-color: var(--danger); color: var(--danger); }
 
 /* Project creation: compact Agent choices fade in at their final positions. */
 .agent-ring {

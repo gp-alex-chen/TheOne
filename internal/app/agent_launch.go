@@ -97,6 +97,10 @@ func (a *App) startAntigravityPTYWithReview(token string, ref *provider.SessionR
 		if err := a.attachReviewCLI(runtimeCtx, token, &spec, submit); err != nil {
 			return err
 		}
+	} else if request := a.reviewRequestForLaunch(provider.Antigravity, token, ref, dir, review); request != nil {
+		if err := a.attachReviewRequestCLI(runtimeCtx, provider.Antigravity, token, &spec, request); err != nil {
+			return err
+		}
 	}
 	a.launch.mu.Lock()
 	defer a.launch.mu.Unlock()

@@ -17,6 +17,12 @@ type Request struct {
 	ResendOf    string `json:"resendOf,omitempty"`
 }
 
+type DraftRequest struct {
+	Requirement string `json:"requirement"`
+	Handoff     string `json:"handoff,omitempty"`
+	Mode        string `json:"mode,omitempty"`
+}
+
 type Result struct {
 	Status     string `json:"status"`
 	Message    string `json:"message"`
@@ -27,7 +33,14 @@ type Result struct {
 // The transport supplies the verified source and a live guard, never the model.
 type Submit func(ctx context.Context, child string, req Request, check func() error) Result
 
-const MaxRequest = 128 << 10
+// DraftSubmit opens a human-confirmed review modal for the verified parent session.
+type DraftSubmit func(ctx context.Context, parent string, req DraftRequest, check func() error) Result
+
+const (
+	MaxRequest     = 128 << 10
+	MaxRequirement = 16 << 10
+	MaxHandoff     = 8 << 10
+)
 
 func Parse(data []byte) (Request, error) {
 	data = bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
@@ -56,6 +69,44 @@ func Parse(data []byte) (Request, error) {
 	}
 	if len(req.Feedback) > 64<<10 || len(req.Instruction) > 4<<10 {
 		return Request{}, errors.New("反馈最多 64 KiB，处理要求最多 4 KiB")
+	}
+	return req, nil
+}
+
+func ParseDraft(data []byte) (DraftRequest, error) {
+	data = bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
+	var fields map[string]*string
+	if len(data) > MaxRequest || !utf8.Valid(data) || json.Unmarshal(data, &fields) != nil || fields == nil {
+		return DraftRequest{}, errors.New("请提供 UTF-8 JSON 对象")
+	}
+	var req DraftRequest
+	for name, value := range fields {
+		if value == nil || strings.IndexByte(*value, 0) >= 0 {
+			return DraftRequest{}, errors.New("审核参数必须是有效文本")
+		}
+		switch name {
+		case "requirement":
+			req.Requirement = strings.TrimSpace(*value)
+		case "handoff":
+			req.Handoff = strings.TrimSpace(*value)
+		case "mode":
+			mode := strings.TrimSpace(*value)
+			if mode != "" && mode != "new" && mode != "reuse" {
+				return DraftRequest{}, errors.New("mode 仅支持 new 或 reuse")
+			}
+			req.Mode = mode
+		default:
+			return DraftRequest{}, errors.New("仅支持 requirement、handoff 和 mode，原会话与工作目录由 TheOne 确定")
+		}
+	}
+	if req.Requirement == "" {
+		return DraftRequest{}, errors.New("请提供本轮审核要求（requirement）")
+	}
+	if len(req.Requirement) > MaxRequirement {
+		return DraftRequest{}, errors.New("审核要求最多 16 KiB，请精简后重试")
+	}
+	if len(req.Handoff) > MaxHandoff {
+		return DraftRequest{}, errors.New("交付说明最多 8 KiB，请精简后重试")
 	}
 	return req, nil
 }

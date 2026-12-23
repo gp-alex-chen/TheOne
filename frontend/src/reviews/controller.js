@@ -31,12 +31,12 @@ export function createReviewController({
   let pendingSelection = null;
   let userEditedConfig = false;
   let modelNote, modelRetry;
-  let overlay, dialog, input, nameInput, ruleList, agent, model, effort, errorNode, startButton, saveButton, closeButton, cancelButton, parentLabel;
+  let overlay, dialog, input, nameInput, ruleList, agent, model, effort, errorNode, startButton, saveButton, closeButton, cancelButton, parentLabel, parentDirLabel;
   let modal;
   let generation = 0;
   let loadGeneration = 0;
   let signature = '';
-  let handoff, handoffNote, handoffRead, handoffFile;
+  let handoffGroup, handoff, handoffNote, handoffRead, handoffFile;
   let handoffGeneration = 0;
   let mode = 'new';
   let newMode, reuseMode, reuseFields, reviewPicker, reuseNote, newConfig, reportNote;
@@ -100,6 +100,7 @@ export function createReviewController({
     closeButton = button('×', 'review-close', close);closeButton.setAttribute('aria-label', '关闭审核面板');
     header.append(title, closeButton);
     parentLabel = el('p', 'review-parent');
+    parentDirLabel = el('p', 'review-parent-dir');
     const modes = el('div', 'review-mode-options');
     modes.setAttribute('role', 'group');modes.setAttribute('aria-label', '审核会话');
     newMode = button('新建会话', 'review-mode-option', () => setMode('new'));newMode.id = 'review-mode-new';
@@ -113,14 +114,14 @@ export function createReviewController({
     reuseNote = el('p', 'review-note');reuseNote.id = 'review-reuse-status';reuseNote.setAttribute('role', 'status');
     reuseFields.append(field('已有审核会话', reviewPicker), reuseNote);
     sessionOptions.appendChild(reuseFields);
-    const handoffGroup = el('details', 'review-handoff');
+    handoffGroup = el('details', 'review-handoff');
     handoffGroup.appendChild(el('summary', '', '交付说明与文件（可选）'));
     handoff = el('textarea', 'review-requirement');handoff.id = 'review-handoff';handoff.rows = 3;handoff.maxLength = 8192;
     handoff.setAttribute('aria-label', '交给审核者的交付说明');
     handoff.placeholder = '自动附带最近回复，或添加交付文件。可补充本次成果、验证和已知限制。';
     const handoffActions = el('div', 'review-save-row');
-    handoffRead = button('读取最近结果', 'review-handoff-read', () => readHandoff(false));
-    handoffFile = button('添加交付文件', 'review-handoff-file', () => readHandoff(true));
+    handoffRead = button('读取最近结果', 'review-handoff-read', () => readHandoff(false, { expand: true }));
+    handoffFile = button('添加交付文件', 'review-handoff-file', () => readHandoff(true, { expand: true }));
     handoffNote = el('p', 'review-note');handoffNote.setAttribute('role', 'status');
     handoffActions.append(handoffRead, handoffFile);handoffGroup.append(handoff, handoffActions);
     input = el('textarea', 'review-requirement'); input.id = 'review-requirement';input.rows = 5;
@@ -168,7 +169,7 @@ export function createReviewController({
     cancelButton = button('取消', 'review-secondary', close);
     startButton = button('开始审核', 'review-primary', start);
     footer.append(cancelButton, startButton);
-    dialog.append(header, parentLabel, sessionOptions, field('本轮审核要求', input), saveRow, rulesHeader, ruleList,
+    dialog.append(header, parentLabel, parentDirLabel, sessionOptions, field('本轮审核要求', input), saveRow, rulesHeader, ruleList,
       handoffGroup, handoffNote, reportNote, errorNode, footer);
     overlay.appendChild(dialog);documentRef.body.appendChild(overlay);
     modal = attachModalBehavior({overlay, dialog, documentRef, workspaceRoot,
@@ -311,7 +312,7 @@ export function createReviewController({
     if (target && !overlay.hidden && mode === 'reuse') updateButtons();
   }
 
-  async function readHandoff(fromFile) {
+  async function readHandoff(fromFile, options = {}) {
     if (!target || busy) return;
     const selected = target, request = ++handoffGeneration, before = handoff.value;
     handoffNote.textContent = fromFile ? '请选择交付文件…' : '正在读取最近交付结果…';
@@ -324,6 +325,7 @@ export function createReviewController({
       if (!result?.text) {handoffNote.textContent = fromFile ? '未选择交付文件。' : '该会话暂无可读取的回复，可添加交付文件。';return;}
       if (!fromFile && handoff.value !== before) {handoffNote.textContent = '已保留你编辑的交付说明。';return;}
       handoff.value = fromFile ? [handoff.value.trim(), result.text].filter(Boolean).join('\n\n') : result.text;
+      if (options.expand && handoffGroup) handoffGroup.open = true;
       handoffNote.textContent = result.truncated ? '已附最近回复的摘录，可添加文件补充范围。' : '已附' + (result.source || '交付说明') + '，可展开修改。';
     } catch (error) {
       if (request === handoffGeneration && target === selected && !overlay.hidden) {
@@ -668,10 +670,17 @@ export function createReviewController({
     ensureView();if (busy) return;
     generation++;mode = 'new';dismissConfirmation = null;
     userEditedConfig = false;pendingSelection = null;loadedModelsProvider = '';
-    target = {...session};editingID = '';input.value = '';handoff.value = '';handoffNote.textContent = '';nameInput.value = '';model.value = '';errorNode.textContent = '';
+    const draft = options?.draft && typeof options.draft === 'object' ? options.draft : null;
+    target = {...session};editingID = '';
+    input.value = draft && typeof draft.requirement === 'string' ? draft.requirement : '';
+    handoff.value = draft && typeof draft.handoff === 'string' ? draft.handoff : '';
+    if (handoffGroup) handoffGroup.open = Boolean(draft && handoff.value.trim());
+    handoffNote.textContent = draft ? '已由原会话拟好审核内容，请核对后点击确认发起。' : '';
+    nameInput.value = '';model.value = '';errorNode.textContent = '';
     reviewPicker.value = '';
     renderReviewOptions();
     parentLabel.textContent = '原会话 · ' + session.name;parentLabel.title = session.dir;
+    parentDirLabel.textContent = session.dir ? '目录 · ' + session.dir : '';parentDirLabel.title = session.dir || '';parentDirLabel.hidden = !session.dir;
     agent.innerHTML = '';
     for (const provider of state.agentProviders.values()) {
       if (!['claude', 'codex', 'antigravity'].includes(provider.id)) continue;
@@ -689,7 +698,8 @@ export function createReviewController({
     renderRules();
     const reusable = availableReviews();
     let initialFocus = input;
-    if (options?.mode === 'reuse') {
+    const requestedReuse = options?.mode === 'reuse' || draft?.mode === 'reuse';
+    if (requestedReuse && (!draft || reusable.length > 0)) {
       mode = 'reuse';
       const requestedId = typeof options.reviewId === 'string' ? options.reviewId : '';
       pendingReviewID = requestedId;
@@ -710,11 +720,18 @@ export function createReviewController({
         initialFocus = closeButton;
       }
       updateButtons();
-      modal.open(initialFocus);void load();void readHandoff(false);
+      if (draft && !startButton.disabled) initialFocus = startButton;
+      modal.open(initialFocus);void load();
+      if (!draft) void readHandoff(false);
       return;
     }
+    if (draft && requestedReuse && reusable.length === 0) {
+      handoffNote.textContent = '未找到可复用的历史审核，已自动切至新建审核，请核对后点击确认发起。';
+    }
     pendingReviewID = '';pendingReviewState = '';pendingReviewMissingReason = '';
-    modal.open(initialFocus);void loadModels();void load();void readHandoff(false);
+    updateButtons();
+    modal.open(initialFocus);void loadModels();void load();
+    if (!draft) void readHandoff(false);
   }
   function openForReview(childSession) {
     if (!childSession?.reviewId) return;
@@ -747,5 +764,8 @@ export function createReviewController({
   function reusableReviewsFor(session) {
     return availableReviews(session);
   }
-  return {load, open, openForReview, close, stop, refreshReuse, getDefault, reusableReviewsFor};
+  function isOpen() {
+    return Boolean(overlay && !overlay.hidden);
+  }
+  return {load, open, openForReview, close, stop, isOpen, refreshReuse, getDefault, reusableReviewsFor};
 }

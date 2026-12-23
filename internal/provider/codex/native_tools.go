@@ -31,8 +31,58 @@ func auxiliaryNativeThread(params json.RawMessage) bool {
 }
 
 // registerNativeTools injects the project cwd on thread/start and thread/resume
-// when omitted by the CLI, and registers theone_review on review sessions only.
+// when omitted by the CLI, and registers theone_review when requested.
 func registerNativeTools(data []byte, cwd string, enableExperimental, registerReview bool) ([]byte, error) {
+	var toolSpec json.RawMessage
+	if registerReview {
+		toolSpec = nativeReviewTools()
+	}
+	return registerNativeToolsWith(data, cwd, enableExperimental, toolSpec, nil)
+}
+
+func mergeCodexShellEnv(params map[string]json.RawMessage, env map[string]string) error {
+	if len(env) == 0 {
+		return nil
+	}
+	cfg := map[string]json.RawMessage{}
+	if raw := params["config"]; len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			return err
+		}
+	}
+	if rawSet, ok := cfg["shell_environment_policy.set"]; ok && len(rawSet) > 0 && string(rawSet) != "null" {
+		setMap := map[string]json.RawMessage{}
+		if err := json.Unmarshal(rawSet, &setMap); err != nil {
+			return err
+		}
+		for k, v := range env {
+			setMap[k], _ = json.Marshal(v)
+		}
+		cfg["shell_environment_policy.set"], _ = json.Marshal(setMap)
+	} else {
+		policy := map[string]json.RawMessage{}
+		if rawPolicy := cfg["shell_environment_policy"]; len(rawPolicy) > 0 && string(rawPolicy) != "null" {
+			if err := json.Unmarshal(rawPolicy, &policy); err != nil {
+				return err
+			}
+		}
+		setMap := map[string]json.RawMessage{}
+		if rawSet := policy["set"]; len(rawSet) > 0 && string(rawSet) != "null" {
+			if err := json.Unmarshal(rawSet, &setMap); err != nil {
+				return err
+			}
+		}
+		for k, v := range env {
+			setMap[k], _ = json.Marshal(v)
+		}
+		policy["set"], _ = json.Marshal(setMap)
+		cfg["shell_environment_policy"], _ = json.Marshal(policy)
+	}
+	params["config"], _ = json.Marshal(cfg)
+	return nil
+}
+
+func registerNativeToolsWith(data []byte, cwd string, enableExperimental bool, toolSpec json.RawMessage, requestEnv map[string]string) ([]byte, error) {
 	var msg map[string]json.RawMessage
 	if json.Unmarshal(data, &msg) != nil {
 		return data, nil
@@ -45,11 +95,11 @@ func registerNativeTools(data []byte, cwd string, enableExperimental, registerRe
 			return data, nil
 		}
 	case "thread/start":
-		if auxiliaryNativeThread(msg["params"]) || (cwd == "" && !registerReview) {
+		if auxiliaryNativeThread(msg["params"]) || (cwd == "" && len(toolSpec) == 0 && len(requestEnv) == 0) {
 			return data, nil
 		}
 	case "thread/resume":
-		if cwd == "" {
+		if cwd == "" && len(requestEnv) == 0 {
 			return data, nil
 		}
 	default:
@@ -73,22 +123,29 @@ func registerNativeTools(data []byte, cwd string, enableExperimental, registerRe
 		}
 		caps["experimentalApi"] = json.RawMessage("true")
 		params["capabilities"], _ = json.Marshal(caps)
-	} else if method == "thread/start" && registerReview {
-		var tools []json.RawMessage
-		if raw := params["dynamicTools"]; len(raw) > 0 && string(raw) != "null" {
-			if err := json.Unmarshal(raw, &tools); err != nil {
+	} else {
+		if method == "thread/start" && len(toolSpec) > 0 {
+			var tools []json.RawMessage
+			if raw := params["dynamicTools"]; len(raw) > 0 && string(raw) != "null" {
+				if err := json.Unmarshal(raw, &tools); err != nil {
+					return nil, err
+				}
+			}
+			for _, raw := range tools {
+				var tool struct{ Name string }
+				json.Unmarshal(raw, &tool)
+				if tool.Name == nativeReviewNamespace {
+					return nil, errors.New("原生会话工具名称冲突，未覆盖已有工具")
+				}
+			}
+			tools = append(tools, toolSpec)
+			params["dynamicTools"], _ = json.Marshal(tools)
+		}
+		if len(requestEnv) > 0 {
+			if err := mergeCodexShellEnv(params, requestEnv); err != nil {
 				return nil, err
 			}
 		}
-		for _, raw := range tools {
-			var tool struct{ Name string }
-			json.Unmarshal(raw, &tool)
-			if tool.Name == nativeReviewNamespace {
-				return nil, errors.New("原生会话工具名称冲突，未覆盖已有工具")
-			}
-		}
-		tools = append(tools, nativeReviewTools())
-		params["dynamicTools"], _ = json.Marshal(tools)
 	}
 	msg["params"], _ = json.Marshal(params)
 	return json.Marshal(msg)
@@ -186,15 +243,17 @@ type nativeToolCall struct {
 }
 
 type nativeReviewRuntime struct {
-	p       *Live
-	source  *codexObservation
-	relay   *codexRelay
-	mu      sync.Mutex
-	replies sync.WaitGroup
-	calls   map[string]*nativeToolCall
-	closed  bool
-	execute func(context.Context, *referenceScope, string, map[string]json.RawMessage) (any, error)
-	review  reviewtool.Submit
+	p            *Live
+	source       *codexObservation
+	relay        *codexRelay
+	mu           sync.Mutex
+	replies      sync.WaitGroup
+	calls        map[string]*nativeToolCall
+	closed       bool
+	execute      func(context.Context, *referenceScope, string, map[string]json.RawMessage) (any, error)
+	review       reviewtool.Submit
+	requestEnv   map[string]string
+	requestAllow func(string) bool
 }
 
 func newNativeReviewRuntime(p *Live, source *codexObservation, relay *codexRelay) *nativeReviewRuntime {
@@ -237,7 +296,26 @@ func (h *nativeReviewRuntime) client(data []byte) ([]byte, error) {
 	if msg.Method == "thread/resume" && currentID != "" {
 		dir = ""
 	}
-	return registerNativeTools(data, dir, h.review != nil, h.review != nil && currentID == "")
+	var toolSpec json.RawMessage
+	if currentID == "" && h.review != nil {
+		toolSpec = nativeReviewTools()
+	}
+	var requestEnv map[string]string
+	if h.review == nil && len(h.requestEnv) > 0 {
+		allow := true
+		if msg.Method == "thread/resume" && h.requestAllow != nil {
+			var resumeParams struct {
+				ThreadID string `json:"threadId"`
+			}
+			if json.Unmarshal(msg.Params, &resumeParams) == nil && resumeParams.ThreadID != "" {
+				allow = h.requestAllow("codex:" + resumeParams.ThreadID)
+			}
+		}
+		if allow {
+			requestEnv = h.requestEnv
+		}
+	}
+	return registerNativeToolsWith(data, dir, h.review != nil, toolSpec, requestEnv)
 }
 
 func nativeToolResult(value any, err error) json.RawMessage {
@@ -321,8 +399,11 @@ func (h *nativeReviewRuntime) server(data []byte) bool {
 		}
 		return false
 	}
-	var header struct{ Namespace string }
-	if json.Unmarshal(msg.Params, &header) != nil || header.Namespace != nativeReviewNamespace || h.review == nil {
+	var header struct {
+		Namespace string
+		Tool      string
+	}
+	if json.Unmarshal(msg.Params, &header) != nil || header.Namespace != nativeReviewNamespace || (h.review == nil && header.Tool != "request_review") {
 		return false
 	}
 	var params struct {

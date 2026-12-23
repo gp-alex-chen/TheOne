@@ -2,12 +2,14 @@ package app
 
 import (
 	"context"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/agent"
 	"github.com/gp-alex-chen/claude-session-manager/internal/notify"
+	"github.com/gp-alex-chen/claude-session-manager/internal/reviewtool"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -96,6 +98,21 @@ type reviewCoordinator struct {
 	feedbackWake      chan struct{}
 	agReceiptTimeout  time.Duration
 	agReceiptInterval time.Duration
+	listenDraftFn     func(context.Context, func(context.Context, uint32, reviewtool.DraftRequest) reviewtool.Result) (string, <-chan struct{}, error)
+	skillMu           sync.Mutex
+	skillSnapshot     *fetchedReviewSkill
+	skillRawURL       string
+	skillPageURL      string
+	skillHTTPClient   *http.Client
+	skillHomeDirFn    func() (string, error)
+}
+
+func (c *reviewCoordinator) listenDraft(ctx context.Context, handle func(context.Context, uint32, reviewtool.DraftRequest) reviewtool.Result) (string, <-chan struct{}, error) {
+	listen := c.listenDraftFn
+	if listen == nil {
+		listen = reviewtool.ListenDraft
+	}
+	return listen(ctx, handle)
 }
 
 func (c *reviewCoordinator) markLaunching(id string, active bool) {

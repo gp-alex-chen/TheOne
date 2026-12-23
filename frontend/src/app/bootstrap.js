@@ -1,7 +1,7 @@
 import {createEventBus} from './events.js';
 import { buildWorkspaceCommands } from './commands.js';
 import { createDevCssReloader } from './dev-css-reload.js';
-import { registerModalDismissal } from '../ui/modal.js';
+import { registerModalDismissal, registerModalIdle } from '../ui/modal.js';
 import { createCommandPalette } from '../ui/command-palette.js';
 import { resolveLiveSessionToken } from '../sessions/identity.js';
 import { createAppState } from '../state/app-state.js';
@@ -33,8 +33,8 @@ const REQUIRED_IDS = [
   'session-list', 'hidden-panel', 'hidden-count', 'provider-filters',
   'btn-hidden', 'btn-eye', 'btn-settings', 'update-notice', 'settings-menu', 'settings-dialog',
   'settings-close', 'settings-nav', 'settings-tab-appearance',
-  'settings-tab-terminal', 'settings-tab-notifications', 'settings-tab-update', 'settings-content',
-  'settings-panel-appearance', 'settings-panel-terminal', 'settings-panel-notifications', 'settings-panel-update',
+  'settings-tab-terminal', 'settings-tab-notifications', 'settings-tab-skills', 'settings-tab-update', 'settings-content',
+  'settings-panel-appearance', 'settings-panel-terminal', 'settings-panel-notifications', 'settings-panel-skills', 'settings-panel-update',
   'settings-version',
   'app', 'sidebar', 'sidebar-divider', 'workspace-toolbar', 'workspace-project',
   'workspace-directory', 'workspace-summary', 'btn-sidebar-toggle', 'account-quota',
@@ -298,7 +298,12 @@ export function createApplication(deps) {
       SetNotificationConfig: backend.SetNotificationConfig,
       GetNotificationStatus: backend.GetNotificationStatus,
       TestNotification: backend.TestNotification,
+      GetReviewSkillState: backend.GetReviewSkillState,
+      FetchReviewSkillFromGitHub: backend.FetchReviewSkillFromGitHub,
+      InstallReviewSkill: backend.InstallReviewSkill,
+      UninstallReviewSkill: backend.UninstallReviewSkill,
     },
+    writeClipboard: text => runtime.ClipboardSetText(text),
     terminalController,
     onNotificationSaved: () => completionController.sync(true),
     themes,
@@ -313,12 +318,14 @@ export function createApplication(deps) {
       nodes['settings-tab-appearance'],
       nodes['settings-tab-terminal'],
       nodes['settings-tab-notifications'],
+      nodes['settings-tab-skills'],
       nodes['settings-tab-update'],
     ],
     panels: {
       appearance: nodes['settings-panel-appearance'],
       terminal: nodes['settings-panel-terminal'],
       notifications: nodes['settings-panel-notifications'],
+      skills: nodes['settings-panel-skills'],
       update: nodes['settings-panel-update'],
     },
     documentRef,
@@ -397,6 +404,9 @@ export function createApplication(deps) {
   let resizeHandler = null;
   let keydownHandler = null;
   let unregisterModalDismissal = null;
+  let unregisterModalIdle = null;
+  const pendingReviewDrafts = [];
+  let nextReviewDraftId = 0;
   let readyPromise = null;
   let devReloading = false;
   let lastPaneLayoutMode = state.layoutMode;
@@ -534,6 +544,7 @@ export function createApplication(deps) {
     bus.on('terminal:exited', token => paneController.handleTerminalExit(token));
     bus.on('terminal:exited', () => sessionController.refreshSessionVisibility?.());
     bus.on('terminal:exited', () => workspaceController.refreshContext());
+    bus.on('terminal:exited', token => clearPendingReviewDraftFor(token));
     bus.on('terminal:exited', () => quotaController.sync());
     bus.on('terminal:exited', () => gitDiffController.onContextChanged());
 
@@ -542,6 +553,7 @@ export function createApplication(deps) {
     bus.on('terminal:disposed', token => usageController.removeToken?.(token));
     bus.on('terminal:disposed', () => sessionController.refreshSessionVisibility?.());
     bus.on('terminal:disposed', () => workspaceController.refreshContext());
+    bus.on('terminal:disposed', token => clearPendingReviewDraftFor(token));
     bus.on('terminal:disposed', () => quotaController.sync());
     bus.on('terminal:disposed', () => gitDiffController.onContextChanged());
     bus.on('terminal:disposed', () => reviewFeedbackController.refreshParentStatus?.());
@@ -616,6 +628,97 @@ export function createApplication(deps) {
     });
   }
 
+  function openReviewDraft(payload) {
+    if (!payload || typeof payload.parentId !== 'string' || !payload.parentId
+      || typeof payload.dir !== 'string' || !payload.dir
+      || typeof payload.requirement !== 'string' || !payload.requirement.trim()) return false;
+    const name = state.sessionNames.get(payload.parentId)
+      || (payload.runtimeToken && state.sessionNames.get(payload.runtimeToken))
+      || payload.parentName
+      || '原会话';
+    const provider = payload.provider || state.sessionProviders.get(payload.parentId) || 'claude';
+    const session = {
+      id: payload.parentId,
+      name,
+      dir: payload.dir,
+      provider,
+    };
+    const mode = payload.mode === 'reuse' ? 'reuse' : 'new';
+    dismissTransientMenus();
+    reviewController.open(session, {
+      mode,
+      draft: {
+        requirement: payload.requirement,
+        handoff: typeof payload.handoff === 'string' ? payload.handoff : '',
+        mode: payload.mode || '',
+      },
+    });
+    return true;
+  }
+
+  function isReviewDraftBlocked() {
+    return Boolean(nodes.app.inert || settingsController?.isOpen?.() || reviewController.isOpen?.());
+  }
+
+  function clearPendingReviewDraftFor(token) {
+    if (pendingReviewDrafts.length === 0 || !token) return;
+    for (let i = pendingReviewDrafts.length - 1; i >= 0; i--) {
+      const { payload } = pendingReviewDrafts[i];
+      if (payload.runtimeToken === token || payload.parentId === token) {
+        pendingReviewDrafts.splice(i, 1);
+      }
+    }
+  }
+
+  function flushPendingReviewDraft(draftId) {
+    if (pendingReviewDrafts.length === 0 || !started) return false;
+    if (isReviewDraftBlocked()) return false;
+    while (pendingReviewDrafts.length > 0) {
+      const idx = draftId !== undefined
+        ? pendingReviewDrafts.findIndex(item => item.id === draftId)
+        : 0;
+      if (idx === -1) return false;
+      const [draft] = pendingReviewDrafts.splice(idx, 1);
+      if (draft.generation !== generation) continue;
+      if ((state.reviewDeletions || []).some(op => op.reviewId === draft.payload.parentId)) continue;
+      return openReviewDraft(draft.payload);
+    }
+    return false;
+  }
+
+  function handleReviewDraft(payload) {
+    if (!payload || typeof payload.parentId !== 'string' || !payload.parentId
+      || typeof payload.dir !== 'string' || !payload.dir
+      || typeof payload.requirement !== 'string' || !payload.requirement.trim()) return;
+    if ((state.reviewDeletions || []).some(op => op.reviewId === payload.parentId)) return;
+    if (!isReviewDraftBlocked()) {
+      openReviewDraft(payload);
+      return;
+    }
+    const name = state.sessionNames.get(payload.parentId)
+      || (payload.runtimeToken && state.sessionNames.get(payload.runtimeToken))
+      || payload.parentName
+      || '原会话';
+    const draftGeneration = generation;
+    const draftId = ++nextReviewDraftId;
+    if (pendingReviewDrafts.length >= 16) pendingReviewDrafts.shift();
+    pendingReviewDrafts.push({ id: draftId, payload, generation: draftGeneration });
+    setStatus('原会话已拟好审核内容并暂存，关闭当前弹窗后将依次打开确认', 'ok');
+    agentController.showToast?.('📝 审核草稿已暂存：' + name + '（关闭当前弹窗后自动打开）', {
+      durationMs: 10000,
+      title: '关闭当前弹窗后会自动打开确认面板，或关闭后点击此通知立即打开',
+      onClick: () => {
+        if (!started || generation !== draftGeneration) return true;
+        if (isReviewDraftBlocked()) {
+          setStatus('请先关闭当前弹窗，关闭后将自动打开审核确认面板', 'ok');
+          return false;
+        }
+        flushPendingReviewDraft(draftId);
+        return true;
+      },
+    });
+  }
+
   function reportError(error) {
     onError?.(error);
     if (!onError) setStatus('初始化失败: ' + ((error && error.message) || error), 'warn');
@@ -657,6 +760,9 @@ export function createApplication(deps) {
     };
     windowRef.addEventListener('resize', resizeHandler);
     unregisterModalDismissal = registerModalDismissal(nodes.app, dismissTransientMenus);
+    unregisterModalIdle = registerModalIdle(nodes.app, () => {
+      Promise.resolve().then(() => flushPendingReviewDraft());
+    });
     keydownHandler = (event) => {
       if (!current()) return;
       handleWorkspaceShortcut(event);
@@ -669,6 +775,9 @@ export function createApplication(deps) {
     });
     subscribe('delivery:changed', event => {
       if (event && typeof event === 'object' && !Array.isArray(event)) return emitChange('delivery:changed', event);
+    });
+    subscribe('review:draft', payload => {
+      if (payload && typeof payload === 'object' && !Array.isArray(payload)) handleReviewDraft(payload);
     });
     subscribe('sessions:history-changed', ids => {
       if (Array.isArray(ids)) return sessionController.requestHistoryRefresh(ids).catch(() => {});
@@ -726,6 +835,9 @@ export function createApplication(deps) {
     keydownHandler = null;
     unregisterModalDismissal?.();
     unregisterModalDismissal = null;
+    unregisterModalIdle?.();
+    unregisterModalIdle = null;
+    pendingReviewDrafts.length = 0;
     while (subscriptions.length) {
       const { name, cancel } = subscriptions.pop();
       if (typeof cancel === 'function') cancel();

@@ -467,6 +467,27 @@ func (m *Manager) IsSession(token, key string) bool {
 	return id == key
 }
 
+// BoundIdentity returns the currently bound canonical session key for a live
+// terminal, or the runtime token itself when unbound and not a temporary token.
+func (m *Manager) BoundIdentity(token string) (string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.terms[token]
+	if r == nil || !r.Alive() {
+		return "", false
+	}
+	if id, bound := m.persistIDByToken[token]; bound {
+		if id == "" {
+			return "", false
+		}
+		return id, true
+	}
+	if strings.HasPrefix(token, "new-") {
+		return "", false
+	}
+	return token, token != ""
+}
+
 // BindIdentity associates a live runtime with an opaque, caller-validated
 // canonical identity. It never changes the PTY or runtime event token.
 // replace permits switching an existing binding; an empty identity is

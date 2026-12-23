@@ -16,6 +16,7 @@
   "DeleteSession": ["codex:fixture"],
   "EndSessionRestore": ["restore:opaque"],
   "ExportSessionReference": ["live-runtime", "antigravity:01900000-0000-7000-8000-000000000001", "D:/fixture/source", "音频排错"],
+  "FetchReviewSkillFromGitHub": [],
   "GetAccountQuota": ["antigravity", false],
   "GetAgents": [],
   "GetCodexResetCredits": [],
@@ -27,9 +28,11 @@
   "GetReviewDeleteInfo": ["review-fixture"],
   "GetReviewFeedbackView": ["review-fixture"],
   "GetReviewHandoff": ["codex:fixture", "C:/fixture/project"],
+  "GetReviewSkillState": [],
   "GetShell": [],
   "GetUsageSummary": ["codex:fixture", "D:/fixture/project"],
   "GetVersion": [],
+  "InstallReviewSkill": ["antigravity", "fixture-sha256", ""],
   "ListAgentProviders": [],
   "ListFileInstructions": ["codex:target"],
   "ListHiddenSessionsForProviders": [["claude", "antigravity"]],
@@ -66,5 +69,6 @@
   "TermWrite": ["new-runtime", "Zml4dHVyZQ=="],
   "TestNotification": ["input_requested"],
   "UnhideSession": ["claude-fixture"],
+  "UninstallReviewSkill": ["antigravity", "fixture-local-sha256"],
   "UpdateToLatest": []
 }

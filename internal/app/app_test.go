@@ -15,6 +15,7 @@ import (
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	claudeprovider "github.com/gp-alex-chen/claude-session-manager/internal/provider/claude"
+	"github.com/gp-alex-chen/claude-session-manager/internal/reviewtool"
 	"github.com/gp-alex-chen/claude-session-manager/internal/session"
 	"github.com/gp-alex-chen/claude-session-manager/internal/state"
 	"github.com/gp-alex-chen/claude-session-manager/internal/terminal"
@@ -32,6 +33,11 @@ func testApp(t *testing.T) (*App, *state.Store, *[]string, string) {
 	a.providers = a.newProviderRegistry(false)
 	a.sessionCatalog = session.NewCatalog(t.TempDir())
 	a.debugLog = func(msg string) { logs = append(logs, msg) }
+	a.review.listenDraftFn = func(ctx context.Context, _ func(context.Context, uint32, reviewtool.DraftRequest) reviewtool.Result) (string, <-chan struct{}, error) {
+		done := make(chan struct{})
+		go func() { <-ctx.Done(); close(done) }()
+		return "01900000-0000-7000-8000-0000000000fe", done, nil
+	}
 	return a, store, &logs, dir
 }
 

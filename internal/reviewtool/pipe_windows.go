@@ -17,13 +17,38 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const pipePrefix = `\\.\pipe\TheOne-review-`
+const (
+	pipePrefix      = `\\.\pipe\TheOne-review-`
+	draftPipePrefix = `\\.\pipe\TheOne-review-request-`
+	DraftPipeEnv    = "THEONE_REVIEW_REQUEST_PIPE"
+)
 
 // One local endpoint per live reviewer. The random name selects an instance,
 // the server separately checks the OS-reported caller against the native CLI.
 func Listen(ctx context.Context, handle func(context.Context, uint32, Request) Result) (string, <-chan struct{}, error) {
+	return listenRaw(ctx, pipePrefix, func(callCtx context.Context, pid uint32, raw []byte) Result {
+		req, err := Parse(raw)
+		if err != nil {
+			return Result{Status: "rejected", Message: err.Error()}
+		}
+		return handle(callCtx, pid, req)
+	})
+}
+
+// ListenDraft binds one local review-request endpoint per live parent terminal.
+func ListenDraft(ctx context.Context, handle func(context.Context, uint32, DraftRequest) Result) (string, <-chan struct{}, error) {
+	return listenRaw(ctx, draftPipePrefix, func(callCtx context.Context, pid uint32, raw []byte) Result {
+		req, err := ParseDraft(raw)
+		if err != nil {
+			return Result{Status: "rejected", Message: err.Error()}
+		}
+		return handle(callCtx, pid, req)
+	})
+}
+
+func listenRaw(ctx context.Context, prefix string, handle func(context.Context, uint32, []byte) Result) (string, <-chan struct{}, error) {
 	id := uuid.NewString()
-	name, _ := windows.UTF16PtrFromString(pipePrefix + id)
+	name, _ := windows.UTF16PtrFromString(prefix + id)
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		return "", nil, err
@@ -47,14 +72,14 @@ func Listen(ctx context.Context, handle func(context.Context, uint32, Request) R
 			if _, err := pipeIO(ctx, pipe, nil, nil); err != nil {
 				return
 			}
-			serve(ctx, pipe, handle)
+			serveRaw(ctx, pipe, handle)
 			windows.DisconnectNamedPipe(pipe)
 		}
 	}()
 	return id, done, nil
 }
 
-func serve(parent context.Context, pipe windows.Handle, handle func(context.Context, uint32, Request) Result) {
+func serveRaw(parent context.Context, pipe windows.Handle, handle func(context.Context, uint32, []byte) Result) {
 	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
 	var pid uint32
@@ -66,13 +91,7 @@ func serve(parent context.Context, pipe windows.Handle, handle func(context.Cont
 	if err != nil {
 		return
 	}
-	req, err := Parse(data[:n])
-	var result Result
-	if err != nil {
-		result = Result{Status: "rejected", Message: err.Error()}
-	} else {
-		result = handle(ctx, pid, req)
-	}
+	result := handle(ctx, pid, data[:n])
 	reply, err := json.Marshal(result)
 	if err != nil {
 		return
@@ -122,11 +141,23 @@ func pipeIO(ctx context.Context, pipe windows.Handle, op operation, data []byte)
 }
 
 func call(ctx context.Context, id string, req Request) Result {
-	rejected := Result{Status: "rejected", Message: "未连接到当前审核会话，请在 TheOne 中打开该审核或使用手动反馈"}
+	return callRaw(ctx, pipePrefix, id, req,
+		"未连接到当前审核会话，请在 TheOne 中打开该审核或使用手动反馈",
+		"无法确认投递结果，请检查原会话，禁止自动重发")
+}
+
+func callDraft(ctx context.Context, id string, req DraftRequest) Result {
+	return callRaw(ctx, draftPipePrefix, id, req,
+		"未连接到当前 TheOne 主会话，请在 TheOne 侧栏右键手动发起审核",
+		"无法确认审核面板是否打开，请查看 TheOne 界面")
+}
+
+func callRaw(ctx context.Context, prefix, id string, payload any, disconnectedMsg, unknownMsg string) Result {
+	rejected := Result{Status: "rejected", Message: disconnectedMsg}
 	if uuid.Validate(id) != nil || len(id) != 36 {
 		return rejected
 	}
-	name, _ := windows.UTF16PtrFromString(pipePrefix + id)
+	name, _ := windows.UTF16PtrFromString(prefix + id)
 	pipe, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING,
 		windows.FILE_FLAG_OVERLAPPED|windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION, 0)
 	if err != nil {
@@ -137,11 +168,11 @@ func call(ctx context.Context, id string, req Request) Result {
 	if err = windows.SetNamedPipeHandleState(pipe, &mode, nil, nil); err != nil {
 		return rejected
 	}
-	body, _ := json.Marshal(req)
+	body, _ := json.Marshal(payload)
 	if len(body) > MaxRequest {
 		return Result{Status: "rejected", Message: "请求过长"}
 	}
-	unknown := Result{Status: "unknown", Message: "无法确认投递结果，请检查原会话，禁止自动重发"}
+	unknown := Result{Status: "unknown", Message: unknownMsg}
 	if _, err = pipeIO(ctx, pipe, windows.WriteFile, body); err != nil {
 		return unknown
 	}
@@ -154,31 +185,51 @@ func call(ctx context.Context, id string, req Request) Result {
 	return result
 }
 
+func readLimitedStdin() ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(os.Stdin, MaxRequest+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxRequest {
+		return nil, errors.New("请求过长")
+	}
+	return data, nil
+}
+
 // RunCLI handles only the review subcommand and never starts a second GUI.
 func RunCLI(args []string) int {
-	var req Request
+	var result Result
 	var err error
+	ctx, cancel := context.WithTimeout(context.Background(), 23*time.Second)
+	defer cancel()
 	switch {
 	case len(args) == 1 && args[0] == "feedback":
+		result = call(ctx, os.Getenv("THEONE_REVIEW_PIPE"), Request{})
 	case len(args) == 2 && args[0] == "feedback" && args[1] == "--json":
 		var data []byte
-		data, err = io.ReadAll(io.LimitReader(os.Stdin, MaxRequest+1))
-		if err == nil && len(data) > MaxRequest {
-			err = errors.New("请求过长")
-		}
+		data, err = readLimitedStdin()
+		var req Request
 		if err == nil {
 			req, err = Parse(data)
 		}
+		if err == nil {
+			result = call(ctx, os.Getenv("THEONE_REVIEW_PIPE"), req)
+		}
+	case len(args) == 2 && args[0] == "request" && args[1] == "--json":
+		var data []byte
+		data, err = readLimitedStdin()
+		var req DraftRequest
+		if err == nil {
+			req, err = ParseDraft(data)
+		}
+		if err == nil {
+			result = callDraft(ctx, os.Getenv(DraftPipeEnv), req)
+		}
 	default:
-		err = errors.New("用法: TheOne.exe review feedback [--json]")
+		err = errors.New("用法: TheOne.exe review <feedback [--json] | request --json>")
 	}
-	var result Result
 	if err != nil {
 		result = Result{Status: "rejected", Message: err.Error()}
-	} else {
-		ctx, cancel := context.WithTimeout(context.Background(), 23*time.Second)
-		defer cancel()
-		result = call(ctx, os.Getenv("THEONE_REVIEW_PIPE"), req)
 	}
 	// A PowerShell host without a console may decode a native program's
 	// stdout with the OEM code page. JSON escapes survive that conversion.
@@ -196,7 +247,7 @@ func RunCLI(args []string) int {
 	if _, err = fmt.Fprintln(os.Stdout, out.String()); err != nil {
 		return 1
 	}
-	if result.Status == "accepted" || result.Status == "already_sent" {
+	if result.Status == "accepted" || result.Status == "already_sent" || result.Status == "opened" || result.Status == "delivered" {
 		return 0
 	}
 	return 1

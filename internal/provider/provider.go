@@ -139,8 +139,10 @@ type OpenRequest struct {
 	RuntimeToken string
 	// RuntimeContext outlives cancellable metadata preparation. A successful
 	// launch owns its worker until PTY teardown or application shutdown.
-	RuntimeContext context.Context
-	ReviewFeedback reviewtool.Submit
+	RuntimeContext     context.Context
+	ReviewFeedback     reviewtool.Submit
+	ReviewRequestEnv   map[string]string
+	ReviewRequestAllow func(sessionKey string) bool
 }
 type LaunchSpec struct {
 	Command string

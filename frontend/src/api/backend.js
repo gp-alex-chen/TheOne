@@ -15,4 +15,5 @@ export {
   GetNotificationConfig, SetNotificationConfig, GetNotificationStatus, TestNotification,
   ListProjects, ListProjectFavorites, SetProjectFavorite, ChooseProjectDir, AddProject, DeleteProject,
   GetGitStatus, GetGitFileDiff, SaveGitDiffNote,
+  GetReviewSkillState, FetchReviewSkillFromGitHub, InstallReviewSkill, UninstallReviewSkill,
 } from '../../wailsjs/go/app/App';

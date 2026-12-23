@@ -116,8 +116,8 @@ export function createAgentController(deps) {
     if (action) {
       item.classList?.add('is-actionable');
       body.addEventListener?.('click', () => {
+        if (action() === false) return;
         dismiss();
-        action();
       });
     }
     dismissButton.addEventListener?.('click', (event) => {
