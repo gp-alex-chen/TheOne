@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createAgentController} from '../src/agents/controller.js';
 import {createUsageController} from '../src/usage/controller.js';
+import {createSessionController} from '../src/sessions/controller.js';
 import {attachModalBehavior} from '../src/ui/modal.js';
 
 import { createApplication } from '../src/app/bootstrap.js';
@@ -114,6 +115,7 @@ function makeFixture(options = {}) {
       calls.clipboardReads += 1;
       return 'runtime clipboard';
     },
+    ...(options.Quit ? { Quit: options.Quit } : {}),
   };
   const calls = {
     factories: {}, starts: {}, stops: {}, initializes: {}, routed: [],
@@ -1774,5 +1776,204 @@ test('review:draft queue preserves existing 16 drafts when full, warns on overfl
     [...Array.from({ length: 16 }, (_, idx) => `codex:s${idx + 1}`), 'codex:s18'],
   );
   reviewModal.close();
+  f.app.stop();
+});
+
+test('shortcuts triggered while holding a left-click to dismiss context menu do not leak clicks to session close or window close', async (t) => {
+  const dir = 'D:\\work\\demo';
+  const sessionA = { id: 'claude-a', name: '会话 A', dir, provider: 'claude', time: 'now', updatedAtMs: 5000 };
+  const sessionB = { id: 'claude-b', name: '会话 B', dir, provider: 'claude', time: 'now', updatedAtMs: 6000 };
+  const quitCalls = [];
+  const killCalls = [];
+  const settingsToggles = [];
+  let dismissCalls = 0;
+  const docCapture = new Map();
+  const docBubble = new Map();
+  const winListeners = new Map();
+
+  const f = makeFixture({
+    Quit: () => { quitCalls.push(true); },
+    backendOverrides: {
+      ListAgentProviders: async () => [{ id: 'claude', name: 'Claude', hasHistory: true, hasRename: true, hasStatus: true }],
+      ListProjects: async () => [dir],
+      ListProjectFavorites: async () => [],
+      ListSessionsForProviders: async (ids) => ({ sessions: [sessionA, sessionB], succeededProviders: ids, warnings: [] }),
+      ListHiddenSessionsForProviders: async (ids) => ({ sessions: [], succeededProviders: ids, warnings: [] }),
+      GetOpenSessionRefs: async () => [],
+      StartSession: async () => {},
+      TermKill: async (id) => { killCalls.push(id); },
+    },
+    controllerFactories: {
+      session: (deps) => {
+        const ctrl = createSessionController({
+          ...deps,
+          setIntervalFn: () => 1,
+          clearIntervalFn: () => {},
+        });
+        const origDismiss = ctrl.dismissTransientMenus;
+        return {
+          ...ctrl,
+          dismissTransientMenus: () => {
+            dismissCalls += 1;
+            return origDismiss();
+          },
+        };
+      },
+      settings: () => ({
+        start() {},
+        stop() {},
+        initialize: async () => {},
+        isOpen: () => false,
+        toggle: () => { settingsToggles.push(true); },
+      }),
+    },
+  });
+  f.documentRef.addEventListener = (name, fn, capture = false) => {
+    const map = capture ? docCapture : docBubble;
+    if (!map.has(name)) map.set(name, new Set());
+    map.get(name).add(fn);
+  };
+  f.documentRef.removeEventListener = (name, fn, capture = false) => {
+    const map = capture ? docCapture : docBubble;
+    map.get(name)?.delete(fn);
+  };
+  f.windowRef.addEventListener = (name, fn) => {
+    if (!winListeners.has(name)) winListeners.set(name, new Set());
+    winListeners.get(name).add(fn);
+  };
+  f.windowRef.removeEventListener = (name, fn) => { winListeners.get(name)?.delete(fn); };
+  f.windowRef.innerWidth = 1200;
+  f.windowRef.innerHeight = 800;
+  f.app.controllers.terminal.beginLaunch = (token, name, meta = {}) => ({ token, labelText: name, exited: false, ...meta });
+  f.app.controllers.terminal.isLaunchActive = () => true;
+  f.app.controllers.terminal.commitLaunch = (token, staged) => { f.app.state.terminals.set(token, staged); return staged; };
+  f.app.controllers.terminal.activate = () => {};
+  f.app.controllers.terminal.disposeSession = (token) => { f.app.state.terminals.delete(token); };
+  f.app.controllers.terminal.closeTab = (token) => {
+    f.app.state.terminals.delete(token);
+    killCalls.push(token);
+  };
+  f.app.controllers.agent.classifyAgent = () => 'idle';
+  f.app.controllers.agent.refreshAgents = async () => {};
+
+  const listRoot = f.elements.get('session-list');
+  listRoot.querySelectorAll = () => [];
+  Object.defineProperty(listRoot, 'innerHTML', {
+    get() { return ''; },
+    set() { listRoot.children = []; },
+  });
+  const containsOf = (node, target) => Boolean(target && (node === target || (node.children || []).some((c) => containsOf(c, target))));
+  const origCreate = f.documentRef.createElement;
+  f.documentRef.createElement = (tag) => {
+    const node = origCreate(tag);
+    node.contains = (target) => containsOf(node, target);
+    node.classList.contains = (name) => node.classList.values.has(name);
+    node.querySelectorAll = () => [];
+    node.querySelector = () => null;
+    return node;
+  };
+  for (const el of f.elements.values()) {
+    el.contains = (target) => containsOf(el, target);
+    el.classList.contains = (name) => el.classList.values.has(name);
+  }
+  const ctxMenu = f.documentRef.body.children.find((n) => n.id === 'ctx-menu');
+  assert.ok(ctxMenu, 'expected real #ctx-menu');
+  ctxMenu.contains = (target) => containsOf(ctxMenu, target);
+
+  function dispatch(target, type, extra = {}) {
+    const event = {
+      type,
+      target,
+      currentTarget: target,
+      bubbles: true,
+      defaultPrevented: false,
+      propagationStopped: false,
+      immediateStopped: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() { this.propagationStopped = true; },
+      stopImmediatePropagation() {
+        this.immediateStopped = true;
+        this.propagationStopped = true;
+      },
+      ...extra,
+    };
+    for (const fn of [...(docCapture.get(type) || [])]) {
+      fn(event);
+      if (event.immediateStopped) return event;
+    }
+    if (event.propagationStopped) return event;
+    target.listeners?.get(type)?.(event);
+    return event;
+  }
+
+  t.after(() => f.app.stop());
+  await f.app.start();
+  await f.app.controllers.session.openFromList(sessionA);
+  await f.app.controllers.session.loadSessions({ quiet: true, fresh: true });
+  const rows = listRoot.children[0].children[1].children;
+  const rowA = rows.find((r) => r.dataset.id === sessionA.id);
+  const rowB = rows.find((r) => r.dataset.id === sessionB.id);
+  const closeA = rowA.children[0].children[3].children[1];
+  const winClose = f.elements.get('btn-window-close');
+
+  // 1. Hold close button × -> trigger real Alt+G shortcut -> release × => zero TermKill; next click kills once.
+  dispatch(rowB, 'contextmenu', { clientX: 20, clientY: 30, button: 2 });
+  assert.equal(ctxMenu.style.display, 'block');
+  dispatch(closeA, 'pointerdown', { button: 0 });
+  const dismissBeforeAltG = dismissCalls;
+  for (const fn of [...(docBubble.get('keydown') || [])]) {
+    fn({ altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, key: 'g', code: 'KeyG', preventDefault() {}, stopPropagation() {} });
+  }
+  assert.equal(dismissCalls, dismissBeforeAltG + 1);
+  dispatch(closeA, 'pointerup', { button: 0 });
+  dispatch(closeA, 'click', { button: 0 });
+  assert.deepEqual(killCalls, []);
+
+  dispatch(closeA, 'pointerdown', { button: 0 });
+  dispatch(closeA, 'pointerup', { button: 0 });
+  dispatch(closeA, 'click', { button: 0 });
+  assert.deepEqual(killCalls, [sessionA.id]);
+
+  // 2. Hold window close button -> trigger real Ctrl+, shortcut -> release => zero Quit; next click quits once.
+  dispatch(rowB, 'contextmenu', { clientX: 20, clientY: 30, button: 2 });
+  assert.equal(ctxMenu.style.display, 'block');
+  dispatch(winClose, 'pointerdown', { button: 0, pointerId: 1 });
+  const dismissBeforeSettings = dismissCalls;
+  for (const fn of [...(docBubble.get('keydown') || [])]) {
+    fn({ altKey: false, ctrlKey: true, metaKey: false, shiftKey: false, key: ',', code: 'Comma', preventDefault() {}, stopPropagation() {} });
+  }
+  assert.equal(dismissCalls, dismissBeforeSettings + 1);
+  assert.equal(settingsToggles.length, 1);
+  dispatch(winClose, 'pointerup', { button: 0, pointerId: 1 });
+  dispatch(winClose, 'click', { button: 0, pointerId: 1 });
+  assert.deepEqual(quitCalls, []);
+
+  dispatch(winClose, 'pointerdown', { button: 0, pointerId: 1 });
+  dispatch(winClose, 'pointerup', { button: 0, pointerId: 1 });
+  dispatch(winClose, 'click', { button: 0, pointerId: 1 });
+  assert.equal(quitCalls.length, 1);
+
+  // 3. Hold window close button (pointerId 1) -> Ctrl+, -> keyboard click on settings tab (pointerId -1) passes through without disarming mouse suppression.
+  let settingsTabClicks = 0;
+  const settingsTab = f.elements.get('settings-tab-terminal');
+  settingsTab.addEventListener('click', () => { settingsTabClicks += 1; });
+  dispatch(rowB, 'contextmenu', { clientX: 20, clientY: 30, button: 2 });
+  assert.equal(ctxMenu.style.display, 'block');
+  dispatch(winClose, 'pointerdown', { button: 0, pointerId: 1 });
+  for (const fn of [...(docBubble.get('keydown') || [])]) {
+    fn({ altKey: false, ctrlKey: true, metaKey: false, shiftKey: false, key: ',', code: 'Comma', preventDefault() {}, stopPropagation() {} });
+  }
+  const kbClick = dispatch(settingsTab, 'click', { button: 0, detail: 0, pointerId: -1 });
+  assert.equal(kbClick.propagationStopped, false);
+  assert.equal(settingsTabClicks, 1);
+  dispatch(winClose, 'pointerup', { button: 0, pointerId: 1 });
+  dispatch(winClose, 'click', { button: 0, pointerId: 1 });
+  assert.equal(quitCalls.length, 1);
+
+  dispatch(winClose, 'pointerdown', { button: 0, pointerId: 1 });
+  dispatch(winClose, 'pointerup', { button: 0, pointerId: 1 });
+  dispatch(winClose, 'click', { button: 0, pointerId: 1 });
+  assert.equal(quitCalls.length, 2);
+
   f.app.stop();
 });

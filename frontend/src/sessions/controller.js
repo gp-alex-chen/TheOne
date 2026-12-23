@@ -159,6 +159,7 @@ export function createSessionController(deps) {
 
   let contextMenuFocus = null;
   let contextMenuOpen = false;
+  let cancelOutsideClick = null;
   const contextMenu = documentRef.createElement('div');
   contextMenu.id = 'ctx-menu';
   contextMenu.setAttribute?.('role', 'menu');
@@ -702,6 +703,7 @@ export function createSessionController(deps) {
   function showContextMenu(x, y, target) {
     if (workspaceRoot?.inert) return;
     agentRing.close();
+    cancelOutsideClick?.();
     hideContextMenu();
     contextMenu.innerHTML = '';
     if (target.type === 'directory') {
@@ -746,6 +748,7 @@ export function createSessionController(deps) {
     contextMenu.style.top = Math.max(8, Math.min(y, maxY)) + 'px';
     documentRef.addEventListener?.('keydown', onContextMenuKeydown, true);
     documentRef.addEventListener?.('pointerdown', onContextMenuOutside, true);
+    documentRef.addEventListener?.('click', onContextMenuOutsideClick, true);
     listRoot?.addEventListener?.('scroll', onContextMenuDismiss);
     windowRef.addEventListener?.('resize', onContextMenuDismiss);
     contextMenu.children[0]?.focus?.({ preventScroll: true });
@@ -812,12 +815,64 @@ export function createSessionController(deps) {
     }
   }
 
+  function consumeEvent(event) {
+    event?.preventDefault?.();
+    event?.stopImmediatePropagation?.();
+    event?.stopPropagation?.();
+  }
+
+  function swallowOutsideClick(triggerEvent) {
+    cancelOutsideClick?.();
+    const schedule = windowRef?.setTimeout ? (...args) => windowRef.setTimeout(...args) : setTimeout;
+    const cancelTimer = windowRef?.clearTimeout ? (id) => windowRef.clearTimeout(id) : clearTimeout;
+    let timer = null;
+    const onClick = (event) => {
+      if (event?.pointerId != null && triggerEvent?.pointerId != null && event.pointerId !== triggerEvent.pointerId) return;
+      if (event?.button !== 2) consumeEvent(event);
+      disarm();
+    };
+    const onRelease = () => { if (timer === null) timer = schedule(disarm, 0); };
+    const onNextDown = (event) => { if (event !== triggerEvent) disarm(); };
+    const bindings = [
+      ['click', onClick],
+      ['auxclick', onClick],
+      ['pointerup', onRelease],
+      ['pointercancel', disarm],
+      ['contextmenu', disarm],
+      ['pointerdown', onNextDown],
+    ];
+    function disarm() {
+      if (cancelOutsideClick === disarm) cancelOutsideClick = null;
+      if (timer !== null) { cancelTimer(timer); timer = null; }
+      for (const [type, fn] of bindings) documentRef.removeEventListener?.(type, fn, true);
+    }
+    cancelOutsideClick = disarm;
+    for (const [type, fn] of bindings) documentRef.addEventListener?.(type, fn, true);
+  }
+
   function onContextMenuDismiss() {
     hideContextMenu();
   }
 
+  function onContextMenuWindowBlur() {
+    cancelOutsideClick?.();
+    hideContextMenu();
+  }
+
   function onContextMenuOutside(event) {
+    if (contextMenu.contains?.(event.target)) {
+      if (event.target === contextMenu && event?.button === 0) event?.preventDefault?.();
+      return;
+    }
+    hideContextMenu();
+    if (event?.button === 2) return;
+    consumeEvent(event);
+    swallowOutsideClick(event);
+  }
+
+  function onContextMenuOutsideClick(event) {
     if (contextMenu.contains?.(event.target)) return;
+    consumeEvent(event);
     hideContextMenu();
   }
 
@@ -866,6 +921,7 @@ export function createSessionController(deps) {
     contextMenu.style.display = 'none';
     documentRef.removeEventListener?.('keydown', onContextMenuKeydown, true);
     documentRef.removeEventListener?.('pointerdown', onContextMenuOutside, true);
+    documentRef.removeEventListener?.('click', onContextMenuOutsideClick, true);
     listRoot?.removeEventListener?.('scroll', onContextMenuDismiss);
     windowRef.removeEventListener?.('resize', onContextMenuDismiss);
     const prev = contextMenuFocus;
@@ -973,14 +1029,12 @@ export function createSessionController(deps) {
   function bindGlobalDismiss() {
     if (globalDismissBound) return;
     globalDismissBound = true;
-    documentRef.addEventListener('click', onContextMenuDismiss);
-    windowRef.addEventListener('blur', onContextMenuDismiss);
+    windowRef.addEventListener('blur', onContextMenuWindowBlur);
   }
   function unbindGlobalDismiss() {
     if (!globalDismissBound) return;
     globalDismissBound = false;
-    documentRef.removeEventListener?.('click', onContextMenuDismiss);
-    windowRef.removeEventListener?.('blur', onContextMenuDismiss);
+    windowRef.removeEventListener?.('blur', onContextMenuWindowBlur);
   }
 
   function bindListResizeObserver() {
@@ -1008,6 +1062,7 @@ export function createSessionController(deps) {
     unbindGlobalDismiss();
     unbindListResizeObserver();
     agentRing.stop();
+    cancelOutsideClick?.();
     hideContextMenu();
     syncingAntigravity.clear();
     identities.pause();

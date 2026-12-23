@@ -232,7 +232,7 @@ function makeFixture(options = {}) {
     nowFn: options.nowFn || (() => clock),
   });
   return {
-    state, controller, backend, terminals, statuses, intervals, cleared, listCalls, windowListeners,
+    state, controller, backend, terminals, statuses, intervals, cleared, listCalls, windowRef, windowListeners,
     listRoot, addProjectButton, terminalController, projectCalls, projectAddCalls,
     chooserCalls, openCalls,
     documentRef, folderCalls,
@@ -3271,4 +3271,219 @@ test('context menus expose continue-review on parent sessions only and keep revi
   assert.equal(f.controller.getActiveSessionContext().canContinueReview, undefined);
   assert.equal(f.controller.getActiveSessionContext().canDismissReviewReport, undefined);
   f.controller.stop();
+});
+
+test('outside left-click cancels context menu without pass-through, survives mid-press transient dismissal, and keeps padding focus', async () => {
+  const dir = 'D:\\work\\demo';
+  const sessionA = { id: 'claude-a', name: '会话 A', dir, provider: 'claude', time: 'now', updatedAtMs: 5000 };
+  const sessionB = { id: 'claude-b', name: '会话 B', dir, provider: 'claude', time: 'now', updatedAtMs: 6000 };
+  const pendingTimers = new Set();
+  const reviewCalls = [];
+  const startedSessions = [];
+  const killedSessions = [];
+  const f = makeFixture({
+    projectResults: [[dir]],
+    StartSession: async (id) => { startedSessions.push(id); },
+    TermKill: async (id) => { killedSessions.push(id); },
+    onReview: (target) => reviewCalls.push(target.id),
+  });
+  f.windowRef.setTimeout = (callback) => {
+    const timer = { callback };
+    pendingTimers.add(timer);
+    return timer;
+  };
+  f.windowRef.clearTimeout = (timer) => { pendingTimers.delete(timer); };
+
+  const docCapture = new Map();
+  const docBubble = new Map();
+  f.documentRef.addEventListener = (name, fn, capture = false) => {
+    const map = capture ? docCapture : docBubble;
+    if (!map.has(name)) map.set(name, new Set());
+    map.get(name).add(fn);
+  };
+  f.documentRef.removeEventListener = (name, fn, capture = false) => {
+    const map = capture ? docCapture : docBubble;
+    map.get(name)?.delete(fn);
+  };
+
+  function dispatchDom(target, type, extra = {}) {
+    const event = {
+      type,
+      target,
+      currentTarget: target,
+      bubbles: true,
+      defaultPrevented: false,
+      propagationStopped: false,
+      immediateStopped: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() { this.propagationStopped = true; },
+      stopImmediatePropagation() {
+        this.immediateStopped = true;
+        this.propagationStopped = true;
+      },
+      ...extra,
+    };
+    for (const fn of [...(docCapture.get(type) || [])]) {
+      fn(event);
+      if (event.immediateStopped) return event;
+    }
+    if (event.propagationStopped) return event;
+    let node = target;
+    while (node) {
+      event.currentTarget = node;
+      node.listeners?.get(type)?.(event);
+      if (event.propagationStopped || !event.bubbles) break;
+      node = node.parentNode || null;
+    }
+    if (!event.propagationStopped) {
+      for (const fn of [...(docBubble.get(type) || [])]) {
+        fn(event);
+        if (event.immediateStopped) break;
+      }
+    }
+    return event;
+  }
+
+  function leftClick(target) {
+    const pointerdown = dispatchDom(target, 'pointerdown', { button: 0 });
+    const pointerup = dispatchDom(target, 'pointerup', { button: 0 });
+    const click = dispatchDom(target, 'click', { button: 0 });
+    return { pointerdown, pointerup, click };
+  }
+
+  await f.controller.initialize();
+  await publishHistory(f, [sessionA, sessionB]);
+
+  const group = f.listRoot.children[0];
+  const head = group.children[0];
+  const rows = group.children[1].children;
+  const rowA = rows.find((row) => row.dataset.id === sessionA.id);
+  const rowB = rows.find((row) => row.dataset.id === sessionB.id);
+  const moreButtonA = rowA.children[0].children[3].children[0];
+  const closeButtonA = rowA.children[0].children[3].children[1];
+  const menu = f.documentRef.body.children.find((node) => node.id === 'ctx-menu');
+
+  // 1. Left-click outside cancels menu without opening session B; second left-click opens B once.
+  dispatchDom(rowA, 'contextmenu', { clientX: 20, clientY: 30, button: 2 });
+  assert.equal(menu.style.display, 'block');
+  const cancelled = leftClick(rowB);
+  assert.equal(menu.style.display, 'none');
+  assert.equal(cancelled.pointerdown.defaultPrevented, true);
+  assert.equal(cancelled.pointerdown.propagationStopped, true);
+  assert.equal(cancelled.click.defaultPrevented, true);
+  assert.equal(cancelled.click.propagationStopped, true);
+  assert.deepEqual(startedSessions, []);
+  assert.equal(pendingTimers.size, 0);
+
+  const normal = leftClick(rowB);
+  assert.equal(normal.click.propagationStopped, false);
+  await Promise.resolve();
+  assert.deepEqual(startedSessions, [sessionB.id]);
+
+  // 2. Clicking ⋯ while menu is already open cancels it instead of reopening; project head does not toggle.
+  const collapsedBefore = group.classList.contains('collapsed');
+  leftClick(moreButtonA);
+  assert.equal(menu.style.display, 'block');
+  leftClick(moreButtonA);
+  assert.equal(menu.style.display, 'none');
+
+  dispatchDom(rowA, 'contextmenu', { clientX: 20, clientY: 30, button: 2 });
+  leftClick(head);
+  assert.equal(menu.style.display, 'none');
+  assert.equal(group.classList.contains('collapsed'), collapsedBefore);
+
+  // 3. P2: Pressing close button × while menu is open, calling dismissTransientMenus() mid-press, then releasing must NOT close the session.
+  await f.controller.openFromList(sessionA);
+  dispatchDom(rowB, 'contextmenu', { clientX: 20, clientY: 30, button: 2 });
+  assert.equal(menu.style.display, 'block');
+  dispatchDom(closeButtonA, 'pointerdown', { button: 0 });
+  assert.equal(menu.style.display, 'none');
+  f.controller.dismissTransientMenus();
+  dispatchDom(closeButtonA, 'pointerup', { button: 0 });
+  const releaseClick = dispatchDom(closeButtonA, 'click', { button: 0 });
+  assert.equal(releaseClick.propagationStopped, true);
+  assert.equal(f.state.terminals.has(sessionA.id), true);
+  assert.deepEqual(killedSessions, []);
+  // Next independent click on × closes session A once.
+  leftClick(closeButtonA);
+  assert.equal(f.state.terminals.has(sessionA.id), false);
+
+  // 4. Drag-release without click disarms via post-release macrotask; missing release disarms on next pointerdown.
+  dispatchDom(rowA, 'contextmenu', { clientX: 20, clientY: 30, button: 2 });
+  dispatchDom(head, 'pointerdown', { button: 0 });
+  dispatchDom(rowB, 'pointerup', { button: 0 });
+  assert.equal(pendingTimers.size, 1);
+  for (const timer of [...pendingTimers]) { pendingTimers.delete(timer); timer.callback(); }
+  leftClick(head);
+  assert.equal(group.classList.contains('collapsed'), !collapsedBefore);
+  leftClick(head);
+  assert.equal(group.classList.contains('collapsed'), collapsedBefore);
+
+  dispatchDom(rowA, 'contextmenu', { clientX: 20, clientY: 30, button: 2 });
+  dispatchDom(head, 'pointerdown', { button: 0 });
+  leftClick(head);
+  assert.equal(group.classList.contains('collapsed'), !collapsedBefore);
+  leftClick(head);
+  assert.equal(group.classList.contains('collapsed'), collapsedBefore);
+
+  // 5. Right-clicking outside closes old menu and opens the new target's menu directly.
+  dispatchDom(rowA, 'contextmenu', { clientX: 20, clientY: 30, button: 2 });
+  const rightDown = dispatchDom(head, 'pointerdown', { button: 2 });
+  assert.equal(rightDown.propagationStopped, false);
+  assert.equal(menu.style.display, 'none');
+  dispatchDom(head, 'contextmenu', { clientX: 40, clientY: 50, button: 2 });
+  assert.equal(menu.style.display, 'block');
+  assert.ok(menu.children.some((item) => item.textContent === '打开文件夹'));
+
+  // 6. P3: Left-clicking #ctx-menu padding prevents default focus loss so Arrow navigation and Escape restore keep working.
+  let rowAFocused = 0;
+  rowA.focus = () => { rowAFocused += 1; f.documentRef.activeElement = rowA; };
+  rowA.focus();
+  dispatchDom(rowA, 'contextmenu', { clientX: 20, clientY: 30, button: 2 });
+  for (const item of menu.children) item.focus = () => { f.documentRef.activeElement = item; };
+  f.documentRef.activeElement = menu.children[0];
+  dispatchDom(menu.children[0], 'keydown', { key: 'ArrowDown' });
+  assert.equal(f.documentRef.activeElement, menu.children[1]);
+
+  const padDown = dispatchDom(menu, 'pointerdown', { button: 0 });
+  assert.equal(padDown.defaultPrevented, true);
+  // Browser only blurs activeElement to body when pointerdown default is NOT prevented.
+  if (!padDown.defaultPrevented) f.documentRef.activeElement = f.documentRef.body;
+  dispatchDom(menu, 'pointerup', { button: 0 });
+  dispatchDom(menu, 'click', { button: 0 });
+  assert.equal(menu.style.display, 'block');
+  assert.equal(f.documentRef.activeElement, menu.children[1]);
+
+  dispatchDom(menu.children[1], 'keydown', { key: 'ArrowDown' });
+  assert.equal(f.documentRef.activeElement, menu.children[2]);
+
+  const beforeEsc = rowAFocused;
+  dispatchDom(menu.children[2], 'keydown', { key: 'Escape' });
+  assert.equal(menu.style.display, 'none');
+  assert.equal(rowAFocused, beforeEsc + 1);
+
+  // 7. Clicking a menuitem itself is NOT prevented on pointerdown and invokes its action; synthetic outside click is swallowed.
+  dispatchDom(rowA, 'contextmenu', { clientX: 20, clientY: 30, button: 2 });
+  const reviewItem = menu.children.find((item) => item.textContent === '审核…');
+  const itemClick = leftClick(reviewItem);
+  assert.equal(itemClick.pointerdown.defaultPrevented, false);
+  assert.equal(menu.style.display, 'none');
+  assert.deepEqual(reviewCalls, [sessionA.id]);
+
+  dispatchDom(rowA, 'contextmenu', { clientX: 20, clientY: 30, button: 2 });
+  const synthClick = dispatchDom(head, 'click', { button: 0 });
+  assert.equal(synthClick.propagationStopped, true);
+  assert.equal(menu.style.display, 'none');
+
+  // 8. blur and stop() tear down any armed capture listeners cleanly.
+  dispatchDom(rowA, 'contextmenu', { clientX: 20, clientY: 30, button: 2 });
+  dispatchDom(head, 'pointerdown', { button: 0 });
+  f.windowListeners.get('blur')?.();
+  for (const listeners of docCapture.values()) assert.equal(listeners.size, 0);
+
+  dispatchDom(rowA, 'contextmenu', { clientX: 20, clientY: 30, button: 2 });
+  dispatchDom(head, 'pointerdown', { button: 0 });
+  f.controller.stop();
+  for (const listeners of docCapture.values()) assert.equal(listeners.size, 0);
+  assert.equal(pendingTimers.size, 0);
 });
