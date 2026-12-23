@@ -462,4 +462,26 @@ test('toast stack queues up to 3 concurrent notices, jumps to session on click, 
   assert.equal(reportToast.children[0].title, '点击打开反馈面板');
   reportToast.children[0].emit('click');
   assert.deepEqual(customClicks, ['opened']);
+
+  // Returned dismiss handle removes an active toast programmatically and is idempotent.
+  let clearedTimer = 0;
+  const dismissableController = createAgentController({
+    state: createAppState(),
+    GetAgents: async () => [],
+    DebugLog: () => {},
+    NotifyBeep: () => {},
+    setStatus: () => {},
+    listRoot: null,
+    documentRef,
+    setTimeoutFn: () => 42,
+    clearTimeoutFn: (id) => { clearedTimer = id; },
+  });
+  const countBefore = stack.children.length;
+  const dismissToast = dismissableController.showToast('可撤回报告提示', { durationMs: 6000 });
+  assert.equal(typeof dismissToast, 'function');
+  assert.equal(stack.children.length, countBefore + 1);
+  dismissToast();
+  dismissToast();
+  assert.equal(stack.children.length, countBefore);
+  assert.equal(clearedTimer, 42);
 });

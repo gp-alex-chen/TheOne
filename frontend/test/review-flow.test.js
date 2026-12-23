@@ -207,10 +207,13 @@ test('only a working review flows forward and a confirmed report flows back once
   assert.equal(f.link().dataset.flow, 'return', 'the report can be delivered while its agent is still replying');
   f.advance(2450);
   assert.equal(f.link().dataset.flow, 'forward', 'working state resumes after the return pulse');
-  // Explicit feedback delivery back to the main session uses its own distinct delivery ID.
-  f.deliver('feedback:task-1');
+  // Explicit feedback delivery back to the main session uses its own review_feedback_sent event.
+  assert.equal(playReviewReturn(f.listRoot, {kind: 'review_feedback_sent', reviewId: 'review-0', reportId: 'report-two', taskId: 'task-1', source: 'reviewer'}), true);
   assert.equal(f.link().dataset.flow, 'return');
   f.advance(2450);
+  assert.equal(f.link().dataset.flow, 'forward');
+  // Duplicate taskId must not replay the return sweep.
+  assert.equal(playReviewReturn(f.listRoot, {kind: 'review_feedback_sent', reviewId: 'review-0', reportId: 'report-two', taskId: 'task-1', source: 'reviewer'}), false);
   assert.equal(f.link().dataset.flow, 'forward');
 });
 

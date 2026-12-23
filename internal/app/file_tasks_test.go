@@ -331,8 +331,8 @@ func TestManualReviewFeedbackFileSendEmitsReturnFlowEvent(t *testing.T) {
 	if err != nil || sent.Stage != "submitted" {
 		t.Fatalf("send manual feedback failed: sent=%+v err=%v", sent, err)
 	}
-	events := publicationEvents(a.currentEvents())
-	if len(events) != 1 || events[0].ReviewID != rec.ID || events[0].ReportID != "feedback:"+sent.ID {
-		t.Fatalf("manual feedback send did not emit return flow: %+v", events)
+	reports, feedbacks := reviewDeliveryEvents(a.currentEvents())
+	if len(reports) != 0 || len(feedbacks) != 1 || feedbacks[0].ReviewID != rec.ID || feedbacks[0].ReportID != report.ID || feedbacks[0].TaskID != sent.ID || feedbacks[0].Source != "manual" {
+		t.Fatalf("manual feedback send did not emit review_feedback_sent: reports=%+v feedbacks=%+v", reports, feedbacks)
 	}
 }

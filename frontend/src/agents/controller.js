@@ -134,6 +134,7 @@ export function createAgentController(deps) {
     }
     item.classList?.add('show');
     arm();
+    return dismiss;
   }
 
   function hasTaskbarAttention() {

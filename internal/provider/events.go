@@ -23,6 +23,8 @@ type Event struct {
 	Revision     uint64
 	ReviewID     string
 	ReportID     string
+	TaskID       string
+	Source       string
 	DeliveryKind string
 }
 

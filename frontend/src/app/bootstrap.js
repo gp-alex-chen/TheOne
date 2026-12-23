@@ -107,14 +107,20 @@ export function createApplication(deps) {
     onChange: () => emitChange('reviews:changed')});
   const reviewDeletionController = createReviewDeletionController({state,backend,documentRef,el,setStatus,workspaceRoot:nodes.app,
     onDeleted: result => {
-      if (result?.reviewId) state.unreadReviewReports?.delete(result.reviewId);
+      if (result?.reviewId) {
+        dismissReportToast(result.reviewId);
+        state.unreadReviewReports?.delete(result.reviewId);
+      }
       sessionController?.forgetDeletedReview?.(result);
     },
     onChange: async () => {await reviewController.load();await sessionController?.loadSessions?.({quiet:true});}});
   const reviewFeedbackController = createReviewFeedbackController({state,backend,documentRef,el,setStatus,workspaceRoot:nodes.app,
     writeClipboard: text => runtime.ClipboardSetText(text),
     classifyAgent: id => agentController?.classifyAgent?.(id) || 'idle',
-    onReportSeen: () => agentController?.renderUnreadMarks?.(),
+    onReportSeen: id => {
+      dismissReportToast(id);
+      agentController?.renderUnreadMarks?.();
+    },
     onFileFeedback: ({session,file,instruction,message,onDismiss,onSent}) =>
       fileInstructionController.open(session,{file,instruction,message,lockFile:true,onDismiss,onSent}),
     onFocusParent: id => {
@@ -407,6 +413,9 @@ export function createApplication(deps) {
   let unregisterModalIdle = null;
   const pendingReviewDrafts = [];
   let nextReviewDraftId = 0;
+  const seenReportReceipts = new Set();
+  const seenFeedbackReceipts = new Set();
+  const activeReportToasts = new Map();
   let readyPromise = null;
   let devReloading = false;
   let lastPaneLayoutMode = state.layoutMode;
@@ -590,26 +599,80 @@ export function createApplication(deps) {
     bus.on('quota:changed', event => quotaController.observeQuotaEvent(event));
     bus.on('delivery:changed', event => reviewFeedbackController.observeDeliveryChanged(event));
     bus.on('delivery:changed', event => fileInstructionController.observeDeliveryChanged(event));
-    bus.on('delivery:changed', event => {
-      if (!playReviewReturn(nodes['session-list'], event)) return;
+    bus.on('delivery:changed', event => handleReviewDeliveryEvent(event));
+  }
+
+  function dismissReportToast(reviewId) {
+    if (!reviewId) return;
+    const dismiss = activeReportToasts.get(reviewId);
+    if (!dismiss) return;
+    activeReportToasts.delete(reviewId);
+    dismiss();
+  }
+
+  function clearAllReportToasts() {
+    for (const dismiss of activeReportToasts.values()) dismiss();
+    activeReportToasts.clear();
+  }
+
+  function setUnreadReviewReport(reviewId, reportId) {
+    if (!reviewId || !state.unreadReviewReports) return;
+    if (typeof state.unreadReviewReports.set === 'function') {
+      state.unreadReviewReports.set(reviewId, reportId || '');
+    } else {
+      state.unreadReviewReports.add?.(reviewId);
+    }
+  }
+
+  function reviewLabelFor(reviewId) {
+    const rec = (state.reviewSessions || []).find(item => item.id === reviewId);
+    return (rec?.childId && state.sessionNames.get(rec.childId))
+      || (rec?.runtimeToken && state.sessionNames.get(rec.runtimeToken))
+      || (rec?.parentName ? '审核 · ' + rec.parentName : '审核会话');
+  }
+
+  function reviewParentLabelFor(reviewId) {
+    const rec = (state.reviewSessions || []).find(item => item.id === reviewId);
+    return (rec?.parentId && state.sessionNames.get(rec.parentId))
+      || rec?.parentName
+      || '';
+  }
+
+  function handleReviewDeliveryEvent(event) {
+    if (!event || typeof event.reviewId !== 'string' || !event.reviewId) return;
+    if (event.kind === 'review_report') {
+      if (typeof event.reportId !== 'string' || !event.reportId) return;
+      const receipt = `${event.reviewId}\0${event.reportId}`;
+      if (seenReportReceipts.has(receipt)) return;
+      seenReportReceipts.add(receipt);
+      playReviewReturn(nodes['session-list'], event);
       const reloaded = reviewController.load();
       notifyReviewReportReady(event);
       return reloaded;
-    });
+    }
+    if (event.kind === 'review_feedback_sent') {
+      if (typeof event.taskId !== 'string' || !event.taskId) return;
+      const receipt = `${event.reviewId}\0${event.taskId}`;
+      if (seenFeedbackReceipts.has(receipt)) return;
+      seenFeedbackReceipts.add(receipt);
+      playReviewReturn(nodes['session-list'], event);
+      const reloaded = reviewController.load();
+      handleReviewFeedbackSent(event);
+      return reloaded;
+    }
   }
 
   function notifyReviewReportReady(event) {
     if (!event || typeof event.reviewId !== 'string' || !event.reviewId
-      || typeof event.reportId !== 'string' || !event.reportId || event.reportId.startsWith('feedback:')) return;
+      || typeof event.reportId !== 'string' || !event.reportId) return;
     if ((state.reviewDeletions || []).some(op => op.reviewId === event.reviewId)) return;
+    if (state.handledReviewReports?.has(event.reportId)) return;
     if (reviewFeedbackController.isOpenFor?.(event.reviewId)) return;
-    state.unreadReviewReports?.add(event.reviewId);
+    setUnreadReviewReport(event.reviewId, event.reportId);
     agentController.renderUnreadMarks?.();
-    const rec = (state.reviewSessions || []).find(item => item.id === event.reviewId);
-    const label = (rec?.childId && state.sessionNames.get(rec.childId))
-      || (rec?.runtimeToken && state.sessionNames.get(rec.runtimeToken))
-      || (rec?.parentName ? '审核 · ' + rec.parentName : '审核会话');
-    agentController.showToast?.('📋 审核报告已就绪：' + label + '（点击查看与回传）', {
+    const label = reviewLabelFor(event.reviewId);
+    dismissReportToast(event.reviewId);
+    const dismiss = agentController.showToast?.('📋 审核报告已就绪：' + label + '（点击查看与回传）', {
       durationMs: 6000,
       title: '点击打开「审核结果与反馈」查看报告并回传',
       onClick: () => {
@@ -626,6 +689,28 @@ export function createApplication(deps) {
         });
       },
     });
+    if (typeof dismiss === 'function') activeReportToasts.set(event.reviewId, dismiss);
+  }
+
+  function handleReviewFeedbackSent(event) {
+    const { reviewId, reportId, source } = event;
+    if (typeof reportId === 'string' && reportId) {
+      state.handledReviewReports?.add(reportId);
+    }
+    const unread = state.unreadReviewReports;
+    const currentUnreadReportId = typeof unread?.get === 'function' ? unread.get(reviewId) : '';
+    const matchesCurrent = !reportId || !currentUnreadReportId || currentUnreadReportId === reportId;
+    if (matchesCurrent) {
+      dismissReportToast(reviewId);
+      if (unread?.has?.(reviewId)) {
+        unread.delete(reviewId);
+        agentController.renderUnreadMarks?.();
+      }
+    }
+    if (source === 'reviewer') {
+      const parentName = reviewParentLabelFor(reviewId);
+      setStatus(parentName ? '审核会话已将报告回传至原会话：' + parentName : '审核会话已将报告回传至原会话', 'ok');
+    }
   }
 
   function openReviewDraft(payload) {
@@ -873,7 +958,11 @@ export function createApplication(deps) {
     usageController.stop();
     agentController.stop();
     disposeReviewConnections(nodes['session-list']);
+    clearAllReportToasts();
+    seenReportReceipts.clear();
+    seenFeedbackReceipts.clear();
     state.unreadReviewReports?.clear();
+    state.handledReviewReports?.clear();
     readyPromise = null;
   }
 

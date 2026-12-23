@@ -1234,49 +1234,111 @@ test('background session history refresh keeps Git Diff open and preserves unsav
   f.app.stop();
 });
 
-test('bootstrap notifies on new review report with clickable toast, skips feedback return receipts, and clears on stop', async () => {
-  const f = makeFixture();
-  await f.app.start();
-  f.app.state.reviewSessions = [{
+test('bootstrap notifies on new review report, resolves unread and dismisses toast on autonomous feedback in any order, and clears on stop', async () => {
+  const reviewRecord = {
     id: 'rev-toast',
     parentId: 'codex:parent',
     parentName: '主任务',
     childId: 'antigravity:child',
     dir: 'C:\\repo',
     provider: 'antigravity',
-  }];
+  };
+  const f = makeFixture({
+    backendOverrides: {
+      LoadReviewState: async () => ({ rules: [], sessions: [reviewRecord], deletions: [], reports: [] }),
+    },
+  });
+  let dismissedToasts = 0;
+  await f.app.start();
+  f.app.state.reviewSessions = [reviewRecord];
+  f.app.state.sessionNames.set('codex:parent', '主任务');
   f.app.state.sessionNames.set('antigravity:child', '审核 · 主任务');
   const feedbackOpened = [];
   f.app.controllers.reviewFeedback.open = async (session) => { feedbackOpened.push(session); };
+  const origShowToast = f.app.controllers.agent.showToast;
+  f.app.controllers.agent.showToast = (text, opts) => {
+    origShowToast(text, opts);
+    return () => { dismissedToasts += 1; };
+  };
   const emit = f.runtimeListeners.get('delivery:changed');
 
-  // Feedback return events (reportId starting with feedback:) must NOT fire report-ready toast or unread flag.
-  await emit({ kind: 'review_report', reviewId: 'rev-toast', reportId: 'feedback:task-9' });
-  assert.equal(f.app.state.unreadReviewReports.has('rev-toast'), false);
-  assert.equal(f.calls.routed.filter(([k]) => k === 'toast').length, 0);
-
-  // Actual new report fires one clickable toast and marks unreadReviewReports.
+  // 1. Actual new report fires one clickable toast and marks unreadReviewReports with its reportId.
   await emit({ kind: 'review_report', reviewId: 'rev-toast', reportId: 'report-101' });
-  assert.equal(f.app.state.unreadReviewReports.has('rev-toast'), true);
-  const toasts = f.calls.routed.filter(([k]) => k === 'toast');
-  assert.equal(toasts.length, 1);
-  assert.match(toasts[0][1], /审核报告已就绪.*审核 · 主任务/);
-  assert.equal(typeof toasts[0][2]?.onClick, 'function');
+  assert.equal(f.app.state.unreadReviewReports.get('rev-toast'), 'report-101');
+  assert.equal(f.calls.routed.filter(([k]) => k === 'toast').length, 1);
+  assert.match(f.calls.routed.filter(([k]) => k === 'toast')[0][1], /审核报告已就绪.*审核 · 主任务/);
+  assert.equal(typeof f.calls.routed.filter(([k]) => k === 'toast')[0][2]?.onClick, 'function');
 
   // Clicking the toast opens reviewFeedbackController for that review.
-  toasts[0][2].onClick();
+  f.calls.routed.filter(([k]) => k === 'toast')[0][2].onClick();
   assert.equal(feedbackOpened.length, 1);
   assert.equal(feedbackOpened[0].reviewId, 'rev-toast');
 
-  // When feedback dialog is already open for this review, subsequent report does not add unread or toast.
-  f.app.state.unreadReviewReports.delete('rev-toast');
-  f.app.controllers.reviewFeedback.isOpenFor = (id) => id === 'rev-toast';
-  await emit({ kind: 'review_report', reviewId: 'rev-toast', reportId: 'report-102' });
+  // 2. Autonomous reviewer feedback clears matching unread report, dismisses active toast,
+  // emits no report-ready toast, and writes a status-bar hint.
+  await emit({
+    kind: 'review_feedback_sent',
+    reviewId: 'rev-toast',
+    reportId: 'report-101',
+    taskId: 'task-101',
+    source: 'reviewer',
+  });
+  assert.equal(f.app.state.unreadReviewReports.has('rev-toast'), false);
+  assert.equal(f.app.state.handledReviewReports.has('report-101'), true);
+  assert.equal(dismissedToasts, 1);
+  assert.equal(f.calls.routed.filter(([k]) => k === 'toast').length, 1);
+  assert.equal(f.elements.get('status-message').textContent, '审核会话已将报告回传至原会话：主任务');
+  assert.equal(f.elements.get('status-message').className, 'ok');
+
+  // 3. Out-of-order resilience: review_feedback_sent arrives BEFORE review_report for report-202.
+  // Late review_report must NOT resurrect unread indicator or fire a report-ready toast.
+  await emit({
+    kind: 'review_feedback_sent',
+    reviewId: 'rev-toast',
+    reportId: 'report-202',
+    taskId: 'task-202',
+    source: 'reviewer',
+  });
+  await emit({ kind: 'review_report', reviewId: 'rev-toast', reportId: 'report-202' });
   assert.equal(f.app.state.unreadReviewReports.has('rev-toast'), false);
   assert.equal(f.calls.routed.filter(([k]) => k === 'toast').length, 1);
 
+  // 4. Version precision: report-303 marks unread; stale feedback for report-101 must NOT clear report-303.
+  await emit({ kind: 'review_report', reviewId: 'rev-toast', reportId: 'report-303' });
+  assert.equal(f.app.state.unreadReviewReports.get('rev-toast'), 'report-303');
+  assert.equal(f.calls.routed.filter(([k]) => k === 'toast').length, 2);
+  await emit({
+    kind: 'review_feedback_sent',
+    reviewId: 'rev-toast',
+    reportId: 'report-101',
+    taskId: 'task-old',
+    source: 'reviewer',
+  });
+  assert.equal(f.app.state.unreadReviewReports.get('rev-toast'), 'report-303');
+  assert.equal(dismissedToasts, 1);
+
+  // Manual feedback for report-303 clears unread & dismisses toast without overwriting status bar.
+  f.elements.get('status-message').textContent = '手动面板状态';
+  await emit({
+    kind: 'review_feedback_sent',
+    reviewId: 'rev-toast',
+    reportId: 'report-303',
+    taskId: 'task-303',
+    source: 'manual',
+  });
+  assert.equal(f.app.state.unreadReviewReports.has('rev-toast'), false);
+  assert.equal(dismissedToasts, 2);
+  assert.equal(f.elements.get('status-message').textContent, '手动面板状态');
+
+  // 5. When feedback dialog is already open for this review, subsequent report does not add unread or toast.
+  f.app.controllers.reviewFeedback.isOpenFor = (id) => id === 'rev-toast';
+  await emit({ kind: 'review_report', reviewId: 'rev-toast', reportId: 'report-404' });
+  assert.equal(f.app.state.unreadReviewReports.has('rev-toast'), false);
+  assert.equal(f.calls.routed.filter(([k]) => k === 'toast').length, 2);
+
   f.app.stop();
   assert.equal(f.app.state.unreadReviewReports.size, 0);
+  assert.equal(f.app.state.handledReviewReports.size, 0);
 });
 
 test('bootstrap wires lockFile and onDismiss when review feedback hands off to Antigravity file instruction dialog', async () => {

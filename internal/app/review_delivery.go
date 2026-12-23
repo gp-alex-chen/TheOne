@@ -500,12 +500,43 @@ func (a *App) emitReviewReturn(d *eventDispatcher, reviewID, deliveryID string) 
 	a.acceptEventOn(d, provider.Event{Kind: provider.EventDeliveryChanged, DeliveryKind: "review_report", ReviewID: reviewID, ReportID: deliveryID})
 }
 
+func (a *App) emitReviewFeedbackSent(d *eventDispatcher, reviewID, reportID, taskID, source string) {
+	if reviewID == "" || taskID == "" {
+		return
+	}
+	if d == nil {
+		d = a.currentEvents()
+	}
+	a.acceptEventOn(d, provider.Event{
+		Kind:         provider.EventDeliveryChanged,
+		DeliveryKind: "review_feedback_sent",
+		ReviewID:     reviewID,
+		ReportID:     reportID,
+		TaskID:       taskID,
+		Source:       source,
+	})
+}
+
 func (a *App) publishReport(ctx context.Context, d *eventDispatcher, rec state.ReviewSession, publication reviewfs.ReportPublication, announce bool) (state.ReviewReport, bool, error) {
+	return a.publishReportWithSuppression(ctx, d, rec, publication, announce, false)
+}
+
+func (a *App) publishReportWithSuppression(ctx context.Context, d *eventDispatcher, rec state.ReviewSession, publication reviewfs.ReportPublication, announce, suppressWatcher bool) (state.ReviewReport, bool, error) {
+	candidateID := uuid.NewString()
+	if suppressWatcher {
+		a.review.noteManualReport(candidateID)
+	}
 	report, added, err := a.store.PublishReviewReport(rec, state.ReviewReport{
-		ID: uuid.NewString(), ReviewID: rec.ID, Body: publication.Body,
+		ID: candidateID, ReviewID: rec.ID, Body: publication.Body,
 		Source: "审核报告文件", SourceID: state.ReviewTextHash(publication.Body), CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
 	})
+	if suppressWatcher && (err != nil || !added) {
+		a.review.takeManualReport(candidateID)
+	}
 	if err == nil && added && ctx.Err() == nil {
+		if d == nil {
+			d = a.currentEvents()
+		}
 		a.acceptEventOn(d, provider.Event{Kind: provider.EventDeliveryChanged, DeliveryKind: "review_feedback", ReviewID: rec.ID})
 		if announce {
 			a.emitReviewReturn(d, rec.ID, report.ID)
@@ -879,13 +910,19 @@ func (a *App) submitReviewFeedback(d *reviewDispatch, req reviewtool.Request) re
 	if err != nil {
 		return failed(err)
 	}
-	report, _, err := a.publishReport(d.ctx, a.events.Load(), d.expected, pub, true)
+	report, added, err := a.publishReportWithSuppression(d.ctx, a.currentEvents(), d.expected, pub, false, true)
 	if err != nil {
 		return failed(err)
 	}
 	if report.ID == "" {
 		return failed(errReviewVersion)
 	}
+	feedbackDelivered := false
+	defer func() {
+		if added && !feedbackDelivered {
+			a.emitReviewReturn(a.currentEvents(), d.expected.ID, report.ID)
+		}
+	}()
 	d.reportID, d.reportHash = report.ID, pub.SHA256
 	d.resendOf = req.ResendOf
 	if err = a.validateReviewCaller(d); err != nil {
@@ -914,8 +951,12 @@ func (a *App) submitReviewFeedback(d *reviewDispatch, req reviewtool.Request) re
 	if d.dispatched && item.Stage == "submitted" && isAntigravitySessionKey(d.expected.ParentID) {
 		item = a.waitAntigravityReviewReceipt(d.ctx, item)
 	}
+	if item.Stage == "already_sent" || (!d.dispatched && item.Stage == "submitted") {
+		feedbackDelivered = true
+	}
 	if d.dispatched && (item.Stage == "accepted" || item.Stage == "submitted") {
-		a.emitReviewReturn(a.events.Load(), d.expected.ID, "feedback:"+item.ID)
+		feedbackDelivered = true
+		a.emitReviewFeedbackSent(a.currentEvents(), d.expected.ID, report.ID, item.ID, "reviewer")
 	}
 	status := item.Stage
 	if status == "dispatching" {

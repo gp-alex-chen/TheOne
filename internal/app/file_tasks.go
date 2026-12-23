@@ -355,8 +355,8 @@ func (a *App) sendFileInstruction(id string, inputReady bool, review *reviewDisp
 			return saveErr
 		}
 		if review == nil && (stage == "accepted" || stage == "submitted") {
-			if reviewID := a.reviewIDForFeedbackFileTask(item); reviewID != "" {
-				a.emitReviewReturn(a.currentEvents(), reviewID, "feedback:"+item.ID)
+			if reviewID, reportID := a.reviewForFeedbackFileTask(item); reviewID != "" {
+				a.emitReviewFeedbackSent(a.currentEvents(), reviewID, reportID, item.ID, "manual")
 			}
 		}
 		result, err = a.fileTask(id)
@@ -365,30 +365,44 @@ func (a *App) sendFileInstruction(id string, inputReady bool, review *reviewDisp
 	return result, err
 }
 
-func (a *App) reviewIDForFeedbackFileTask(item state.FileTask) string {
+func (a *App) reviewForFeedbackFileTask(item state.FileTask) (string, string) {
 	// Continuation tasks (parent -> child) carry item.ReviewID and flow forward,
 	// never triggering a child -> parent return animation.
 	if item.ReviewID != "" || item.Target == "" || item.Path == "" {
-		return ""
+		return "", ""
 	}
 	doc, err := a.store.Reviews()
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	deleting := make(map[string]bool, len(doc.Deletions))
 	for _, op := range doc.Deletions {
 		deleting[op.ReviewID] = true
 	}
+	cleaned := filepath.Clean(item.Path)
 	for _, rec := range doc.Sessions {
 		if deleting[rec.ID] || rec.ParentID != item.Target {
 			continue
 		}
 		reportPath, _ := a.reviewReportPath(rec)
-		if matchesReviewFeedbackFile(rec, reportPath, item.Path) {
-			return rec.ID
+		if !matchesReviewFeedbackFile(rec, reportPath, item.Path) {
+			continue
 		}
+		reportID := ""
+		if reportPath != "" && strings.EqualFold(cleaned, filepath.Clean(reportPath)) {
+			for _, report := range doc.Reports {
+				if report.ReviewID == rec.ID && report.Hash == item.Hash {
+					reportID = report.ID
+					break
+				}
+			}
+		}
+		if reportID == "" {
+			reportID = rec.ReportID
+		}
+		return rec.ID, reportID
 	}
-	return ""
+	return "", ""
 }
 func coalesceFileError(err error) error {
 	if err != nil {

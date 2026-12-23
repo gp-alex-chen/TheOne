@@ -326,7 +326,8 @@ test('Codex rpc feedback sends directly in one step, focuses parent, and keeps d
     newToReal: new Map(),
     pendingNew: [],
     agentProviders: new Map([['codex', { fileSendMode: 'rpc' }]]),
-    unreadReviewReports: new Set(['review']),
+    unreadReviewReports: new Map([['review', 'rep-1']]),
+    handledReviewReports: new Set(),
   };
   const seen = [];
   const f = fixture({
@@ -349,6 +350,7 @@ test('Codex rpc feedback sends directly in one step, focuses parent, and keeps d
   await f.controller.open({ reviewId: 'review' });
   assert.deepEqual(seen, ['review']);
   assert.equal(state.unreadReviewReports.has('review'), false);
+  assert.equal(state.handledReviewReports.has('rep-1'), true);
   assert.equal(f.q('#review-parent-status').hidden, false);
   assert.equal(f.q('#review-parent-status').dataset.status, 'open');
   assert.equal(f.q('#review-feedback-parent').textContent, '切换到原会话');
@@ -451,6 +453,7 @@ test('background parent restore unlocks modal even when delivery events arrive m
   for (const [label, eventPayload, outcome] of [
     ['review_report + success', { kind: 'review_report', reviewId: 'review', reportId: 'rep-2' }, () => Promise.resolve(true)],
     ['review_feedback + false', { kind: 'review_feedback', reviewId: 'review' }, () => Promise.resolve(false)],
+    ['review_feedback_sent + success', { kind: 'review_feedback_sent', reviewId: 'review', reportId: 'rep-1', taskId: 'task-1', source: 'reviewer' }, () => Promise.resolve(true)],
     ['file_instruction + throw', { kind: 'file_instruction', targetId: 'antigravity:parent' }, () => Promise.reject(new Error('restore boom'))],
   ]) {
     const state = {
@@ -730,10 +733,10 @@ test('new report delivered during initial load shows stale-report prompt for v1,
   assert.doesNotMatch(msg2.textContent, /检测到新版审核报告/);
   f2.controller.stop();
 
-  // 3. Initial load fails after v2 arrived and user closes -> unreadReviewReports retains rev.
+  // 3. Initial load fails after v2 arrived and user closes -> unreadReviewReports retains rev with reportId v2.
   let rejectInitial;
   let calls3 = 0;
-  const state3 = { unreadReviewReports: new Set() };
+  const state3 = { unreadReviewReports: new Map(), handledReviewReports: new Set() };
   const f3 = fixture({
     GetReviewFeedbackView: () => ++calls3 === 1
       ? new Promise((_, reject) => { rejectInitial = reject; })
@@ -744,7 +747,24 @@ test('new report delivered during initial load shows stale-report prompt for v1,
   rejectInitial(new Error('load failed'));
   await opening3;
   f3.controller.close();
-  assert.equal(state3.unreadReviewReports.has('rev'), true);
+  assert.equal(state3.unreadReviewReports.get('rev'), 'v2');
+
+  // 4. If v2 was already handled (e.g., autonomously sent) before close, failed load does not re-add unread.
+  let rejectInitial4;
+  let calls4 = 0;
+  const state4 = { unreadReviewReports: new Map(), handledReviewReports: new Set() };
+  const f4 = fixture({
+    GetReviewFeedbackView: () => ++calls4 === 1
+      ? new Promise((_, reject) => { rejectInitial4 = reject; })
+      : Promise.reject(new Error('load failed')),
+  }, { state: state4 });
+  const opening4 = f4.controller.open({ reviewId: 'rev' });
+  f4.controller.observeDeliveryChanged({ kind: 'review_report', reviewId: 'rev', reportId: 'v2' });
+  state4.handledReviewReports.add('v2');
+  rejectInitial4(new Error('load failed'));
+  await opening4;
+  f4.controller.close();
+  assert.equal(state4.unreadReviewReports.has('rev'), false);
 });
 
 test('returning from AG confirmation enables opinion field before focusing and refreshes pending AG receipts', async () => {

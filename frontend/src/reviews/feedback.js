@@ -196,7 +196,7 @@ export function createReviewFeedbackController({
   function observeDeliveryChanged(event) {
     if (!target || overlay.hidden || !event || typeof event !== 'object' || Array.isArray(event)) return;
     if (event.kind === 'review_report') {
-      if (event.reviewId !== target.reviewId || typeof event.reportId !== 'string' || !event.reportId || event.reportId.startsWith('feedback:')) return;
+      if (event.reviewId !== target.reviewId || typeof event.reportId !== 'string' || !event.reportId) return;
       deliveredReportID = event.reportId;
       if (view && view.report?.id !== event.reportId) {
         newerReportAvailable = true;
@@ -206,7 +206,7 @@ export function createReviewFeedbackController({
       }
       return poller.trigger();
     }
-    if (event.kind === 'review_feedback') {
+    if (event.kind === 'review_feedback' || event.kind === 'review_feedback_sent') {
       if (event.reviewId !== target.reviewId) return;
     } else if (event.kind === 'file_instruction') {
       if (event.reviewId && event.reviewId !== target.reviewId) return;
@@ -232,6 +232,7 @@ export function createReviewFeedbackController({
       if (!keepBody) stickyErrorMessage = '';
       const viewedReportID = view.report?.id || '';
       const serverReportID = result.report?.id || '';
+      if (viewedReportID) state?.handledReviewReports?.add(viewedReportID);
       if (deliveredReportID && viewedReportID === deliveredReportID) deliveredReportID = '';
       const hasNewerServerReport = Boolean(serverReportID && viewedReportID && serverReportID !== viewedReportID);
       const hasNewerDeliveredReport = Boolean(deliveredReportID && deliveredReportID !== viewedReportID);
@@ -415,13 +416,18 @@ export function createReviewFeedbackController({
   }
   function close() {
     if(busy || openingParent || !overlay) return;
-    const pendingUnreadReviewID = target?.reviewId && deliveredReportID && !view ? target.reviewId : '';
+    const pendingUnreadReviewID = target?.reviewId && deliveredReportID && !view && !state?.handledReviewReports?.has(deliveredReportID) ? target.reviewId : '';
+    const pendingUnreadReportID = pendingUnreadReviewID ? deliveredReportID : '';
     sessionGeneration++;loadGeneration++;openParentGeneration++;
     target = null;loading = null;actionMode = 'verify';dismissConfirmation = null;unresolvedDirectTaskID = '';deliveredReportID = '';newerReportAvailable = false;stickyErrorMessage = '';
     poller.reset();deferredFileTargets.clear();
     modal.close();
     if (pendingUnreadReviewID) {
-      state?.unreadReviewReports?.add(pendingUnreadReviewID);
+      if (typeof state?.unreadReviewReports?.set === 'function') {
+        state.unreadReviewReports.set(pendingUnreadReviewID, pendingUnreadReportID);
+      } else {
+        state?.unreadReviewReports?.add?.(pendingUnreadReviewID);
+      }
       onReportSeen?.(pendingUnreadReviewID);
     }
   }

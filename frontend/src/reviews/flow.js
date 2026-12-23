@@ -225,15 +225,21 @@ export function updateReviewConnections(listRoot) {
   if (view) sync(view);
 }
 
-// A new report ID is a durable publication receipt, not an agents:update
-// snapshot or a generic feedback/file-delivery invalidation. Consume it once
+// Report publication and feedback return are distinct business events, not
+// agents:update snapshots or generic invalidations. Consume each receipt once
 // even when its relation is filtered out; later history renders cannot replay it.
 export function playReviewReturn(listRoot, event) {
-  if (event?.kind !== 'review_report' || typeof event.reviewId !== 'string' || !event.reviewId
-    || typeof event.reportId !== 'string' || !event.reportId) return false;
+  if (!event || typeof event.reviewId !== 'string' || !event.reviewId) return false;
+  let receipt = '';
+  if (event.kind === 'review_report' && typeof event.reportId === 'string' && event.reportId) {
+    receipt = `report\0${event.reviewId}\0${event.reportId}`;
+  } else if (event.kind === 'review_feedback_sent' && typeof event.taskId === 'string' && event.taskId) {
+    receipt = `feedback\0${event.reviewId}\0${event.taskId}`;
+  } else {
+    return false;
+  }
   let seen = seenDeliveries.get(listRoot);
   if (!seen) seenDeliveries.set(listRoot, seen = new Set());
-  const receipt = `${event.reviewId}\0${event.reportId}`;
   if (seen.has(receipt)) return false;
   seen.add(receipt);
   const view = lists.get(listRoot);

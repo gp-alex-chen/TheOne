@@ -65,13 +65,20 @@ func writePublicationReceipt(t *testing.T, path, id, hash string) {
 }
 
 func publicationEvents(d *eventDispatcher) []deliveryChange {
-	var receipts []deliveryChange
+	reports, _ := reviewDeliveryEvents(d)
+	return reports
+}
+
+func reviewDeliveryEvents(d *eventDispatcher) (reports []deliveryChange, feedbacks []deliveryChange) {
 	for _, e := range d.take().delivery {
-		if e.Kind == "review_report" {
-			receipts = append(receipts, e)
+		switch e.Kind {
+		case "review_report":
+			reports = append(reports, e)
+		case "review_feedback_sent":
+			feedbacks = append(feedbacks, e)
 		}
 	}
-	return receipts
+	return reports, feedbacks
 }
 
 func writeMinimalPublicationReceipt(t *testing.T, path, id string) {

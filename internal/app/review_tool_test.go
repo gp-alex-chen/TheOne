@@ -236,15 +236,15 @@ func TestReviewToolSupportsAntigravityParentWithSameContractAndDeduplication(t *
 			if pty.writeCount() != 2 || results[0].Status != "submitted" || results[0].TaskID == "" || results[0].TaskID != results[1].TaskID {
 				t.Fatalf("expected single paste+enter and submitted dedupe, writes=%d results=%#v", pty.writeCount(), results)
 			}
-			if events := publicationEvents(a.currentEvents()); len(events) != 1 || events[0].ReviewID != rec.ID || events[0].ReportID != "feedback:"+results[0].TaskID {
-				t.Fatalf("dispatched review feedback did not emit return flow event: %+v", events)
+			if reports, feedbacks := reviewDeliveryEvents(a.currentEvents()); len(reports) != 0 || len(feedbacks) != 1 || feedbacks[0].ReviewID != rec.ID || feedbacks[0].ReportID == "" || feedbacks[0].TaskID != results[0].TaskID || feedbacks[0].Source != "reviewer" {
+				t.Fatalf("dispatched review feedback did not emit review_feedback_sent cleanly: reports=%+v feedbacks=%+v", reports, feedbacks)
 			}
 			// resendOf must be rejected while delivery is still unconfirmed (submitted).
 			if r := submit(ctx, rec.ChildID, reviewtool.Request{ResendOf: results[0].TaskID}, check); r.Status != "submitted" || pty.writeCount() != 2 {
 				t.Fatalf("unconfirmed submitted task must not resend: %#v writes=%d", r, pty.writeCount())
 			}
-			if events := publicationEvents(a.currentEvents()); len(events) != 0 {
-				t.Fatalf("deduplicated submitted reply unexpectedly emitted return event: %+v", events)
+			if reports, feedbacks := reviewDeliveryEvents(a.currentEvents()); len(reports) != 0 || len(feedbacks) != 0 {
+				t.Fatalf("deduplicated submitted reply unexpectedly emitted delivery events: reports=%+v feedbacks=%+v", reports, feedbacks)
 			}
 
 			// Once transcript records receipt, reopen reconciles submitted -> accepted and returns already_sent.
@@ -257,8 +257,8 @@ func TestReviewToolSupportsAntigravityParentWithSameContractAndDeduplication(t *
 			if r := restored(ctx, rec.ChildID, reviewtool.Request{}, check); r.Status != "already_sent" || r.TaskID != results[0].TaskID || pty.writeCount() != 2 {
 				t.Fatalf("expected reconciled already_sent, got %#v writes=%d", r, pty.writeCount())
 			}
-			if events := publicationEvents(a.currentEvents()); len(events) != 0 {
-				t.Fatalf("already_sent unexpectedly emitted return event: %+v", events)
+			if reports, feedbacks := reviewDeliveryEvents(a.currentEvents()); len(reports) != 0 || len(feedbacks) != 0 {
+				t.Fatalf("already_sent unexpectedly emitted delivery events: reports=%+v feedbacks=%+v", reports, feedbacks)
 			}
 
 			// Explicit resendOf on accepted task sends once more and immediately reports accepted via receipt.
@@ -266,16 +266,77 @@ func TestReviewToolSupportsAntigravityParentWithSameContractAndDeduplication(t *
 			if resent.Status != "accepted" || resent.TaskID == results[0].TaskID || pty.writeCount() != 4 {
 				t.Fatalf("expected accepted resend, got %#v writes=%d", resent, pty.writeCount())
 			}
-			if events := publicationEvents(a.currentEvents()); len(events) != 1 || events[0].ReportID != "feedback:"+resent.TaskID {
-				t.Fatalf("accepted resend did not emit return event: %+v", events)
+			if reports, feedbacks := reviewDeliveryEvents(a.currentEvents()); len(reports) != 0 || len(feedbacks) != 1 || feedbacks[0].TaskID != resent.TaskID || feedbacks[0].Source != "reviewer" {
+				t.Fatalf("accepted resend did not emit review_feedback_sent: reports=%+v feedbacks=%+v", reports, feedbacks)
 			}
 			// Feedback + instruction writes feedback file and returns accepted with parent target name.
 			if r := restored(ctx, rec.ChildID, reviewtool.Request{Feedback: "请核对边界", Instruction: "只检查第一项"}, check); r.Status != "accepted" || r.TargetName != rec.ParentName || pty.writeCount() != 6 {
 				t.Fatalf("expected accepted feedback, got %#v writes=%d", r, pty.writeCount())
 			}
-			if events := publicationEvents(a.currentEvents()); len(events) != 1 || events[0].ReviewID != rec.ID || !strings.HasPrefix(events[0].ReportID, "feedback:") {
-				t.Fatalf("accepted feedback with opinion did not emit return event: %+v", events)
+			if reports, feedbacks := reviewDeliveryEvents(a.currentEvents()); len(reports) != 0 || len(feedbacks) != 1 || feedbacks[0].ReviewID != rec.ID || feedbacks[0].ReportID == "" || feedbacks[0].Source != "reviewer" {
+				t.Fatalf("accepted feedback with opinion did not emit review_feedback_sent: reports=%+v feedbacks=%+v", reports, feedbacks)
 			}
 		})
+	}
+}
+
+func TestReviewToolSuppressesReportReadyOnSuccessAndAnnouncesOnFailure(t *testing.T) {
+	a, p, rec, submit := reviewToolFixture(t, provider.Codex)
+	ctx := context.Background()
+	check := func() error { return nil }
+	observer := newReviewReportObserver(a, ctx, a.currentEvents(), rec, false)
+
+	// 1. Autonomous feedback wins the race against the directory observer and succeeds:
+	// emits only review_feedback_sent (with reportId) and suppresses late watcher review_report.
+	res := submit(ctx, rec.ChildID, reviewtool.Request{}, check)
+	if res.Status != "accepted" || res.TaskID == "" {
+		t.Fatalf("expected accepted autonomous feedback, got %#v", res)
+	}
+	doc, err := a.store.Reviews()
+	if err != nil || len(doc.Reports) != 1 {
+		t.Fatalf("expected 1 persisted report, got %+v err=%v", doc.Reports, err)
+	}
+	v1ID := doc.Reports[0].ID
+	reports, feedbacks := reviewDeliveryEvents(a.currentEvents())
+	if len(reports) != 0 || len(feedbacks) != 1 || feedbacks[0].ReviewID != rec.ID || feedbacks[0].ReportID != v1ID || feedbacks[0].TaskID != res.TaskID || feedbacks[0].Source != "reviewer" {
+		t.Fatalf("unexpected events on immediate autonomous send: reports=%+v feedbacks=%+v", reports, feedbacks)
+	}
+	observer.scan()
+	if reports, feedbacks := reviewDeliveryEvents(a.currentEvents()); len(reports) != 0 || len(feedbacks) != 0 {
+		t.Fatalf("watcher must not replay review_report for already-sent report: reports=%+v feedbacks=%+v", reports, feedbacks)
+	}
+
+	// 2. New report V2 written while parent is busy: autonomous send fails, so backend
+	// announces review_report(V2) for manual follow-up and watcher does not duplicate it.
+	writePublicationFile(t, rec.ReportPath, "第二版报告")
+	writeMinimalPublicationReceipt(t, rec.ReportPath, rec.ID)
+	p.state = "working"
+	busyRes := submit(ctx, rec.ChildID, reviewtool.Request{}, check)
+	if busyRes.Status != "target_busy" {
+		t.Fatalf("expected target_busy, got %#v", busyRes)
+	}
+	doc, err = a.store.Reviews()
+	if err != nil || len(doc.Reports) != 2 {
+		t.Fatalf("expected 2 persisted reports, got %+v err=%v", doc.Reports, err)
+	}
+	v2ID := doc.Reports[1].ID
+	reports, feedbacks = reviewDeliveryEvents(a.currentEvents())
+	if len(reports) != 1 || reports[0].ReviewID != rec.ID || reports[0].ReportID != v2ID || len(feedbacks) != 0 {
+		t.Fatalf("failed autonomous send must announce review_report(V2): reports=%+v feedbacks=%+v", reports, feedbacks)
+	}
+	observer.scan()
+	if reports, feedbacks := reviewDeliveryEvents(a.currentEvents()); len(reports) != 0 || len(feedbacks) != 0 {
+		t.Fatalf("watcher must not duplicate review_report(V2): reports=%+v feedbacks=%+v", reports, feedbacks)
+	}
+
+	// 3. Once parent is idle, autonomous send of already-published V2 emits review_feedback_sent(V2).
+	p.state = "idle"
+	retryRes := submit(ctx, rec.ChildID, reviewtool.Request{}, check)
+	if retryRes.Status != "accepted" || retryRes.TaskID == "" {
+		t.Fatalf("expected accepted retry for V2, got %#v", retryRes)
+	}
+	reports, feedbacks = reviewDeliveryEvents(a.currentEvents())
+	if len(reports) != 0 || len(feedbacks) != 1 || feedbacks[0].ReviewID != rec.ID || feedbacks[0].ReportID != v2ID || feedbacks[0].TaskID != retryRes.TaskID || feedbacks[0].Source != "reviewer" {
+		t.Fatalf("retry autonomous send did not emit review_feedback_sent(V2): reports=%+v feedbacks=%+v", reports, feedbacks)
 	}
 }

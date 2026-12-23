@@ -26,6 +26,8 @@ type deliveryChange struct {
 	TargetID string `json:"targetId,omitempty"`
 	ReviewID string `json:"reviewId,omitempty"`
 	ReportID string `json:"reportId,omitempty"`
+	TaskID   string `json:"taskId,omitempty"`
+	Source   string `json:"source,omitempty"`
 }
 
 type eventBatch struct {
@@ -89,6 +91,8 @@ func (d *eventDispatcher) enqueue(e provider.Event) {
 		switch {
 		case e.DeliveryKind == "review_report" && e.ReviewID != "" && e.ReportID != "":
 			d.delivery[deliveryChange{Kind: e.DeliveryKind, ReviewID: e.ReviewID, ReportID: e.ReportID}] = struct{}{}
+		case e.DeliveryKind == "review_feedback_sent" && e.ReviewID != "" && e.TaskID != "":
+			d.delivery[deliveryChange{Kind: e.DeliveryKind, ReviewID: e.ReviewID, ReportID: e.ReportID, TaskID: e.TaskID, Source: e.Source}] = struct{}{}
 		case e.DeliveryKind == "review_feedback" && e.ReviewID != "":
 			d.delivery[deliveryChange{Kind: e.DeliveryKind, ReviewID: e.ReviewID}] = struct{}{}
 		case e.DeliveryKind == "file_instruction" && e.SessionID != "":
@@ -146,7 +150,13 @@ func (d *eventDispatcher) take() eventBatch {
 		if a.ReviewID != b.ReviewID {
 			return a.ReviewID < b.ReviewID
 		}
-		return a.ReportID < b.ReportID
+		if a.ReportID != b.ReportID {
+			return a.ReportID < b.ReportID
+		}
+		if a.TaskID != b.TaskID {
+			return a.TaskID < b.TaskID
+		}
+		return a.Source < b.Source
 	})
 	return b
 }

@@ -739,7 +739,7 @@ test('review child with unread report renders report indicator icon and opens fe
   const listRoot = new FakeNode();
   const state = createAppState();
   state.agentProviders.set('codex', { id: 'codex', name: 'Codex', hasStatus: true, statusMode: 'runtime' });
-  state.unreadReviewReports.add('rev-ready');
+  state.unreadReviewReports.set('rev-ready', 'rep-1');
   const agentController = createAgentController({
     state, listRoot, documentRef: null, GetAgents: async () => [], DebugLog() {}, setStatus() {},
   });
