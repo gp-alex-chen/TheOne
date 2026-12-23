@@ -78,7 +78,7 @@ func TestReviewSkillFetchPreviewInstallDiffAndUninstallLifecycle(t *testing.T) {
 		_, _ = w.Write([]byte(body))
 	})
 
-	// Seed an outdated valid theone-review copy in claude and a sibling skill that must remain untouched.
+	// Seed an outdated local copy at the managed path and a sibling skill that must remain untouched.
 	claudeDir := filepath.Join(home, ".claude", "skills")
 	oldClaude := filepath.Join(claudeDir, "theone-review", "SKILL.md")
 	siblingSkill := filepath.Join(claudeDir, "other-skill", "SKILL.md")
@@ -88,7 +88,7 @@ func TestReviewSkillFetchPreviewInstallDiffAndUninstallLifecycle(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(siblingSkill), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	oldClaudeBody := "---\nname: theone-review\n---\nold\n"
+	oldClaudeBody := "# custom or older skill\n"
 	if err := os.WriteFile(oldClaude, []byte(oldClaudeBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestReviewSkillFetchPreviewInstallDiffAndUninstallLifecycle(t *testing.T) {
 	}
 }
 
-func TestReviewSkillProtectsUnexpectedNewModifiedPersonalAndOversizedFiles(t *testing.T) {
+func TestReviewSkillProtectsUnexpectedNewModifiedMalformedAndOversizedFiles(t *testing.T) {
 	a, home, _ := reviewSkillTestApp(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(validSkillFixture))
 	})
@@ -217,21 +217,13 @@ func TestReviewSkillProtectsUnexpectedNewModifiedPersonalAndOversizedFiles(t *te
 		t.Fatalf("personal file modified: %q", string(got))
 	}
 
-	// 2. Unrecognized SKILL.md with `name: personal`, multiline plain-scalar continuation,
-	// or invalid YAML syntax (unclosed description quote) are all marked conflict and never overwritten/uninstalled.
+	// 2. Invalid UTF-8 or NUL bytes or empty file at managed path are marked conflict and blocked.
 	claudeFile := filepath.Join(home, ".claude", "skills", "theone-review", "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(claudeFile), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, badLocal := range []struct {
-		label string
-		body  string
-	}{
-		{"personal name", "---\nname: personal\n---\nhi\n"},
-		{"multiline name continuation", "---\nname: theone-review\n  personal\ndescription: work\n---\nhi\n"},
-		{"unclosed description quote", "---\nname: theone-review\ndescription: \"broken\n---\nhi\n"},
-	} {
-		if err := os.WriteFile(claudeFile, []byte(badLocal.body), 0o600); err != nil {
+	for _, bad := range [][]byte{{0xff, 0xfe, 0xfd}, []byte("abc\x00def"), []byte("   \n")} {
+		if err := os.WriteFile(claudeFile, bad, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		st, err := a.GetReviewSkillState()
@@ -240,18 +232,15 @@ func TestReviewSkillProtectsUnexpectedNewModifiedPersonalAndOversizedFiles(t *te
 		}
 		for _, target := range st.Targets {
 			if target.Provider == "claude" && (target.Installed || !target.Conflict || target.Error == "") {
-				t.Fatalf("%s: expected conflict status, got %+v", badLocal.label, target)
+				t.Fatalf("expected conflict for malformed bytes, got %+v", target)
 			}
 		}
-		h := hashReviewSkillBytes([]byte(badLocal.body))
+		h := hashReviewSkillBytes(bad)
 		if _, err := a.UninstallReviewSkill("claude", h); err == nil {
-			t.Fatalf("%s: uninstall deleted non-theone-review/malformed file", badLocal.label)
+			t.Fatal("uninstall deleted malformed file")
 		}
 		if _, err := a.InstallReviewSkill("claude", fetched.RemoteSHA256, h); err == nil {
-			t.Fatalf("%s: install overwrote non-theone-review/malformed file", badLocal.label)
-		}
-		if _, err := os.Stat(claudeFile); err != nil {
-			t.Fatalf("%s: file vanished: %v", badLocal.label, err)
+			t.Fatal("install overwrote malformed file")
 		}
 	}
 
@@ -260,18 +249,17 @@ func TestReviewSkillProtectsUnexpectedNewModifiedPersonalAndOversizedFiles(t *te
 	if err := os.MkdirAll(filepath.Dir(codexFile), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	oversized := append([]byte("---\nname: theone-review\n---\n"), make([]byte, reviewSkillMaxBytes+10)...)
+	oversized := append([]byte("# huge\n"), make([]byte, reviewSkillMaxBytes+10)...)
 	if err := os.WriteFile(codexFile, oversized, 0o600); err != nil {
 		t.Fatal(err)
 	}
-
 	st, err := a.GetReviewSkillState()
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, target := range st.Targets {
-		if target.Installed || !target.Conflict || target.Error == "" {
-			t.Fatalf("expected conflict status for %s, got %+v", target.Provider, target)
+		if target.Provider == "codex" && (target.Installed || !target.Conflict || target.Error == "") {
+			t.Fatalf("expected conflict for oversized codex file, got %+v", target)
 		}
 	}
 	if _, err := a.UninstallReviewSkill("codex", hashReviewSkillBytes(oversized)); err == nil {
@@ -282,7 +270,7 @@ func TestReviewSkillProtectsUnexpectedNewModifiedPersonalAndOversizedFiles(t *te
 	}
 }
 
-func TestReviewSkillFetchRejectsMalformedAndSpoofedFrontmatterAndUntrustedHosts(t *testing.T) {
+func TestReviewSkillFetchRejectsMalformedEncodingSizeStatusAndUntrustedHosts(t *testing.T) {
 	cases := []struct {
 		name   string
 		status int
@@ -290,17 +278,10 @@ func TestReviewSkillFetchRejectsMalformedAndSpoofedFrontmatterAndUntrustedHosts(
 	}{
 		{name: "404 not found", status: http.StatusNotFound, body: []byte("404: Not Found")},
 		{name: "empty body", status: http.StatusOK, body: nil},
-		{name: "html page", status: http.StatusOK, body: []byte("<html><body>oops</body></html>")},
-		{name: "wrong frontmatter name", status: http.StatusOK, body: []byte("---\nname: evil-skill\n---\nhi\n")},
-		{name: "nested metadata name spoof", status: http.StatusOK, body: []byte("---\nmetadata:\n  name: theone-review\nname: other-skill\n---\nhi\n")},
-		{name: "multiline description name spoof", status: http.StatusOK, body: []byte("---\ndescription: >-\n  name: theone-review\n---\nhi\n")},
-		{name: "unclosed quote", status: http.StatusOK, body: []byte("---\nname: \"theone-review\n---\nhi\n")},
-		{name: "multiline name continuation", status: http.StatusOK, body: []byte("---\nname: theone-review\n  personal\ndescription: work\n---\nhi\n")},
-		{name: "unclosed description quote", status: http.StatusOK, body: []byte("---\nname: theone-review\ndescription: \"broken\n---\nhi\n")},
-		{name: "duplicate conflicting name", status: http.StatusOK, body: []byte("---\nname: theone-review\nname: other-skill\n---\nhi\n")},
-		{name: "nul byte", status: http.StatusOK, body: []byte("---\nname: theone-review\n---\n\x00")},
+		{name: "whitespace only", status: http.StatusOK, body: []byte("  \r\n\t ")},
+		{name: "nul byte", status: http.StatusOK, body: []byte("ok\x00bad")},
 		{name: "invalid utf8", status: http.StatusOK, body: []byte{0xff, 0xfe, 0xfd}},
-		{name: "too large", status: http.StatusOK, body: append([]byte("---\nname: theone-review\n---\n"), make([]byte, reviewSkillMaxBytes+10)...)},
+		{name: "too large", status: http.StatusOK, body: append([]byte("# skill\n"), make([]byte, reviewSkillMaxBytes+10)...)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -318,13 +299,13 @@ func TestReviewSkillFetchRejectsMalformedAndSpoofedFrontmatterAndUntrustedHosts(
 		})
 	}
 
-	// Verify actual repository SKILL.md (with multiline description) passes strict validation.
+	// Verify actual repository SKILL.md passes validation cleanly.
 	repoSkill, err := os.ReadFile(filepath.Join("..", "..", ".agents", "skills", "theone-review", "SKILL.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := validateReviewSkillContent(repoSkill); err != nil {
-		t.Fatalf("actual repository SKILL.md failed strict validation: %v", err)
+		t.Fatalf("actual repository SKILL.md failed validation: %v", err)
 	}
 
 	// Verify host allowlist for redirects.

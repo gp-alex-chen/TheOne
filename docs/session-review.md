@@ -15,14 +15,14 @@
 
 ## 在原会话由主 Agent 发起审核（弹窗确认）
 
-除右键菜单「审核…」与命令面板外，主会话（原会话）内的 Agent 也可在用户明确提出（如「我要审核」「帮我提审」）时，直接把本轮 `requirement`（≤ 16 KiB）、可选 `handoff`（≤ 8 KiB）与可选 `mode`（`new` / `reuse`）送给 TheOne，由 TheOne 弹出**已预填的「发起审核」确认框**（直接显示原会话名与完整目标工作目录）交由人工核对并点击「开始审核」（或 `Ctrl+Enter`）后才真正启动审核会话；绝不静默创建或拉起终端。若当前已有其他模态框打开，草稿会在界面暂存并提示，关闭当前弹窗后自动打开确认框（源会话关闭或应用停止时自动清理），不因提前点击通知或通知超时而丢失。
+除右键菜单「审核…」与命令面板外，主会话（原会话）内的 Agent 也可在用户明确提出（如「我要审核」「帮我提审」）时，直接把本轮 `requirement`（≤ 16 KiB）、可选 `handoff`（≤ 8 KiB）与可选 `mode`（`new` / `reuse`）送给 TheOne，由 TheOne 弹出**已预填的「发起审核」确认框**（直接显示原会话名与完整目标工作目录）交由人工核对并点击「开始审核」（或 `Ctrl+Enter`）后才真正启动审核会话；绝不静默创建或拉起终端。若当前已有其他模态框打开，草稿会在界面按到达顺序进入 FIFO 暂存队列（上限 16 份）并提示，关闭当前弹窗后依次自动弹出确认框（不因提前点击通知或通知超时而丢失；满 16 份时保留已有草稿并明确提示新请求未入队需稍后重试；源终端退出或销毁时优先按 `runtimeToken` 精确清理对应草稿，缺失时回退 `parentId`）。
 
 | 原会话类型 | 调用方式 |
 | --- | --- |
 | Antigravity / Claude Code / Codex（新建与恢复会话统一） | 模型通过会话专属命名管道环境变量 `THEONE_REVIEW_REQUEST_PIPE` 调用 `& $env:THEONE_EXECUTABLE review request --json`（stdin 传 UTF-8 JSON，回执 `delivered` 表示已送达界面待确认）。Codex 由 TheOne 在 `thread/start` 与 `thread/resume` 时通过 `config.shell_environment_policy.set` 为该会话单独合并环境变量（不设为共享服务全局环境变量，并保留用户原有策略）。配套 Skill 公开托管在本仓库 `.agents/skills/theone-review/SKILL.md`（不内嵌进 `TheOne.exe`），可在「设置 → Skill」按需从 GitHub 拉取并先阅读完整原文，确认后再选择安装到对应 Agent 全局目录，或随时卸载。 |
 | 审核子会话 | **不注入**该能力并在后端严格拒绝（含同终端 `/resume` 切入审核子会话的情况），防止审核会话递归发起审核。 |
 
-安全边界：调用方无权指定 `parentId`、`dir`、`provider`、`model` 或任意文件路径；TheOne 严格从所属终端与进程谱系（AG 复用 `ReviewCaller`；Codex 核验 `THEONE_EXECUTABLE` 路径、启动时间、共享 `app-server` 进程树与同一次加锁观察得到的唯一 `(threadID, cwd)`，确保跨项目切换后目录与会话一致；Claude 校验 ConPTY 进程树与已绑定身份）推导并校验原会话身份与目录。通过主 Agent 草稿打开确认框时，直接展示主 Agent 拟定的 `requirement` 与 `handoff`（`handoff` 非空时自动展开「交付说明与文件」），不再自动调用「读取最近结果」覆盖草稿；用户仍可手动编辑或点击按钮补充。Skill 安装与卸载同时核验顶层 YAML frontmatter（唯一 `name: theone-review`）、远端快照哈希与预览时的本机状态基线（首次安装拒绝覆盖新出现的同名文件，更新/卸载严格比对本机哈希并拒绝无关/超限/符号链接文件）。
+安全边界：调用方无权指定 `parentId`、`dir`、`provider`、`model` 或任意文件路径；TheOne 严格从所属终端与进程谱系（AG 复用 `ReviewCaller`；Codex 核验 `THEONE_EXECUTABLE` 路径、启动时间、共享 `app-server` 进程树与同一次加锁观察得到的唯一 `(threadID, cwd)`，确保跨项目切换后目录与会话一致；Claude 校验 ConPTY 进程树与已绑定身份）推导并校验原会话身份与目录。通过主 Agent 草稿打开确认框时，直接展示主 Agent 拟定的 `requirement` 与 `handoff`（`handoff` 非空时自动展开「交付说明与文件」），不再自动调用「读取最近结果」覆盖草稿；用户仍可手动编辑或点击按钮补充。Skill 按约定路径 `theone-review/SKILL.md` 管理（不做 YAML 解析，保留来源域名、64 KiB 大小、UTF-8/无空字节校验、远端快照与预览时本机双哈希锁定及 Windows 相对目录句柄防符号链接/Junction）；卸载前在界面展示完整路径并明确提示同名自建文件及个人修改也会被删除，仅在用户再次确认后删除该文件（目录为空才移除，保留其他文件）。
 
 ## 在审核会话中直接回传
 

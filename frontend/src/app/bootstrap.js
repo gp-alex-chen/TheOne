@@ -664,7 +664,10 @@ export function createApplication(deps) {
     if (pendingReviewDrafts.length === 0 || !token) return;
     for (let i = pendingReviewDrafts.length - 1; i >= 0; i--) {
       const { payload } = pendingReviewDrafts[i];
-      if (payload.runtimeToken === token || payload.parentId === token) {
+      const matches = payload.runtimeToken
+        ? payload.runtimeToken === token
+        : payload.parentId === token;
+      if (matches) {
         pendingReviewDrafts.splice(i, 1);
       }
     }
@@ -700,8 +703,16 @@ export function createApplication(deps) {
       || payload.parentName
       || '原会话';
     const draftGeneration = generation;
+    if (pendingReviewDrafts.length >= 16) {
+      const msg = `待确认审核草稿已满（16 份），「${name}」的新请求未入队，请先处理现有草稿后重试`;
+      setStatus(msg, 'warn');
+      agentController.showToast?.('⚠ ' + msg, {
+        durationMs: 8000,
+        title: '已有 16 份待确认审核草稿，关闭当前弹窗并处理后再重试',
+      });
+      return;
+    }
     const draftId = ++nextReviewDraftId;
-    if (pendingReviewDrafts.length >= 16) pendingReviewDrafts.shift();
     pendingReviewDrafts.push({ id: draftId, payload, generation: draftGeneration });
     setStatus('原会话已拟好审核内容并暂存，关闭当前弹窗后将依次打开确认', 'ok');
     agentController.showToast?.('📝 审核草稿已暂存：' + name + '（关闭当前弹窗后自动打开）', {

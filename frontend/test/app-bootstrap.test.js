@@ -1571,3 +1571,153 @@ test('review:draft retains pending draft across early toast click and timeout, a
   await Promise.resolve();
   assert.equal(opened.length, 5);
 });
+
+test('review:draft exit and dispose cleanup matches runtimeToken exclusively across cross-switched terminals and falls back to parentId when missing', async () => {
+  const f = makeFixture();
+  await f.app.start();
+  const opened = [];
+  const overlay = f.documentRef.createElement('div');
+  const dialog = f.documentRef.createElement('section');
+  const blockingModal = attachModalBehavior({
+    overlay,
+    dialog,
+    documentRef: f.documentRef,
+    workspaceRoot: f.elements.get('app'),
+    onRequestClose: () => blockingModal.close(),
+  });
+  const reviewModal = attachModalBehavior({
+    overlay: f.documentRef.createElement('div'),
+    dialog: f.documentRef.createElement('section'),
+    documentRef: f.documentRef,
+    workspaceRoot: f.elements.get('app'),
+    onRequestClose: () => reviewModal.close(),
+  });
+  f.app.controllers.review.open = (session, options) => {
+    opened.push({ session, options });
+    reviewModal.open();
+  };
+  f.app.controllers.review.isOpen = () => reviewModal.isOpen();
+  const emit = f.runtimeListeners.get('review:draft');
+
+  // Scenario 1: Terminal A switched to session B; Terminal C switched to session A.
+  // Exiting terminal A must remove ONLY B's draft and preserve A's draft from terminal C.
+  blockingModal.open();
+  const fromAtoB = { parentId: 'codex:b', runtimeToken: 'codex:a', parentName: 'B', dir: 'C:/b', provider: 'codex', requirement: '审核 B' };
+  const fromCtoA = { parentId: 'codex:a', runtimeToken: 'codex:c', parentName: 'A', dir: 'C:/a', provider: 'codex', requirement: '审核 A' };
+  await emit(fromAtoB);
+  await emit(fromCtoA);
+  f.calls.factories.terminal.onExit('codex:a');
+  blockingModal.close();
+  await Promise.resolve();
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].session.id, 'codex:a');
+  reviewModal.close();
+  await Promise.resolve();
+  assert.equal(opened.length, 1);
+
+  // Scenario 2 (reverse order via dispose): Disposing terminal C removes ONLY A's draft and preserves B's draft from terminal A.
+  blockingModal.open();
+  await emit(fromAtoB);
+  await emit(fromCtoA);
+  f.calls.factories.terminal.onDispose('codex:c');
+  blockingModal.close();
+  await Promise.resolve();
+  assert.equal(opened.length, 2);
+  assert.equal(opened[1].session.id, 'codex:b');
+  reviewModal.close();
+  await Promise.resolve();
+  assert.equal(opened.length, 2);
+
+  // Scenario 3: Draft without runtimeToken still cleans up via parentId fallback, and same-terminal multiple drafts all clear.
+  blockingModal.open();
+  await emit({ parentId: 'codex:legacy', parentName: 'Legacy', dir: 'C:/l', provider: 'codex', requirement: '旧草稿' });
+  await emit({ parentId: 'codex:x1', runtimeToken: 'new-x', parentName: 'X1', dir: 'C:/x', provider: 'codex', requirement: 'X1' });
+  await emit({ parentId: 'codex:x2', runtimeToken: 'new-x', parentName: 'X2', dir: 'C:/x', provider: 'codex', requirement: 'X2' });
+  f.calls.factories.terminal.onExit('codex:legacy');
+  f.calls.factories.terminal.onDispose('new-x');
+  blockingModal.close();
+  await Promise.resolve();
+  assert.equal(opened.length, 2);
+  f.app.stop();
+});
+
+test('review:draft queue preserves existing 16 drafts when full, warns on overflow, and accepts new drafts after draining', async () => {
+  const f = makeFixture();
+  await f.app.start();
+  const opened = [];
+  const toasts = [];
+  const overlay = f.documentRef.createElement('div');
+  const dialog = f.documentRef.createElement('section');
+  const blockingModal = attachModalBehavior({
+    overlay,
+    dialog,
+    documentRef: f.documentRef,
+    workspaceRoot: f.elements.get('app'),
+    onRequestClose: () => blockingModal.close(),
+  });
+  const reviewModal = attachModalBehavior({
+    overlay: f.documentRef.createElement('div'),
+    dialog: f.documentRef.createElement('section'),
+    documentRef: f.documentRef,
+    workspaceRoot: f.elements.get('app'),
+    onRequestClose: () => reviewModal.close(),
+  });
+  f.app.controllers.review.open = (session, options) => {
+    opened.push({ session, options });
+    reviewModal.open();
+  };
+  f.app.controllers.review.isOpen = () => reviewModal.isOpen();
+  f.app.controllers.agent.showToast = (message, options) => {
+    toasts.push({ message, options });
+  };
+  const emit = f.runtimeListeners.get('review:draft');
+
+  blockingModal.open();
+  for (let i = 1; i <= 16; i++) {
+    await emit({
+      parentId: `codex:s${i}`,
+      runtimeToken: `new-s${i}`,
+      parentName: `会话${i}`,
+      dir: 'C:/work',
+      provider: 'codex',
+      requirement: `审核 ${i}`,
+    });
+  }
+  // 17th draft must NOT evict draft #1 and must emit an explicit overflow warning.
+  await emit({
+    parentId: 'codex:s17',
+    runtimeToken: 'new-s17',
+    parentName: '溢出十七',
+    dir: 'C:/work',
+    provider: 'codex',
+    requirement: '审核 17',
+  });
+  assert.match(toasts.at(-1).message, /已满（16 份）.*溢出十七.*未入队/);
+  assert.match(f.elements.get('status-message').textContent, /溢出十七.*未入队/);
+
+  // Close blocking modal -> draft #1 opens first (not evicted!), freeing one slot for draft #18.
+  blockingModal.close();
+  await Promise.resolve();
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].session.id, 'codex:s1');
+
+  await emit({
+    parentId: 'codex:s18',
+    runtimeToken: 'new-s18',
+    parentName: '补入十八',
+    dir: 'C:/work',
+    provider: 'codex',
+    requirement: '审核 18',
+  });
+  // Drain remaining drafts 2..16 + 18 in strict FIFO order (never seeing evicted #17).
+  for (let i = 2; i <= 17; i++) {
+    reviewModal.close();
+    await Promise.resolve();
+  }
+  assert.deepEqual(
+    opened.map(entry => entry.session.id),
+    [...Array.from({ length: 16 }, (_, idx) => `codex:s${idx + 1}`), 'codex:s18'],
+  );
+  reviewModal.close();
+  f.app.stop();
+});

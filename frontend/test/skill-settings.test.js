@@ -125,6 +125,9 @@ function fixture(overrides = {}) {
     field: name => findNode(root, n => n.dataset.skillField === name),
     installBtn: p => findNode(root, n => n.dataset.skillInstall === p),
     uninstallBtn: p => findNode(root, n => n.dataset.skillUninstall === p),
+    confirmBox: p => findNode(root, n => n.dataset.skillConfirm === p),
+    confirmUninstallBtn: p => findNode(root, n => n.dataset.skillUninstallConfirm === p),
+    cancelUninstallBtn: p => findNode(root, n => n.dataset.skillUninstallCancel === p),
     badge: p => findNode(root, n => n.dataset.skillStatus === p),
     link: () => findNode(root, n => n.tagName === 'a'),
   };
@@ -172,8 +175,23 @@ test('skill settings inspects local state without hitting GitHub and passes both
   assert.deepEqual(f.calls.at(-1), ['install', 'claude', f.sampleHash, 'oldhash']);
   assert.equal(f.badge('claude').textContent, '已是最新');
 
-  // Uninstall sends exact localHash and restores 未安装 state.
-  await f.uninstallBtn('antigravity').click();
+  // Clicking uninstall opens explicit confirmation showing full path and personal-file warning without deleting yet.
+  const callsBeforeUninstall = f.calls.length;
+  f.uninstallBtn('antigravity').click();
+  assert.equal(f.calls.length, callsBeforeUninstall);
+  const box = f.confirmBox('antigravity');
+  assert.ok(box, 'expected explicit uninstall confirmation box');
+  assert.match(box.children[0].textContent, /C:\\Users\\u\\\.gemini\\config\\skills\\theone-review\\SKILL\.md/);
+  assert.match(box.children[0].textContent, /同名自建文件及个人修改/);
+
+  // Canceling closes the confirmation without calling backend.
+  f.cancelUninstallBtn('antigravity').click();
+  assert.equal(f.confirmBox('antigravity'), null);
+  assert.equal(f.calls.length, callsBeforeUninstall);
+
+  // Confirming uninstall sends exact localHash and restores 未安装 state.
+  f.uninstallBtn('antigravity').click();
+  await f.confirmUninstallBtn('antigravity').click();
   await Promise.resolve();
   assert.deepEqual(f.calls.at(-1), ['uninstall', 'antigravity', f.sampleHash]);
   assert.equal(f.badge('antigravity').textContent, '未安装');

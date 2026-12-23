@@ -15,8 +15,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -145,7 +143,7 @@ func hashReviewSkillBytes(data []byte) string {
 
 func validateReviewSkillContent(raw []byte) (string, string, error) {
 	if len(raw) == 0 {
-		return "", "", errors.New("拉取到的 Skill 内容为空")
+		return "", "", errors.New("Skill 内容为空")
 	}
 	if len(raw) > reviewSkillMaxBytes {
 		return "", "", fmt.Errorf("Skill 内容超过 %d KiB 上限", reviewSkillMaxBytes>>10)
@@ -158,65 +156,10 @@ func validateReviewSkillContent(raw []byte) (string, string, error) {
 	}
 	trimmed := bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	normalized := strings.ReplaceAll(string(trimmed), "\r\n", "\n")
-	if name, ok := parseReviewSkillFrontmatterName(normalized); !ok || name != reviewSkillName {
-		return "", "", errors.New("Skill 内容缺少唯一且合法的顶层 name: theone-review frontmatter，已拒绝加载")
+	if strings.TrimSpace(normalized) == "" {
+		return "", "", errors.New("Skill 内容为空")
 	}
 	return normalized, hashReviewSkillBytes([]byte(normalized)), nil
-}
-
-// parseReviewSkillFrontmatterName parses the full YAML frontmatter with yaml.v3
-// and requires a valid top-level mapping containing a unique string `name` key.
-func parseReviewSkillFrontmatterName(text string) (string, bool) {
-	if !strings.HasPrefix(text, "---\n") {
-		return "", false
-	}
-	rest := text[len("---\n"):]
-	lines := strings.Split(rest, "\n")
-	endIdx := -1
-	for i, line := range lines {
-		if line == "---" || line == "..." {
-			endIdx = i
-			break
-		}
-	}
-	if endIdx < 0 {
-		return "", false
-	}
-	header := strings.Join(lines[:endIdx], "\n")
-	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(header), &doc); err != nil {
-		return "", false
-	}
-	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 {
-		return "", false
-	}
-	root := doc.Content[0]
-	if root.Kind != yaml.MappingNode || len(root.Content)%2 != 0 {
-		return "", false
-	}
-	nameCount := 0
-	foundName := ""
-	for i := 0; i < len(root.Content); i += 2 {
-		k, v := root.Content[i], root.Content[i+1]
-		if k.Kind != yaml.ScalarNode || k.ShortTag() != "!!str" {
-			continue
-		}
-		if k.Value != "name" {
-			continue
-		}
-		nameCount++
-		if nameCount > 1 {
-			return "", false
-		}
-		if v.Kind != yaml.ScalarNode || v.ShortTag() != "!!str" {
-			return "", false
-		}
-		foundName = v.Value
-	}
-	if nameCount != 1 || foundName == "" {
-		return "", false
-	}
-	return foundName, true
 }
 
 func inspectReviewSkillTarget(home string, spec reviewSkillTargetSpec, remote *fetchedReviewSkill) ReviewSkillTargetStatus {
@@ -249,7 +192,7 @@ func inspectReviewSkillTarget(home string, spec reviewSkillTargetSpec, remote *f
 	_, localHash, err := validateReviewSkillContent(data)
 	if err != nil {
 		status.Conflict = true
-		status.Error = "目标位置已存在非 theone-review 的同名文件，为避免误覆盖或误删，请手动检查后再操作"
+		status.Error = "目标位置文件编码异常或为空，请手动检查后再操作"
 		return status
 	}
 	status.Installed = true
@@ -401,7 +344,7 @@ func (a *App) InstallReviewSkill(providerID, expectedRemoteHash, expectedLocalHa
 	}
 	_, currentHash, err := validateReviewSkillContent(existing)
 	if err != nil {
-		return ReviewSkillState{}, errors.New("目标位置文件不是合法的 theone-review Skill，已取消覆盖")
+		return ReviewSkillState{}, errors.New("目标位置文件编码异常或为空，已取消覆盖")
 	}
 	if currentHash != expectedLocalHash {
 		return ReviewSkillState{}, errors.New("本机 Skill 文件已发生变化，请刷新确认后再覆盖更新")
@@ -447,7 +390,7 @@ func (a *App) UninstallReviewSkill(providerID, expectedLocalHash string) (Review
 	_, currentHash, err := validateReviewSkillContent(existing)
 	if err != nil {
 		dir.Close()
-		return ReviewSkillState{}, errors.New("目标位置文件不是合法的 theone-review Skill，已取消卸载")
+		return ReviewSkillState{}, errors.New("目标位置文件编码异常或为空，已取消卸载")
 	}
 	if currentHash != expectedLocalHash {
 		dir.Close()

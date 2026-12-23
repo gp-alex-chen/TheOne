@@ -30,6 +30,7 @@ export function createSkillSettings({ backend, el, setStatus, writeClipboard }) 
     let ready = false;
     let busy = false;
     let stateVersion = 0;
+    let confirmUninstallProvider = '';
 
     panel.appendChild(el('h3', 'settings-section-title', '主会话审核 Skill'));
     panel.appendChild(el(
@@ -121,6 +122,9 @@ export function createSkillSettings({ backend, el, setStatus, writeClipboard }) 
       }
 
       for (const target of targets) {
+        const card = el('div', 'skill-target-card');
+        card.dataset.provider = target.provider;
+
         const row = el('div', 'skill-target-row');
         row.dataset.provider = target.provider;
 
@@ -129,6 +133,10 @@ export function createSkillSettings({ backend, el, setStatus, writeClipboard }) 
         head.appendChild(el('span', 'skill-target-name', target.name || target.provider));
 
         const conflicted = Boolean(target.conflict || target.error);
+        const canUninstall = Boolean(target.installed && !conflicted && target.sha256);
+        if (confirmUninstallProvider === target.provider && !canUninstall) {
+          confirmUninstallProvider = '';
+        }
         let badgeText = '未安装';
         let badgeClass = 'skill-badge';
         if (conflicted) {
@@ -172,18 +180,52 @@ export function createSkillSettings({ backend, el, setStatus, writeClipboard }) 
         installBtn.addEventListener('click', () => { void handleInstall(target); });
         controls.appendChild(installBtn);
 
-        if (target.installed && !conflicted && target.sha256) {
+        if (canUninstall) {
           const uninstallBtn = el('button', 'update-action skill-target-button skill-target-uninstall', '卸载');
           uninstallBtn.type = 'button';
           uninstallBtn.dataset.skillUninstall = target.provider;
           uninstallBtn.disabled = !ready || busy || !hasUninstall;
-          uninstallBtn.title = '仅删除已核验的 theone-review/SKILL.md，不影响其他 Skill';
-          uninstallBtn.addEventListener('click', () => { void handleUninstall(target); });
+          uninstallBtn.title = '卸载前将显示完整路径并需再次确认';
+          uninstallBtn.addEventListener('click', () => {
+            if (!ready || busy) return;
+            confirmUninstallProvider = confirmUninstallProvider === target.provider ? '' : target.provider;
+            render();
+          });
           controls.appendChild(uninstallBtn);
         }
 
         row.append(meta, controls);
-        targetsList.appendChild(row);
+        card.appendChild(row);
+
+        if (confirmUninstallProvider === target.provider && canUninstall) {
+          const confirmBox = el('div', 'skill-confirm-box');
+          confirmBox.dataset.skillConfirm = target.provider;
+          confirmBox.setAttribute('role', 'alert');
+          const confirmText = el(
+            'p',
+            'skill-confirm-text',
+            `确认删除「${target.path || ''}」？同名自建文件及个人修改也会被删除；仅删除该文件，目录内其他文件保留，目录为空时一并移除。`,
+          );
+          const confirmActions = el('div', 'skill-confirm-actions');
+          const confirmBtn = el('button', 'update-action skill-target-button skill-confirm-danger', '确认卸载');
+          confirmBtn.type = 'button';
+          confirmBtn.dataset.skillUninstallConfirm = target.provider;
+          confirmBtn.disabled = busy || !hasUninstall;
+          confirmBtn.addEventListener('click', () => { void handleUninstall(target); });
+          const cancelBtn = el('button', 'update-action skill-target-button', '取消');
+          cancelBtn.type = 'button';
+          cancelBtn.dataset.skillUninstallCancel = target.provider;
+          cancelBtn.disabled = busy;
+          cancelBtn.addEventListener('click', () => {
+            confirmUninstallProvider = '';
+            render();
+          });
+          confirmActions.append(confirmBtn, cancelBtn);
+          confirmBox.append(confirmText, confirmActions);
+          card.appendChild(confirmBox);
+        }
+
+        targetsList.appendChild(card);
       }
     };
 
@@ -201,6 +243,7 @@ export function createSkillSettings({ backend, el, setStatus, writeClipboard }) 
 
     async function handleFetch() {
       if (!ready || busy || !live() || typeof backend?.FetchReviewSkillFromGitHub !== 'function') return;
+      confirmUninstallProvider = '';
       busy = true;
       const version = ++stateVersion;
       setFeedback('正在从 GitHub 拉取 SKILL.md 原文…');
@@ -236,6 +279,7 @@ export function createSkillSettings({ backend, el, setStatus, writeClipboard }) 
     async function handleInstall(target) {
       if (!ready || busy || !live() || !state?.remoteSha256 || typeof backend?.InstallReviewSkill !== 'function') return;
       if (target.conflict || target.error) return;
+      confirmUninstallProvider = '';
       busy = true;
       const version = ++stateVersion;
       const expectedLocalHash = target.installed ? (target.sha256 || '') : '';
@@ -263,6 +307,7 @@ export function createSkillSettings({ backend, el, setStatus, writeClipboard }) 
     async function handleUninstall(target) {
       if (!ready || busy || !live() || !target?.sha256 || typeof backend?.UninstallReviewSkill !== 'function') return;
       if (target.conflict || target.error) return;
+      confirmUninstallProvider = '';
       busy = true;
       const version = ++stateVersion;
       setFeedback(`正在卸载 ${target.name || target.provider} 的 theone-review Skill…`);

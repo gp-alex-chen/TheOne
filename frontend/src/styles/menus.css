@@ -701,16 +701,34 @@ textarea.notification-input { min-height: 76px; resize: vertical; font-family: m
 }
 .skill-preview-code.is-empty { color: var(--text-faint); font-family: inherit; }
 .skill-targets { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.skill-target-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  overflow: hidden;
+}
 .skill-target-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   padding: 9px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--panel-2);
 }
+.skill-confirm-box {
+  padding: 8px 10px 9px;
+  border-top: 1px solid var(--border);
+  background: var(--panel-3);
+}
+.skill-confirm-text {
+  margin: 0 0 8px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+.skill-confirm-actions { display: flex; align-items: center; gap: 6px; }
+.skill-confirm-danger { border-color: var(--danger); color: var(--danger); }
+.skill-confirm-danger:hover:not(:disabled) { border-color: var(--danger); color: var(--danger); background: var(--panel-2); }
 .skill-target-meta { min-width: 0; flex: 1; }
 .skill-target-head { display: flex; align-items: center; gap: 8px; margin-bottom: 3px; }
 .skill-target-name { font-size: 12.5px; font-weight: 600; color: var(--text); }
