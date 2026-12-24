@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAppState } from '../src/state/app-state.js';
 import { createAgentController } from '../src/agents/controller.js';
-import { renderSessionList, renderHiddenSessions, syncTruncatedSessionNames, updateNavigationPresentation } from '../src/sessions/view.js';
+import { renderSessionList, renderHiddenSessions, syncTruncatedSessionNames, updateNavigationPresentation, updateProjectUsageLabels } from '../src/sessions/view.js';
 import { FakeNode, session } from './fixtures/session-ui.js';
 
 function renderProjectGroups(
@@ -159,6 +159,22 @@ test('group heads show a stateful folder icon and an icon-only new-session butto
   assert.match(head.children[4].innerHTML, /M5 12h14M12 5v14/);
   assert.equal(head.children[4].attributes.get('aria-haspopup'), 'menu');
   assert.match(head.children[3].title, /项目累计 1.02K/);
+});
+
+test('project usage keeps exact path priority and falls back to the first normalized alias', () => {
+  const label = {};
+  const head = {dataset: {}, querySelector: () => label};
+  const listRoot = {querySelectorAll: () => [head]};
+  const usageByProject = new Map([
+    ['C:\\Work', {project_found: true, project_total: {input_tokens: 123}}],
+    ['c:/work', {project_found: true, project_total: {input_tokens: 456}}],
+  ]);
+  for (const [dir, expected] of [['c:/work', '456'], ['C:/work/', '123'], ['C:/other', '']]) {
+    head.dataset.dir = dir;
+    updateProjectUsageLabels({listRoot, usageByProject});
+    assert.equal(label.textContent, expected);
+    assert.equal(label.hidden, !expected);
+  }
 });
 
 test('favorited project groups render first and highlight their folder icon', () => {
@@ -670,9 +686,12 @@ test('syncTruncatedSessionNames toggles fade mask and anchors fade to actual sec
     }),
   };
   const unmeasuredNode = withStyle(new FakeNode());
+  const folded = withStyle(new FakeNode());
+  folded.closest = selector => selector === '.fold-hidden' ? folded : null;
+  Object.defineProperty(folded, 'clientHeight', {get: () => assert.fail('measured a folded row')});
   const listRoot = new FakeNode();
   listRoot.querySelectorAll = (sel) => sel === '.s-name-text'
-    ? [shortNode, exactTwoLineNode, shortLine2Overflow, fullLine2Overflow, unmeasuredNode] : [];
+    ? [shortNode, exactTwoLineNode, shortLine2Overflow, fullLine2Overflow, unmeasuredNode, folded] : [];
 
   syncTruncatedSessionNames(listRoot);
   assert.equal(shortNode.classList.contains('is-truncated'), false);

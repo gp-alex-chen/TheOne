@@ -70,11 +70,17 @@ func parseSessionDetailed(path, fallbackDir string) (*Session, error) {
 		ID:  strings.TrimSuffix(filepath.Base(path), ".jsonl"),
 		Dir: fallbackDir,
 	}
+	bufferSize := 1 << 20
 	if fi, err := f.Stat(); err == nil {
 		s.Time = fi.ModTime()
+		// Leave room to see EOF on a final line without a newline. Scanner
+		// can still grow for large records or a concurrent append.
+		if n := fi.Size(); n >= 0 && n < int64(bufferSize) {
+			bufferSize = int(n) + 1
+		}
 	}
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 32<<20)
+	sc.Buffer(make([]byte, bufferSize), 32<<20)
 	n := 0
 	var aiTitle, custom string
 	var parseErr error

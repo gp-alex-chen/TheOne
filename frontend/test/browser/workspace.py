@@ -54,6 +54,41 @@ class Workspace(unittest.TestCase):
     def calls(self, name):
         return self.page.evaluate("name => calls.filter(c => c[0] === name).map(c => c.slice(1))", name)
 
+    def test_terminal_close_releases_resize_and_dpi_listeners(self):
+        self.page.goto(URL)
+        expect(self.loc(".group-head")).to_be_visible()
+        if not self.loc(FIRST).is_visible():
+            self.loc(".group-head").click()
+        # Count browser registrations, without retaining callbacks or terminal nodes.
+        self.page.evaluate("""() => {
+          window.listenerBalance = {resize: 0, media: 0};
+          for (const [target, type, key] of [[window, 'resize', 'resize'],
+                                              [MediaQueryList.prototype, 'change', 'media']]) {
+            for (const [name, delta] of [['addEventListener', 1], ['removeEventListener', -1],
+                                        ['addListener', 1], ['removeListener', -1]]) {
+              if (!target[name]) continue;
+              const fn = target[name];
+              target[name] = function(...args) {
+                const result = fn.apply(this, args);
+                if (!name.includes('Event') || args[0] === type) listenerBalance[key] += delta;
+                return result;
+              };
+            }
+          }
+        }""")
+        for _ in range(3):
+            self.loc(FIRST).click()
+            expect(self.loc(".xterm")).to_be_visible()
+            active = self.page.evaluate("listenerBalance")
+            self.assertGreater(active["resize"], 0)
+            self.assertGreater(active["media"], 0)
+            self.loc(FIRST).hover()
+            self.loc(FIRST).locator(".s-close").click()
+            expect(self.loc(".xterm")).to_have_count(0)
+        self.assertEqual(len(self.calls("StartSession")), 3)
+        self.assertEqual(len(self.calls("TermKill")), 3)
+        self.assertEqual(self.page.evaluate("listenerBalance"), {"resize": 0, "media": 0})
+
     def test_keyboard_and_menu_focus(self):
         self.start()
         row = self.loc(FIRST)

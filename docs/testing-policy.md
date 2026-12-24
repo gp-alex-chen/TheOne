@@ -47,6 +47,10 @@ go test -tags integration ./internal/provider/codex -run 'Integration$' -v -coun
 
 把 `TEMP` 和 `TMP` 指向项目内的临时目录运行 Go 测试时，将当前测试进程的 `GIT_CEILING_DIRECTORIES` 设为该临时目录。这样，非仓库夹具中的 Git 不会向上发现本项目的 `.git`，夹具自己创建的 Git 仓库仍可被识别。
 
+### 性能与长时间运行
+
+[性能模拟与生命周期记录](performance.md) 包含 Go 基准、`npm run test:perf`、Windows 隔离重启及长时间采样的运行方法和测量边界。它们按需运行，耗时和内存数据用于同机对照。普通 Chrome 回归会检查终端关闭后窗口缩放和屏幕像素比监听是否已释放。
+
 ## 3. 2026-12 本轮治理记录
 
 基线 `main/f619205` 加上当时已存在的未提交 Codex 版本门槛修复。前端测试 604 条，普通 Go 顶层 `Test` 518 个（另有 32 个标记 integration 的顶层 `Test`；包含测试夹具入口，未计子用例）。治理后为前端 577 条、普通 Go 517 个、integration 32 个，`session-controller.test.js` 从 132 条收敛为 104 条。数量变化主要来自同层合并与过时约束退休；23 条 pairing/view 测试原样迁移，不属于删除覆盖。

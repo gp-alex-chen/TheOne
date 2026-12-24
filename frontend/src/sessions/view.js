@@ -14,13 +14,15 @@ import {
 import { orderProjectGroups } from './order.js';
 import { mountReviewConnections, updateReviewConnections } from '../reviews/flow.js';
 
-function projectUsage(usageByProject, dir, identity = dirIdentity(dir)) {
-  if (!usageByProject || typeof usageByProject.get !== 'function') return undefined;
-  if (usageByProject.has(dir)) return usageByProject.get(dir);
-  for (const [projectDir, summary] of usageByProject) {
-    if (dirIdentity(projectDir) === identity) return summary;
+// Normalize paths once per render. Prefer exact paths, then the first
+// matching Windows alias, even while project requests finish out of order.
+function projectUsageLookup(usageByProject) {
+  const byIdentity = new Map();
+  for (const [dir, summary] of usageByProject || []) {
+    const identity = dirIdentity(dir);
+    if (!byIdentity.has(identity)) byIdentity.set(identity, summary);
   }
-  return undefined;
+  return (dir, identity) => usageByProject?.has(dir) ? usageByProject.get(dir) : byIdentity.get(identity);
 }
 
 function projectLabels(groups) {
@@ -116,6 +118,7 @@ export function renderSessionList({
     state.sessionNames.set(session.id, session.name);
     state.sessionProviders?.set(session.id, session.provider || 'claude');
   }
+  const projectUsage = projectUsageLookup(usageByProject);
   const { orderedGroups, labels } = groupSessionsByProject(list, { projects, favoriteProjects });
   listRoot.innerHTML = '';
   for (const { identity, dir, projectDir, items, favorite: isFavorite } of orderedGroups) {
@@ -149,7 +152,7 @@ export function renderSessionList({
     const name = el('span', 'group-name', labels.get(identity));
     name.title = startDir;
     head.dataset.favorite = String(isFavorite);
-    const summary = projectUsage(usageByProject, dir, identity);
+    const summary = projectUsage(dir, identity);
     const usageText = formatProjectUsage(summary);
     const usage = el('span', 'group-usage', usageText);
     usage.hidden = !usageText;
@@ -309,6 +312,8 @@ export function syncTruncatedSessionNames(listRoot) {
   const nodes = listRoot?.querySelectorAll?.('.s-name-text') || [];
   const states = [];
   for (const node of nodes) {
+    // Expanding a group refreshes its titles after removing fold-hidden.
+    if (node.closest?.('.fold-hidden')) continue;
     const clientHeight = node.clientHeight;
     const scrollHeight = node.scrollHeight;
     if (!Number.isFinite(clientHeight) || !Number.isFinite(scrollHeight) || clientHeight <= 0) {
@@ -331,15 +336,17 @@ export function syncTruncatedSessionNames(listRoot) {
 }
 
 export function updateProjectUsageLabels({ listRoot, usageByProject }) {
+  const projectUsage = projectUsageLookup(usageByProject);
   for (const head of listRoot.querySelectorAll('.group-head')) {
     const identity = dirIdentity(head.dataset.dir || '');
     const usage = head.querySelector?.('.group-usage');
-    const summary = projectUsage(usageByProject, head.dataset.dir || '', identity);
     if (!usage) continue;
+    const summary = projectUsage(head.dataset.dir || '', identity);
     const usageText = formatProjectUsage(summary);
-    usage.textContent = usageText;
-    usage.hidden = !usageText;
-    usage.title = formatProjectUsageTitle(summary);
+    const title = formatProjectUsageTitle(summary);
+    if (usage.textContent !== usageText) usage.textContent = usageText;
+    if (usage.hidden !== !usageText) usage.hidden = !usageText;
+    if (usage.title !== title) usage.title = title;
   }
 }
 
@@ -378,17 +385,18 @@ function renderSessionRow({
     item.setAttribute('role', 'button');
   }
   item.dataset.dir = dirIdentity(session.dir);
+  const classification = agentController.classifyAgent(session.id);
   if (shouldFoldSession({
     state,
     id: session.id,
-    dir: dirIdentity(session.dir),
-    classification: agentController.classifyAgent(session.id),
+    dir: item.dataset.dir,
+    classification,
     forceExpanded: forceVisible,
   })) {
     item.classList.add('fold-hidden');
   }
 
-  const info = sessionPresentation(state, session.id, agentController.classifyAgent(session.id));
+  const info = sessionPresentation(state, session.id, classification);
   const nameRow = el('div', 's-name');
   const badge = el('span', 'badge idle', '●');
   badge.dataset.id = session.id;

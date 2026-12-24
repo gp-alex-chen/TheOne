@@ -587,6 +587,10 @@ export function createTerminalController(deps) {
       term.registerLinkProvider(createPathLinkProvider(term, activatePath));
     }
     term.open(session.host);
+    // xterm 5.5 creates this monitor without registering its resize and DPR
+    // listeners for disposal. xterm 6 owns it and no longer exposes register().
+    const browser = term._core?._coreBrowserService;
+    if (browser?._screenDprMonitor) browser.register?.(browser._screenDprMonitor);
     hideNativeScrollbar(term);
     preserveShiftImeInput(term);
     session.term = term;

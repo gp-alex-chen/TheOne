@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -83,7 +84,7 @@ func (s *Scanner) Scan(sessionID, projectDir string) Summary {
 	files, warnings := collectJSONL(projectPath)
 	result.Warnings = append(result.Warnings, warnings...)
 	active := make(map[string]struct{}, len(files))
-	projectReports := make([]projectReport, 0, len(files))
+	projectReports := make([]Report, 0, len(files))
 	for _, path := range files {
 		active[path] = struct{}{}
 		report, ok, warning := s.reportFor(path)
@@ -93,7 +94,7 @@ func (s *Scanner) Scan(sessionID, projectDir string) Summary {
 		if !ok {
 			continue
 		}
-		projectReports = append(projectReports, projectReport{path: path, report: report})
+		projectReports = append(projectReports, report)
 	}
 	s.purgeDeleted(projectPath, active)
 
@@ -126,28 +127,25 @@ func (s *Scanner) Scan(sessionID, projectDir string) Summary {
 	return result
 }
 
-type projectReport struct {
-	path   string
-	report Report
-}
-
-func aggregateProjectReports(reports []projectReport) (Usage, int) {
-	values := make(map[string]Usage)
-	for _, item := range reports {
-		for key, current := range item.report.entries {
-			// A line-number fallback is only unique within its source file. Keep
-			// it file-scoped while allowing real IDs to deduplicate project-wide.
-			if strings.HasPrefix(key, "line:") {
-				key = item.path + "#" + key
+func aggregateProjectReports(reports []Report) (Usage, int) {
+	// Last file in sorted path order wins for shared IDs. Anonymous rows
+	// are file-local and never need an entry in the project-wide set.
+	seen := make(map[string]struct{}, len(reports))
+	var total Usage
+	count := 0
+	for _, report := range slices.Backward(reports) {
+		for key, current := range report.entries {
+			if !strings.HasPrefix(key, "line:") {
+				if _, ok := seen[key]; ok {
+					continue
+				}
+				seen[key] = struct{}{}
 			}
-			values[key] = current
+			total = add(total, current)
+			count++
 		}
 	}
-	var total Usage
-	for _, value := range values {
-		total = add(total, value)
-	}
-	return total, len(values)
+	return total, count
 }
 
 func (s *Scanner) reportFor(path string) (Report, bool, string) {
@@ -179,13 +177,14 @@ func (s *Scanner) reportFor(path string) (Report, bool, string) {
 
 func (s *Scanner) purgeDeleted(projectPath string, active map[string]struct{}) {
 	for path := range s.cache {
+		if _, ok := active[path]; ok {
+			continue
+		}
 		rel, err := filepath.Rel(projectPath, path)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			continue
 		}
-		if _, ok := active[path]; !ok {
-			delete(s.cache, path)
-		}
+		delete(s.cache, path)
 	}
 }
 

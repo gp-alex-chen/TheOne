@@ -990,3 +990,26 @@ func TestZeroValueManagerUsesDefaultCoalescingWindow(t *testing.T) {
 		}
 	})
 }
+
+// Measure batching separately from PTY reads, encoding and rendering.
+func BenchmarkOutputBatcher(b *testing.B) {
+	const size = 4 << 20
+	packet := make([]byte, 4096)
+	calls := 0
+	b.SetBytes(size)
+	for b.Loop() {
+		written := 0
+		batch := newOutputBatcher(defaultOutputBatchWindow, defaultOutputBatchMaxBytes, defaultOutputBatchMaxPending, nil, func(chunk []byte) {
+			calls++
+			written += len(chunk)
+		})
+		for range size / len(packet) {
+			batch.Write(packet)
+		}
+		batch.Close()
+		if written != size {
+			b.Fatalf("got %d bytes, want %d", written, size)
+		}
+	}
+	b.ReportMetric(float64(calls)/float64(b.N), "callbacks/op")
+}

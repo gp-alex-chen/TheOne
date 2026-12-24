@@ -33,15 +33,43 @@ func TestScannerAggregatesProjectRecursivelyAndIsolatesProjects(t *testing.T) {
 	}
 }
 
-func TestScannerDeduplicatesMessageIDsAcrossProjectFiles(t *testing.T) {
+func TestScannerProjectUsesLastDuplicateAndKeepsFileLocalRows(t *testing.T) {
 	root := t.TempDir()
-	line := assistantLine("shared-request", "", usageJSON(12, 3, 0, 0, 0, 0, 0))
-	writeSession(t, root, "project-a", "session-1", line)
-	writeSession(t, root, "project-a", filepath.Join("subagent", "child"), line)
+	for _, item := range []struct {
+		id    string
+		input int64
+	}{{"a", 1}, {filepath.Join("subagent", "child"), 3}} {
+		data := assistantLine("shared", "", usageJSON(item.input, 3, 0, 0, 0, 0, 0)) + "\n" +
+			assistantLine("", "", usageJSON(10, 0, 0, 0, 0, 0, 0))
+		writeSession(t, root, "project", item.id, data)
+	}
+	got := NewScanner(root).Scan("a", "project")
+	if got.ProjectRequestCount != 3 || got.ProjectTotal.InputTokens != 23 ||
+		got.ProjectTotal.OutputTokens != 3 || got.SessionTotal.InputTokens != 11 {
+		t.Fatalf("project must use the last shared record and both anonymous rows: %+v", got)
+	}
+}
 
-	result := NewScanner(root).Scan("session-1", "project-a")
-	if result.ProjectTotal.InputTokens != 12 || result.ProjectTotal.OutputTokens != 3 || result.ProjectRequestCount != 1 {
-		t.Fatalf("project = %+v requests=%d, want one cross-file request", result.ProjectTotal, result.ProjectRequestCount)
+func TestScannerSeesAppendToOpenSibling(t *testing.T) {
+	root := t.TempDir()
+	line := assistantLine("first", "", usageJSON(2, 0, 0, 0, 0, 0, 0))
+	writeSession(t, root, "project", "selected", line)
+	path := writeSession(t, root, "project", "sibling", line)
+	scanner := NewScanner(root)
+	if got := scanner.Scan("selected", "project"); got.ProjectTotal.InputTokens != 2 {
+		t.Fatalf("initial usage: %+v", got)
+	}
+	w, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if _, err := w.WriteString("\n" + assistantLine("second", "", usageJSON(5, 0, 0, 0, 0, 0, 0))); err != nil {
+		t.Fatal(err)
+	}
+	got := scanner.Scan("selected", "project")
+	if len(got.Warnings) != 0 || got.ProjectTotal.InputTokens != 7 || got.SessionTotal.InputTokens != 2 {
+		t.Fatalf("usage while a sibling is still open: %+v", got)
 	}
 }
 
@@ -217,7 +245,7 @@ func TestScannerConcurrentQueriesAreRaceSafe(t *testing.T) {
 	}
 }
 
-func writeSession(t *testing.T, root, project, session, content string) string {
+func writeSession(t testing.TB, root, project, session, content string) string {
 	t.Helper()
 	path := filepath.Join(root, project, session+".jsonl")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

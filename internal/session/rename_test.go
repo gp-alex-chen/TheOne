@@ -23,6 +23,9 @@ func TestNativeRenameReadsLastTitleIncludingEscapesAndLateMetadata(t *testing.T)
 	for i := 0; i < 5100; i++ {
 		transcript.WriteString(`{"type":"progress"}` + "\n")
 	}
+	// A tool result may exceed the initial scan buffer. Metadata after it
+	// must still override earlier generated and custom titles.
+	transcript.WriteString("{\"type\":\"progress\",\"data\":\"" + strings.Repeat("x", 2<<20) + "\"}\n")
 	want := `新名字 "quoted" C:\work`
 	data, _ := json.Marshal(map[string]string{"type": "custom-title", "customTitle": want})
 	transcript.Write(data)
