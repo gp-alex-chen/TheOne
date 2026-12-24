@@ -38,7 +38,7 @@ func (a *App) reserveAgentLaunch(token string, ref *provider.SessionRef, prepara
 	if ref != nil {
 		targetID, _ = provider.EncodeKey(*ref)
 	}
-	pending, err := a.beginAgentLaunchForSession(token, launchCtx, generation, targetID)
+	pending, err := a.launch.begin(token, launchCtx, generation, targetID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -60,7 +60,7 @@ func (a *App) startAntigravityPTYWithReview(token string, ref *provider.SessionR
 	if err != nil {
 		return err
 	}
-	defer a.finishAgentLaunch(token, pending)
+	defer a.launch.finish(token, pending)
 	current := func() bool {
 		return a.lifecycle.launchCurrent(pending.generation, pending.ctx)
 	}
@@ -121,7 +121,7 @@ func (a *App) startAntigravityPTYWithReview(token string, ref *provider.SessionR
 	if !current() {
 		return errors.New("终端启动已取消")
 	}
-	err = a.commitAgentLaunch(token, pending, func() error {
+	err = a.launch.commit(token, pending, func() error {
 		if err := a.checkLaunchDeletion(ref); err != nil {
 			return err
 		}
@@ -129,10 +129,6 @@ func (a *App) startAntigravityPTYWithReview(token string, ref *provider.SessionR
 	})
 	transferred = err == nil
 	return err
-}
-
-func (a *App) beginAgentLaunchForSession(token string, parent context.Context, generation uint64, targetID string) (*pendingAgentLaunch, error) {
-	return a.launch.begin(token, parent, generation, targetID)
 }
 
 func (c *launchCoordinator) begin(token string, parent context.Context, generation uint64, targetID string) (*pendingAgentLaunch, error) {
@@ -155,10 +151,6 @@ func (c *launchCoordinator) begin(token string, parent context.Context, generati
 	return pending, nil
 }
 
-func (a *App) finishAgentLaunch(token string, pending *pendingAgentLaunch) {
-	a.launch.finish(token, pending)
-}
-
 func (c *launchCoordinator) finish(token string, pending *pendingAgentLaunch) {
 	pending.cancel()
 	// Keep cleanup ordered across canceled replacements of the same token.
@@ -172,10 +164,6 @@ func (c *launchCoordinator) finish(token string, pending *pendingAgentLaunch) {
 		delete(c.pending, token)
 	}
 	close(pending.done)
-}
-
-func (a *App) commitAgentLaunch(token string, pending *pendingAgentLaunch, start func() error) error {
-	return a.launch.commit(token, pending, start)
 }
 
 func (c *launchCoordinator) commit(token string, pending *pendingAgentLaunch, start func() error) error {
@@ -246,14 +234,14 @@ func (a *App) startPreparedAgentPTY(token string, id provider.ID, command, dir s
 	case id == provider.Claude && review:
 		err = a.terms.StartUnboundWithOptions(token, command, dir, spec.Env, spec.Close)
 		if err == nil {
-			a.clearAdoptionCancellation(token)
+			a.adoptions.clearCancellation(token)
 		}
 	case spec.Close == nil && len(spec.Env) == 0:
 		err = a.startPTY(token, command, dir)
 	default:
 		err = a.terms.StartWithOptions(token, command, dir, spec.Env, spec.Close)
 		if err == nil {
-			a.clearAdoptionCancellation(token)
+			a.adoptions.clearCancellation(token)
 		}
 	}
 	if err == nil {

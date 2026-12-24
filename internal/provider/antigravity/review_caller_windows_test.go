@@ -6,12 +6,13 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/gp-alex-chen/claude-session-manager/internal/winproc"
 	"golang.org/x/sys/windows"
 )
 
 func TestWorkingReviewCallerBoundToNativeProcessAndSession(t *testing.T) {
 	pid := uint32(os.Getpid())
-	h, bin, started, err := fileProcessDetails(pid)
+	h, bin, started, err := winproc.OpenIdentity(pid)
 	if err != nil {
 		t.Fatal(err)
 	}

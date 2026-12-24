@@ -81,7 +81,7 @@ func (a *App) startAgentPTYWithReview(token string, id provider.ID, ref *provide
 	a.launch.mu.Lock()
 	defer func() {
 		a.launch.mu.Unlock()
-		a.finishAgentLaunch(token, pending)
+		a.launch.finish(token, pending)
 		// A native identity already observed during PTY startup gets the same
 		// initial confirmation opportunity as before. Neither other launches
 		// nor the state projection wait behind its external history query.
@@ -147,7 +147,7 @@ func (a *App) startAgentPTYWithReview(token string, id provider.ID, ref *provide
 	}
 	command, err := a.prepareAgentLaunchCommand(id, &spec, review)
 	if err == nil {
-		err = a.commitAgentLaunch(token, pending, func() error {
+		err = a.launch.commit(token, pending, func() error {
 			return a.startPreparedAgentPTY(token, id, command, dir, spec, review != nil)
 		})
 	}

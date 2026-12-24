@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/gp-alex-chen/claude-session-manager/internal/winproc"
 	"golang.org/x/sys/windows"
 )
 
@@ -23,7 +24,7 @@ func (p *Adapter) ReviewCaller(token string, root int, client uint32) (string, f
 		return "", nil, err
 	}
 	pid, started := snapshot.NativePID, snapshot.NativeStarted
-	h, exe, clientStart, err := fileProcessDetails(client)
+	h, exe, clientStart, err := winproc.OpenIdentity(client)
 	if err != nil {
 		return "", nil, err
 	}
@@ -31,7 +32,7 @@ func (p *Adapter) ReviewCaller(token string, root int, client uint32) (string, f
 	if !strings.EqualFold(filepath.Clean(exe), filepath.Clean(p.config.HelperExecutable)) || clientStart < started {
 		return "", nil, errors.New("审核请求未来自当前 TheOne 助手")
 	}
-	parents, err := fileProcessParents()
+	parents, err := winproc.ParentSnapshot()
 	if err != nil {
 		return "", nil, err
 	}
@@ -55,7 +56,7 @@ func (p *Adapter) ReviewCaller(token string, root int, client uint32) (string, f
 		if current.NativePID != pid || current.NativeStarted != started {
 			return errors.New("审核进程已更换")
 		}
-		h, _, created, err := fileProcessDetails(pid)
+		h, _, created, err := winproc.OpenIdentity(pid)
 		if err != nil {
 			return err
 		}

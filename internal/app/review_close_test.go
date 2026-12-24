@@ -90,7 +90,7 @@ func TestReviewAutoCloseCleanupAndExitCompleteBeforeNativeDeleteAndRestart(t *te
 
 func TestReviewAutoCloseCancelsPendingTargetAndWaitsWithoutGlobalLocks(t *testing.T) {
 	a, _, p, rec := reviewDeletionFixture(t)
-	pending, err := a.beginAgentLaunchForSession(rec.ChildID, context.Background(), 0, rec.ChildID)
+	pending, err := a.launch.begin(rec.ChildID, context.Background(), 0, rec.ChildID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,10 +113,10 @@ func TestReviewAutoCloseCancelsPendingTargetAndWaitsWithoutGlobalLocks(t *testin
 	case <-time.After(5 * time.Second):
 		t.Fatal("close wait held a global lock")
 	}
-	if err := a.commitAgentLaunch(rec.ChildID, pending, func() error { t.Error("late canceled preparation committed"); return nil }); err == nil {
+	if err := a.launch.commit(rec.ChildID, pending, func() error { t.Error("late canceled preparation committed"); return nil }); err == nil {
 		t.Fatal("canceled preparation accepted")
 	}
-	a.finishAgentLaunch(rec.ChildID, pending)
+	a.launch.finish(rec.ChildID, pending)
 	result := <-finished
 	if result.Stage != "deleted" || p.calls != 1 {
 		t.Fatal(result, p.calls)

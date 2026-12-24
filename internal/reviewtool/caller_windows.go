@@ -6,52 +6,17 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
-	"unsafe"
 
+	"github.com/gp-alex-chen/claude-session-manager/internal/winproc"
 	"golang.org/x/sys/windows"
 )
 
-func processParents() (map[uint32]uint32, error) {
-	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer windows.CloseHandle(snapshot)
-	parents := map[uint32]uint32{}
-	entry := windows.ProcessEntry32{}
-	entry.Size = uint32(unsafe.Sizeof(entry))
-	if err = windows.Process32First(snapshot, &entry); err != nil {
-		return nil, err
-	}
-	for {
-		parents[entry.ProcessID] = entry.ParentProcessID
-		err = windows.Process32Next(snapshot, &entry)
-		if errors.Is(err, windows.ERROR_NO_MORE_FILES) {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return parents, nil
-}
-
 func processImageAndStart(pid uint32) (string, uint64, error) {
-	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, pid)
-	if err != nil {
-		return "", 0, err
+	h, path, created, err := winproc.OpenIdentity(pid)
+	if err == nil {
+		windows.CloseHandle(h)
 	}
-	defer windows.CloseHandle(h)
-	var created, exited, kernel, user windows.Filetime
-	if err = windows.GetProcessTimes(h, &created, &exited, &kernel, &user); err != nil {
-		return "", 0, err
-	}
-	var buf [32768]uint16
-	n := uint32(len(buf))
-	if err = windows.QueryFullProcessImageName(h, 0, &buf[0], &n); err != nil {
-		return "", 0, err
-	}
-	return windows.UTF16ToString(buf[:n]), uint64(created.HighDateTime)<<32 | uint64(created.LowDateTime), nil
+	return path, created, err
 }
 
 // VerifyClientProcess ensures the named-pipe caller is the exact TheOne helper
@@ -71,7 +36,7 @@ func VerifyClientProcess(rootPID int, clientPID uint32, expectedExe string) erro
 	if !strings.EqualFold(filepath.Clean(clientExe), filepath.Clean(expectedExe)) || clientStart < rootStart {
 		return errors.New("审核请求未来自当前 TheOne 助手")
 	}
-	parents, err := processParents()
+	parents, err := winproc.ParentSnapshot()
 	if err != nil {
 		return err
 	}

@@ -484,7 +484,7 @@ func TestAntigravityQueuedReplacementsRemainCancellableAndDoNotAffectOtherTokens
 		a.lifecycle.mu.Lock()
 		gen := a.lifecycle.id
 		a.lifecycle.mu.Unlock()
-		pending, err := a.beginAgentLaunchForSession(token, context.Background(), gen, "")
+		pending, err := a.launch.begin(token, context.Background(), gen, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -502,21 +502,21 @@ func TestAntigravityQueuedReplacementsRemainCancellableAndDoNotAffectOtherTokens
 	started := 0
 	start := func() error { started++; return nil }
 	independent := begin("other-token")
-	if err := a.commitAgentLaunch("other-token", independent, start); err != nil {
+	if err := a.launch.commit("other-token", independent, start); err != nil {
 		t.Fatal("unrelated token blocked", err)
 	}
-	a.finishAgentLaunch("other-token", independent)
-	a.finishAgentLaunch("same-token", old)
-	a.finishAgentLaunch("same-token", queued)
-	if err := a.commitAgentLaunch("same-token", latest, start); err == nil {
+	a.launch.finish("other-token", independent)
+	a.launch.finish("same-token", old)
+	a.launch.finish("same-token", queued)
+	if err := a.launch.commit("same-token", latest, start); err == nil {
 		t.Fatal("closed queued request started a terminal")
 	}
-	a.finishAgentLaunch("same-token", latest)
+	a.launch.finish("same-token", latest)
 	reopened := begin("same-token")
-	if err := a.commitAgentLaunch("same-token", reopened, start); err != nil {
+	if err := a.launch.commit("same-token", reopened, start); err != nil {
 		t.Fatal("cleanup prevented a fresh reopen", err)
 	}
-	a.finishAgentLaunch("same-token", reopened)
+	a.launch.finish("same-token", reopened)
 	if started != 2 {
 		t.Fatal("unexpected terminal registration count", started)
 	}

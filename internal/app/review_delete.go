@@ -339,7 +339,7 @@ func (a *App) closeReviewTerminals(ctx context.Context, rec state.ReviewSession,
 			continue
 		}
 		if finish != nil {
-			a.cancelPendingAdoption(token)
+			a.adoptions.cancel(token)
 			a.revokeSessionRestore(token)
 			tickets = append(tickets, finish)
 		}

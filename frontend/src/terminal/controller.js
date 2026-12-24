@@ -593,9 +593,7 @@ export function createTerminalController(deps) {
     session.fit = fit;
     if (!session.visible) term.resize(120, 32);
 
-    term.onData((data) => {
-      if (!session.exited) writeTerm(session, data);
-    });
+    term.onData(data => writeTerm(session, data));
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== 'keydown') return true;
       if (onShortcut?.(event) === true) return false;
@@ -1032,12 +1030,10 @@ export function createTerminalController(deps) {
     commitLaunch,
     consumeEarlyExit,
     disposeSession,
-    fitAndSync,
     getFontSize,
     handleData,
     handleExit,
     isLaunchActive,
-    makeTerminal,
     mountSession,
     notifyCommittedExit,
     openTab,
@@ -1048,6 +1044,5 @@ export function createTerminalController(deps) {
     resizeVisible,
     setResizeHold,
     unmountSession,
-    writeTerm,
   };
 }

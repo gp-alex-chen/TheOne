@@ -41,7 +41,7 @@ func TestFileProcessGuardRejectsExitCreationAndForeignRoot(t *testing.T) {
 		t.Fatal("child handshake failed")
 	}
 	pid := uint32(command.Process.Pid)
-	handle, bin, created, err := fileProcessDetails(pid)
+	handle, bin, created, err := winproc.OpenIdentity(pid)
 	if err != nil {
 		t.Fatal(err)
 	}

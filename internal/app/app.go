@@ -447,13 +447,13 @@ func (a *App) startPTY(token, cmdLine, dir string) error {
 	if a.launch.startPTYFn != nil {
 		err := a.launch.startPTYFn(token, cmdLine, dir)
 		if err == nil {
-			a.clearAdoptionCancellation(token)
+			a.adoptions.clearCancellation(token)
 		}
 		return err
 	}
 	err := a.terms.Start(token, cmdLine, dir)
 	if err == nil {
-		a.clearAdoptionCancellation(token)
+		a.adoptions.clearCancellation(token)
 	}
 	return err
 }
@@ -465,7 +465,7 @@ func (a *App) TermWrite(token, b64 string) {
 }
 func (a *App) TermResize(token string, cols, rows int) { a.terms.Resize(token, cols, rows) }
 func (a *App) TermKill(token string) {
-	a.cancelPendingAdoption(token)
+	a.adoptions.cancel(token)
 	a.killAgentRuntime(token)
 	a.invalidateReviewWatchesForToken(token)
 	a.review.signalWatch()

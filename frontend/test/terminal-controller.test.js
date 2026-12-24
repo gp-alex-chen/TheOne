@@ -536,7 +536,7 @@ test('applyFontSize updates active and hidden terminals while new terminals inhe
   const fixture = createFixture();
   const active = openAndActivate(fixture, 'active');
   const hidden = fixture.controller.openTab('hidden', 'hidden');
-  fixture.controller.makeTerminal(hidden);
+  fixture.controller.handleData(hidden.token, bytesToB64(new Uint8Array([65])));
   const activeFits = active.fit.fitCalls;
   const hiddenFits = hidden.fit.fitCalls;
   const resizeCount = fixture.resizes.length;
@@ -558,7 +558,7 @@ test('applyFontSize updates active and hidden terminals while new terminals inhe
   assert.deepEqual(fixture.resizes.at(-1), { token: 'active', cols: 80, rows: 24 });
 
   const future = fixture.controller.openTab('future', 'future');
-  fixture.controller.makeTerminal(future);
+  fixture.controller.handleData(future.token, bytesToB64(new Uint8Array([65])));
   assert.equal(future.term.options.fontSize, 18);
   assert.match(fixture.statuses.at(-1).message, /18px/);
 });
@@ -598,7 +598,7 @@ test('scheduled font fit ignores stale sessions after switching or closing', () 
   const switched = createFixture();
   const first = openAndActivate(switched, 'first');
   const second = switched.controller.openTab('second', 'second');
-  switched.controller.makeTerminal(second);
+  switched.controller.handleData(second.token, bytesToB64(new Uint8Array([65])));
   switched.controller.applyFontSize(18, false);
   const firstFits = first.fit.fitCalls;
   switched.controller.unmountSession('first');
@@ -623,6 +623,16 @@ test('scheduled font fit ignores stale sessions after switching or closing', () 
   closed.controller.closeTab('closing');
   assert.doesNotThrow(() => closed.flushFrame());
   assert.equal(session.fit.fitCalls, fits);
+});
+
+test('input from a disposed terminal cannot write into a reopened token', () => {
+  const fixture = createFixture();
+  const retired = openAndActivate(fixture, 'same').term;
+  fixture.controller.disposeSession('same');
+  const current = openAndActivate(fixture, 'same').term;
+  retired.emitData('late');
+  current.emitData('current');
+  assert.deepEqual(fixture.writes.map(({b64}) => new TextDecoder().decode(b64ToBytes(b64))), ['current']);
 });
 
 test('terminal input preserves UTF-8 and shortcut semantics', async () => {
@@ -1323,25 +1333,27 @@ test('exited terminal blocks Ctrl+Enter, paste, onData, and TermResize while kee
   });
 
   const session = controller.openTab('claude-1', 'Claude');
-  controller.activate('claude-1');
-  resizes.length = 0;
+  controller.mountSession('claude-1', new FakeHost(), {fit: false});
+  controller.focusSession('claude-1', {resize: false});
+  assert.deepEqual(resizes, []);
 
   controller.handleExit('claude-1', { code: 42, hasCode: true });
   assert.equal(session.exited, true);
 
-  // Ordinary input, Ctrl+Enter, Ctrl+V, Shift+Insert, and stale writeTerm must all be ignored.
+  // Ordinary input, Ctrl+Enter, Ctrl+V and Shift+Insert must all be ignored.
   session.term.emitData('hello');
   session.term.keyHandler({ type: 'keydown', ctrlKey: true, key: 'Enter', preventDefault() {} });
   session.term.keyHandler({ type: 'keydown', ctrlKey: true, key: 'v', preventDefault() {} });
   session.term.keyHandler({ type: 'keydown', shiftKey: true, key: 'Insert', preventDefault() {} });
-  controller.writeTerm(session, 'direct');
   await new Promise((resolve) => setTimeout(resolve, 0));
 
   assert.deepEqual(writes, []);
   assert.equal(clipboardReads, 0, 'exited terminal must not read clipboard on paste shortcut');
 
   // Local fit after exit must not emit TermResize to the backend.
-  controller.fitAndSync(session);
+  const fits = session.fit.fitCalls;
+  controller.resizeVisible(['claude-1']);
+  assert.equal(session.fit.fitCalls, fits + 1);
   assert.deepEqual(resizes, []);
 
   // Copy shortcut still copies selected crash output.

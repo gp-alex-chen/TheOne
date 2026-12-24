@@ -132,11 +132,11 @@ func (a *App) AdoptSession(runtimeToken, sessionID string) error {
 	if a.terms == nil {
 		return errors.New("terminal manager is unavailable")
 	}
-	pending, err := a.registerPendingAdoption(runtimeToken, sessionID)
+	pending, err := a.adoptions.register(runtimeToken, sessionID)
 	if err != nil {
 		return err
 	}
-	defer a.unregisterPendingAdoption(runtimeToken, sessionID)
+	defer a.adoptions.unregister(runtimeToken, sessionID)
 	if err := a.terms.BindIdentity(runtimeToken, sessionID, false); err != nil {
 		return err
 	}
@@ -148,25 +148,6 @@ func (a *App) AdoptSession(runtimeToken, sessionID string) error {
 		return errors.New("adoption was cancelled")
 	}
 	return nil
-}
-
-func (a *App) registerPendingAdoption(runtimeToken, sessionID string) (*pendingAdoption, error) {
-	return a.adoptions.registerPendingAdoption(runtimeToken, sessionID)
-}
-func (a *App) unregisterPendingAdoption(runtimeToken, sessionID string) {
-	a.adoptions.unregisterPendingAdoption(runtimeToken, sessionID)
-}
-func (a *App) cancelPendingAdoption(runtimeToken string) {
-	a.adoptions.cancelPendingAdoption(runtimeToken)
-}
-func (a *App) clearAdoptionCancellation(runtimeToken string) {
-	a.adoptions.clearAdoptionCancellation(runtimeToken)
-}
-func (a *App) pendingAdoptionIDsLocked() []string {
-	return a.adoptions.pendingAdoptionIDsLocked()
-}
-func (a *App) cancelledAdoptionTokensLocked() []string {
-	return a.adoptions.cancelledAdoptionTokensLocked()
 }
 
 func (a *App) LoadPreferences() (map[string]string, error) {

@@ -126,7 +126,7 @@ test('native receipt polling replaces the initial AG pending status',async()=>{
   let stage='submitted';
   const f=fixture({SendFileInstruction:async id=>({id,stage,message:'接收待核验'}),ListFileInstructions:async()=>[{id:'task-1',stage,message:stage==='accepted'?'目标 AG 已接收':'接收待核验'}]});
   await f.controller.open({id:'antigravity:one',provider:'antigravity',name:'AG'});await f.q('#file-instruction-choose').click();await f.q('#file-instruction-send').click();
-  assert.equal(f.q('#file-instruction-message').textContent,'接收待核验');stage='accepted';await f.controller.refreshStatus();
+  assert.equal(f.q('#file-instruction-message').textContent,'接收待核验');stage='accepted';await f.fireTimer();
   assert.equal(f.q('#file-instruction-message').textContent,'目标 AG 已接收');f.controller.stop();
 });
 

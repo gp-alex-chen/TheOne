@@ -202,8 +202,8 @@ func (a *App) finishTerminals(refs map[string]string, generation uint64, updatin
 	a.adoptions.mu.Lock()
 	defer a.adoptions.mu.Unlock()
 	options := terminal.CloseAllOptions{
-		Pending:       append(carry, a.pendingAdoptionIDsLocked()...),
-		Forget:        a.cancelledAdoptionTokensLocked(),
+		Pending:       append(carry, a.adoptions.pendingIDsLocked()...),
+		Forget:        a.adoptions.cancelledTokensLocked(),
 		ExtraBindings: filterAntigravityExitBindings(refs),
 		SaveFirst:     updating,
 	}

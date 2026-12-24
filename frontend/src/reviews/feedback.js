@@ -419,5 +419,5 @@ export function createReviewFeedbackController({
   function refreshParentStatus() {
     if (target && overlay && !overlay.hidden) update();
   }
-  return {open, close, stop, refreshStatus: () => poller.trigger(), observeDeliveryChanged, isOpenFor, refreshParentStatus};
+  return {open, close, stop, observeDeliveryChanged, isOpenFor, refreshParentStatus};
 }

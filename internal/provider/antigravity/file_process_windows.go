@@ -5,53 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unsafe"
 
+	"github.com/gp-alex-chen/claude-session-manager/internal/winproc"
 	"golang.org/x/sys/windows"
 )
-
-func fileProcessParents() (map[uint32]uint32, error) {
-	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer windows.CloseHandle(snapshot)
-	parents := map[uint32]uint32{}
-	entry := windows.ProcessEntry32{}
-	entry.Size = uint32(unsafe.Sizeof(entry))
-	if err = windows.Process32First(snapshot, &entry); err != nil {
-		return nil, err
-	}
-	for {
-		parents[entry.ProcessID] = entry.ParentProcessID
-		err = windows.Process32Next(snapshot, &entry)
-		if errors.Is(err, windows.ERROR_NO_MORE_FILES) {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	return parents, nil
-}
-
-func fileProcessDetails(pid uint32) (windows.Handle, string, uint64, error) {
-	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, pid)
-	if err != nil {
-		return 0, "", 0, err
-	}
-	fail := func(e error) (windows.Handle, string, uint64, error) { windows.CloseHandle(h); return 0, "", 0, e }
-	var created, exited, kernel, user windows.Filetime
-	if err = windows.GetProcessTimes(h, &created, &exited, &kernel, &user); err != nil {
-		return fail(err)
-	}
-	var path [32768]uint16
-	n := uint32(len(path))
-	if err = windows.QueryFullProcessImageName(h, 0, &path[0], &n); err != nil {
-		return fail(err)
-	}
-	return h, windows.UTF16ToString(path[:n]), uint64(created.HighDateTime)<<32 | uint64(created.LowDateTime), nil
-}
 
 // The helper observes the AG ancestor that invoked this status command. The
 // stdin payload cannot supply its own process proof.
@@ -60,7 +17,7 @@ func observeFileProcess() (uint32, uint64) {
 	if !filepath.IsAbs(expected) {
 		return 0, 0
 	}
-	parents, err := fileProcessParents()
+	parents, err := winproc.ParentSnapshot()
 	if err != nil {
 		return 0, 0
 	}
@@ -70,7 +27,7 @@ func observeFileProcess() (uint32, uint64) {
 		if pid == 0 {
 			break
 		}
-		h, path, created, err := fileProcessDetails(pid)
+		h, path, created, err := winproc.OpenIdentity(pid)
 		if err == nil {
 			windows.CloseHandle(h)
 			if strings.EqualFold(filepath.Clean(path), filepath.Clean(expected)) {
@@ -85,7 +42,7 @@ func guardFileProcess(pid uint32, created uint64, bin string, root int) (func() 
 	if pid == 0 || created == 0 || root <= 0 {
 		return nil, nil, errors.New("尚未取得 AG 原生进程，请等待状态更新")
 	}
-	parents, err := fileProcessParents()
+	parents, err := winproc.ParentSnapshot()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -101,7 +58,7 @@ func guardFileProcess(pid uint32, created uint64, bin string, root int) (func() 
 	if !belongs {
 		return nil, nil, errors.New("AG 进程不属于当前终端")
 	}
-	h, path, actual, err := fileProcessDetails(pid)
+	h, path, actual, err := winproc.OpenIdentity(pid)
 	if err != nil {
 		return nil, nil, errors.New("AG 原生进程已退出")
 	}

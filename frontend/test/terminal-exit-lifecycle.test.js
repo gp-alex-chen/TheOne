@@ -535,7 +535,7 @@ test('background abnormal exit, pane switch, and layout shrink keep temp crashes
 
   // Switch to 2-column layout: A must be pickable in pane selector AND present in sidebar with close control.
   h.paneController.setLayout('split-cols-2');
-  const pane1Selector = h.paneController.view.paneSelector('pane-1');
+  const pane1Selector = h.paneController.view.paneSurfaces()[1].selector;
   const allOptions = pane1Selector.querySelectorAll('option');
   const optionA = allOptions.find((opt) => opt.value === tokenA);
   assert.ok(optionA, 'background-crashed temp session must remain pickable in pane selector');

@@ -349,14 +349,6 @@ export function createPaneView(deps) {
     return panes.get(paneId)?.root || null;
   }
 
-  function paneSelector(paneId) {
-    return panes.get(paneId)?.selector || null;
-  }
-
-  function paneUsageSummary(paneId) {
-    return panes.get(paneId)?.usageSummary || null;
-  }
-
   function divider(axis) {
     return dividers.get(axis) || null;
   }
@@ -391,9 +383,7 @@ export function createPaneView(deps) {
     paneBody,
     paneBodies,
     paneRoot,
-    paneSelector,
     paneSurfaces,
-    paneUsageSummary,
     setDividerDragging,
     setSessionDragging,
     setSplitRatios,

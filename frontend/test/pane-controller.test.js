@@ -450,7 +450,7 @@ test('pane headers combine identity, usage, and clear without a footer, legacy s
   assert.equal(fixture.controller.view.paneRoot('pane-1').children[0].children[0].getAttribute('aria-hidden'), 'true');
   assert.equal(firstHeader.children.some((child) => child.className === 'terminal-pane-title'), false);
   assert.equal(firstHeader.children.some((child) => child.className === 'terminal-pane-state'), false);
-  assert.equal(fixture.controller.view.paneUsageSummary('pane-0').disabled, true);
+  assert.equal(fixture.controller.view.paneSurfaces()[0].usageSummary.disabled, true);
 });
 
 test('focused pane changes its border state without adding a label slot', () => {
@@ -591,15 +591,16 @@ test('choosing another visible session in a pane selector swaps both panes and k
         const targetToken = target.token;
         const sourceToken = source.token;
         const sessions = new Map(fixture.state.terminals);
-        const selector = fixture.controller.view.paneSelector(targetId);
+        const surfaces = fixture.controller.view.paneSurfaces();
+        const selector = surfaces.find(pane => pane.id === targetId).selector;
         const mountStart = fixture.mounts.length;
         selector.value = sourceToken;
         selector.dispatchEvent({ type: 'change', target: selector });
 
         assert.deepEqual(fixture.state.panes.map((pane) => pane.token), before.map((token) =>
           token === targetToken ? sourceToken : token === sourceToken ? targetToken : token), mode);
-        assert.equal(fixture.controller.view.paneSelector(targetId).value, sourceToken);
-        assert.equal(fixture.controller.view.paneSelector(sourceId).value, targetToken);
+        assert.equal(selector.value, sourceToken);
+        assert.equal(surfaces.find(pane => pane.id === sourceId).selector.value, targetToken);
         assert.equal(fixture.state.focusedPaneId, targetId);
         assert.equal(fixture.state.activeToken, sourceToken);
         assert.deepEqual(fixture.focuses.at(-1), [sourceToken, { focus: true }]);
@@ -751,7 +752,7 @@ test('clicking a pane selector updates the pane without stealing native select f
   const fixture = makeFixture();
   fixture.controller.initialize();
   fixture.controller.setLayout('split-cols-2');
-  fixture.controller.view.paneSelector('pane-0').click();
+  fixture.controller.view.paneSurfaces()[0].selector.click();
 
   assert.equal(fixture.state.focusedPaneId, 'pane-0');
   assert.deepEqual(fixture.focuses.at(-1), ['a', { focus: false }]);
@@ -768,7 +769,7 @@ test('pane picker groups by project, preserves navigation order and swaps sessio
     { token: 'a', label: 'First', dir: 'c:\\CLIENT\\api\\', provider: 'codex' },
     { token: 'closed', dir: 'D:/closed', label: 'Not running' },
   ]);
-  const selector = controller.view.paneSelector('pane-0');
+  const selector = controller.view.paneSurfaces()[0].selector;
   const [empty, ...groups] = selector.children;
   assert.equal(empty.value, '');
   assert.equal(empty.textContent, '选择运行中的会话');
@@ -786,7 +787,7 @@ test('pane picker groups by project, preserves navigation order and swaps sessio
   selector.dispatchEvent({ type: 'change' });
   assert.equal(state.layoutMode, 'split-cols-2');
   assert.equal(selector.value, '');
-  assert.equal(controller.view.paneSelector('pane-1').value, 'a');
+  assert.equal(controller.view.paneSurfaces()[1].selector.value, 'a');
 });
 
 test('shrinking layout to single keeps the focused pane session and empty split panes can collapse directly', () => {
@@ -827,7 +828,7 @@ test('the picker has only its placeholder when no session is open', () => {
   state.terminals.clear();
   controller.initialize();
   controller.setSessionOptions([]);
-  const selector = controller.view.paneSelector('pane-0');
+  const selector = controller.view.paneSurfaces()[0].selector;
   assert.deepEqual(selector.children.map(option => option.value), ['']);
 });
 
@@ -839,7 +840,7 @@ test('an exited assigned session keeps its pane label and disabled selector opti
   fixture.state.terminals.get('a').exited = true;
   fixture.controller.handleTerminalExit('a');
 
-  const selector = fixture.controller.view.paneSelector('pane-0');
+  const selector = fixture.controller.view.paneSurfaces()[0].selector;
   const group = selector.children.find(item => item.label === '未指定项目');
   const selected = group.children.find((option) => option.value === 'a');
   assert.equal(selector.value, 'a');

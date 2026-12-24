@@ -348,7 +348,7 @@ func TestShutdownPreservesAdoptionAlreadyAtAppBoundary(t *testing.T) {
 	if err := a.terms.Start("new-runtime", "cmd", "."); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.registerPendingAdoption("new-runtime", "real-session"); err != nil {
+	if _, err := a.adoptions.register("new-runtime", "real-session"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -374,10 +374,10 @@ func TestShutdownExcludesCancelledPendingAdoptionBeforeManagerEntry(t *testing.T
 	if err := a.terms.Start("new-runtime", "cmd", "."); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.registerPendingAdoption("new-runtime", "real-session"); err != nil {
+	if _, err := a.adoptions.register("new-runtime", "real-session"); err != nil {
 		t.Fatal(err)
 	}
-	a.cancelPendingAdoption("new-runtime")
+	a.adoptions.cancel("new-runtime")
 
 	a.shutdown(context.Background())
 	got, err := store.LoadOpen()
@@ -617,7 +617,7 @@ func TestUpdateShutdownPersistStartupRestore(t *testing.T) {
 	if err := a.terms.Start("restore-me", "cmd", dir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.registerPendingAdoption("new-cancelled", "cancelled"); err != nil {
+	if _, err := a.adoptions.register("new-cancelled", "cancelled"); err != nil {
 		t.Fatal(err)
 	}
 	a.TermKill("new-cancelled")

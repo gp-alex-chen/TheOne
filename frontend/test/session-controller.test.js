@@ -497,7 +497,7 @@ function pickerFixture(rows) {
     terminalRoot: new FakeNode(), statusBar: new FakeNode(), requestFrame: () => 1,
   }));
   paneController.initialize();
-  const selector = paneController.view.paneSelector('pane-0');
+  const selector = paneController.view.paneSurfaces()[0].selector;
   return { ...f, selector, choices: () => selector.children.flatMap(group => group.children.map(option => option.value)) };
 }
 

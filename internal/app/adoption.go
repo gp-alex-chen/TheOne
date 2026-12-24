@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-func (c *adoptionTracker) registerPendingAdoption(runtimeToken, sessionID string) (*pendingAdoption, error) {
+func (c *adoptionTracker) register(runtimeToken, sessionID string) (*pendingAdoption, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.pending == nil {
@@ -18,20 +18,18 @@ func (c *adoptionTracker) registerPendingAdoption(runtimeToken, sessionID string
 	if _, cancelled := c.cancelled[runtimeToken]; cancelled {
 		return nil, errors.New("adoption was cancelled")
 	}
-	if pending, ok := c.pending[runtimeToken]; ok && pending.id != sessionID {
-		return nil, errors.New("runtime token already has a different pending adoption")
-	}
 	pending := c.pending[runtimeToken]
 	if pending == nil {
 		pending = &pendingAdoption{id: sessionID}
+		c.pending[runtimeToken] = pending
+	} else if pending.id != sessionID {
+		return nil, errors.New("runtime token already has a different pending adoption")
 	}
-	pending.id = sessionID
 	pending.count++
-	c.pending[runtimeToken] = pending
 	return pending, nil
 }
 
-func (c *adoptionTracker) unregisterPendingAdoption(runtimeToken, sessionID string) {
+func (c *adoptionTracker) unregister(runtimeToken, sessionID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	pending, ok := c.pending[runtimeToken]
@@ -43,10 +41,9 @@ func (c *adoptionTracker) unregisterPendingAdoption(runtimeToken, sessionID stri
 		return
 	}
 	pending.count--
-	c.pending[runtimeToken] = pending
 }
 
-func (c *adoptionTracker) cancelPendingAdoption(runtimeToken string) {
+func (c *adoptionTracker) cancel(runtimeToken string) {
 	runtimeToken = strings.TrimSpace(runtimeToken)
 	if runtimeToken == "" {
 		return
@@ -65,13 +62,13 @@ func (c *adoptionTracker) cancelPendingAdoption(runtimeToken string) {
 	}
 }
 
-func (c *adoptionTracker) clearAdoptionCancellation(runtimeToken string) {
+func (c *adoptionTracker) clearCancellation(runtimeToken string) {
 	c.mu.Lock()
 	delete(c.cancelled, runtimeToken)
 	c.mu.Unlock()
 }
 
-func (c *adoptionTracker) pendingAdoptionIDsLocked() []string {
+func (c *adoptionTracker) pendingIDsLocked() []string {
 	ids := make([]string, 0, len(c.pending))
 	seen := make(map[string]struct{}, len(c.pending))
 	for _, pending := range c.pending {
@@ -88,7 +85,7 @@ func (c *adoptionTracker) pendingAdoptionIDsLocked() []string {
 	return ids
 }
 
-func (c *adoptionTracker) cancelledAdoptionTokensLocked() []string {
+func (c *adoptionTracker) cancelledTokensLocked() []string {
 	seen := make(map[string]struct{}, len(c.cancelled)+len(c.pending))
 	for token := range c.cancelled {
 		seen[token] = struct{}{}

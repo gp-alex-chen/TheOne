@@ -187,5 +187,5 @@ export function createFileInstructionController({state, backend, documentRef, el
     if (dismissCallback) dismissCallback(back && !attempted);
   }
   function stop() {busy = false;continuation = null;onDismiss = null;lockFile = false;close();}
-  return {open, close, stop, refreshStatus:loadHistory, observeDeliveryChanged};
+  return {open, close, stop, observeDeliveryChanged};
 }
