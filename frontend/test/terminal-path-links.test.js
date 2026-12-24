@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createDom, element } from './fixtures/dom.js';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { createPathLinkProvider } from '../src/terminal/path-links.js';
@@ -51,50 +52,22 @@ test('both rows of a soft-wrapped path link to the full path with spaces and wid
 });
 
 test('path menu ignores scroll from other panes, closes on own host or document scroll, and respects inert modals', () => {
-  const docListeners = new Map();
-  const winListeners = new Map();
+  const {documentRef, el} = createDom();
+  Object.assign(documentRef.documentElement, { clientWidth: 1200, clientHeight: 800 });
+  documentRef.defaultView = element('window');
   let removed = 0;
-  function makeNode(tag) {
-    const node = {
-      tag, className: '', textContent: '', title: '', style: {}, children: [], listeners: new Map(),
-      attributes: new Map(),
-      setAttribute(k, v) { this.attributes.set(k, v); },
-      appendChild(child) { this.children.push(child); child.parentNode = this; return child; },
-      contains(target) { return target === this || this.children.some(c => c.contains?.(target)); },
-      addEventListener(type, fn) { this.listeners.set(type, fn); },
-      getBoundingClientRect: () => ({ width: 160, height: 100 }),
-      focus() { documentRef.activeElement = this; },
-      remove() {
-        removed += 1;
-        const idx = documentRef.body.children.indexOf(this);
-        if (idx >= 0) documentRef.body.children.splice(idx, 1);
-      },
-    };
+  documentRef.createElement = tag => {
+    const node = el(tag);
+    node.getBoundingClientRect = () => ({ width: 160, height: 100 });
+    const remove = node.remove.bind(node);
+    node.remove = () => { removed++; remove(); };
     return node;
-  }
-  const documentRef = {
-    body: makeNode('body'),
-    documentElement: { clientWidth: 1200, clientHeight: 800 },
-    activeElement: null,
-    createElement: makeNode,
-    addEventListener(type, fn) {
-      if (!docListeners.has(type)) docListeners.set(type, new Set());
-      docListeners.get(type).add(fn);
-    },
-    removeEventListener(type, fn) { docListeners.get(type)?.delete(fn); },
-    defaultView: {
-      addEventListener(type, fn) {
-        if (!winListeners.has(type)) winListeners.set(type, new Set());
-        winListeners.get(type).add(fn);
-      },
-      removeEventListener(type, fn) { winListeners.get(type)?.delete(fn); },
-    },
   };
   const workspaceRoot = { inert: false };
-  const hostA = makeNode('div');
-  const hostAChild = makeNode('div');
+  const hostA = el('div');
+  const hostAChild = el('div');
   hostA.appendChild(hostAChild);
-  const hostB = makeNode('div');
+  const hostB = el('div');
   const sessionA = { visible: true, dir: 'work', host: hostA, term: { getSelection: () => '', focus() {} } };
   const menu = createPathMenu(documentRef, async () => {}, () => {}, async () => {}, workspaceRoot);
 
@@ -110,32 +83,31 @@ test('path menu ignores scroll from other panes, closes on own host or document 
   const buttons = documentRef.body.children[0].children.slice(1);
   assert.equal(documentRef.activeElement, buttons[0]);
   for (const [key, index] of [['ArrowUp', 2], ['ArrowDown', 0], ['End', 2], ['Home', 0], ['ArrowDown', 1]]) {
-    let consumed = false;
-    for (const fn of docListeners.get('keydown')) fn({key, preventDefault() { consumed = true; }});
-    assert.equal(consumed, true, key);
+    assert.equal(documentRef.dispatch('keydown', {key}).defaultPrevented, true, key);
     assert.equal(documentRef.activeElement, buttons[index], key);
   }
 
   // Scroll inside another pane must NOT dismiss path menu.
-  for (const fn of docListeners.get('scroll') || []) fn({ target: hostB });
+  documentRef.dispatch('scroll', { target: hostB });
   assert.equal(documentRef.body.children.length, 1);
 
   // Keydown when activeElement moved outside the menu (e.g. into a modal) must not steal End/Home/Escape.
-  const externalInput = makeNode('input');
+  const externalInput = el('input');
   documentRef.activeElement = externalInput;
-  let prevented = false;
-  for (const fn of docListeners.get('keydown') || []) fn({ key: 'End', preventDefault() { prevented = true; } });
-  assert.equal(prevented, false);
+  assert.equal(documentRef.dispatch('keydown', {key: 'End'}).defaultPrevented, false);
   assert.equal(documentRef.activeElement, externalInput);
 
   // Scroll inside source terminal host dismisses the menu cleanly.
-  for (const fn of docListeners.get('scroll') || []) fn({ target: hostAChild });
+  documentRef.dispatch('scroll', { target: hostAChild });
   assert.equal(documentRef.body.children.length, 0);
   assert.equal(removed, 1);
 
   // Reopen and verify document scroll also dismisses it.
   menu.show(sessionA, { button: 0, clientX: 40, clientY: 50 }, 'src/main.go');
   assert.equal(documentRef.body.children.length, 1);
-  for (const fn of docListeners.get('scroll') || []) fn({ target: documentRef });
+  documentRef.dispatch('scroll', { target: documentRef });
   assert.equal(documentRef.body.children.length, 0);
+  assert.equal(removed, 2);
+  assert.equal(documentRef.listeners.size, 0);
+  assert.equal(documentRef.defaultView.listeners.size, 0);
 });

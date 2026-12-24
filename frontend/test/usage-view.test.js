@@ -1,39 +1,13 @@
 import test from 'node:test';
+import { element } from './fixtures/dom.js';
 import assert from 'node:assert/strict';
 
 import { createUsageView } from '../src/usage/view.js';
 
-class Node {
-  constructor() {
-    this.children = [];
-    this.listeners = new Map();
-    this.attributes = new Map();
-    this.hidden = false;
-    this.disabled = false;
-    this.className = '';
-    this.textContent = '';
-    this.id = '';
-  }
-
-  createElement() { return new Node(); }
-  appendChild(child) { this.children.push(child); return child; }
-  replaceChildren(...children) { this.children = children; }
-  addEventListener(name, callback) { this.listeners.set(name, callback); }
-  removeEventListener(name, callback) {
-    if (this.listeners.get(name) === callback) this.listeners.delete(name);
-  }
-  setAttribute(name, value) { this.attributes.set(name, String(value)); }
-  getAttribute(name) { return this.attributes.get(name); }
-  contains(target) {
-    return this.children.includes(target) || this.children.some((child) => child.contains?.(target));
-  }
-  dispatch(name, event = {}) { return this.listeners.get(name)?.({ target: this, ...event }); }
-}
-
 function makeSurface(id) {
-  const summary = new Node();
+  const summary = element();
   summary.className = 'terminal-pane-usage-summary';
-  const details = new Node();
+  const details = element();
   details.className = 'terminal-pane-usage-details';
   details.id = `terminal-pane-usage-details-${id}`;
   details.setAttribute('aria-hidden', 'true');
@@ -41,9 +15,9 @@ function makeSurface(id) {
 }
 
 function makeFixture(ids = ['pane-0']) {
-  const documentRef = new Node();
-  const windowRef = new Node();
-  documentRef.createElement = () => new Node();
+  const documentRef = element();
+  const windowRef = element();
+  documentRef.createElement = element;
   const surfaces = ids.map(makeSurface);
   const view = createUsageView({ surfaces, documentRef, windowRef });
   return { documentRef, windowRef, surfaces, view };
@@ -234,7 +208,7 @@ test('empty panes disable usage details and external clicks close the popover', 
     usageByToken: new Map([['a', { summary: complete, loading: false, waiting: false, stale: false, error: null }]]),
   });
   fixture.surfaces[0].usageSummary.dispatch('click');
-  fixture.documentRef.dispatch('click', { target: new Node() });
+  fixture.documentRef.dispatch('click', { target: element() });
   assert.equal(fixture.surfaces[0].usageDetails.hidden, true);
 });
 

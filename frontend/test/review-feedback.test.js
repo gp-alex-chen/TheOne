@@ -1,25 +1,14 @@
 import test from 'node:test';
+import { createDom } from './fixtures/dom.js';
 import assert from 'node:assert/strict';
 import {createReviewFeedbackController} from '../src/reviews/feedback.js';
 import {createFileInstructionController} from '../src/sessions/file-instructions.js';
 
 function fixture(overrides = {}, options = {}) {
-  let documentRef;
-  let timeoutID = 0;const timeouts = new Map();
-  class Node {
-    constructor(tag, cls = '', text = '') {Object.assign(this,{tag,className:cls,textContent:text,children:[],value:'',dataset:{},listeners:new Map(),hidden:false});}
-    set innerHTML(value) {this.children = [];}
-    append(...nodes) {this.children.push(...nodes);}
-    appendChild(node) {this.children.push(node);return node;}
-    setAttribute() {}
-    addEventListener(type, fn) {this.listeners.set(type,fn);}
-    click() {return this.listeners.get('click')?.({target:this});}
-    focus() {if (this.disabled) return; documentRef.activeElement=this;}
-    querySelectorAll(selector) {const nodes=this.children.flatMap(node=>[node,...node.querySelectorAll('*')]);return nodes.filter(node=>selector.split(',').some(value=>{const s=value.trim();return s==='*'||s.startsWith('#')&&node.id===s.slice(1)||s.startsWith('.')&&node.className.split(' ').includes(s.slice(1))||node.tag===s;}));}
-    querySelector(selector) {return this.querySelectorAll(selector)[0];}
-  }
-  documentRef={body:new Node('body')};
-  const workspaceRoot=new Node('main'),saved=[],copied=[],opened=[],focused=[],statuses=[];
+  let timeoutID = 0;
+  const timeouts = new Map();
+  const {documentRef, el} = createDom();
+  const workspaceRoot=el('main'),saved=[],copied=[],opened=[],focused=[],statuses=[];
   let report={id:'report-1',body:'original audit',hash:'abcdef123456'},fileTasks=[];
   const backend={
     GetReviewFeedbackView:async id=>({review:{id,parentId:'codex:parent',parentName:'A',dir:'project'},report,reportPath:'project/.theone/reviews/'+id+'/report.md',fileTasks:[...fileTasks],canSendFile:false,capabilityNote:'no native receipt'}),
@@ -28,7 +17,7 @@ function fixture(overrides = {}, options = {}) {
     ...overrides,
   };
   const controller=createReviewFeedbackController({
-    state:options.state,backend,documentRef,workspaceRoot,el:(...args)=>new Node(...args),
+    state:options.state,backend,documentRef,workspaceRoot,el,
     setStatus:(...args)=>statuses.push(args),
     writeClipboard:options.writeClipboard ?? (async text=>{copied.push(text);return true;}),
     onOpenParent:options.onOpenParent ?? (async (parent, openOpts)=>opened.push({parent, openOpts, id: parent.id})),
@@ -89,7 +78,7 @@ test('manual sender saves feedback file and copies instruction without opening o
   await f.controller.open({reviewId:'review'});
   assert.equal(f.q('#review-feedback-send').textContent,'复制报告回传指令');
   f.q('#review-feedback-body').value='请核对要点';
-  f.q('#review-feedback-body').listeners.get('input')?.();
+  f.q('#review-feedback-body').dispatch('input');
   assert.equal(f.q('#review-feedback-send').textContent,'保存并复制回传指令');
   await f.q('#review-feedback-send').click();
   assert.equal(f.saved.length,1);assert.equal(f.opened.length,0);assert.equal(f.focused.length,0);
@@ -357,7 +346,7 @@ test('Codex rpc feedback sends directly in one step, focuses parent, and keeps d
   // Canceled send keeps modal open and preserves typed opinions.
   sendOutcome = { id: 'task-1', stage: 'canceled', message: '原会话正忙，请稍后重试' };
   f.q('#review-feedback-body').value = '先核对第一条';
-  f.q('#review-feedback-body').listeners.get('input')();
+  f.q('#review-feedback-body').dispatch('input');
   assert.equal(f.q('#review-feedback-send').textContent, '回传报告与意见');
   await f.q('#review-feedback-send').click();
   assert.equal(prepared.length, 1);
@@ -369,15 +358,13 @@ test('Codex rpc feedback sends directly in one step, focuses parent, and keeps d
 
   // Accepted send via Ctrl+Enter closes modal and focuses parent session.
   sendOutcome = { id: 'task-2', stage: 'accepted', message: 'Codex 已接收审核报告' };
-  const imeEvt = { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, isComposing: true, preventDefault() { this.prevented = true; }, stopPropagation() {} };
-  f.q('#review-feedback-body').listeners.get('keydown')(imeEvt);
-  assert.equal(imeEvt.prevented, undefined);
+  const imeEvt = f.q('#review-feedback-body').dispatch('keydown', { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, isComposing: true });
+  assert.equal(imeEvt.defaultPrevented, false);
   assert.equal(sent.length, 1);
 
-  const submitEvt = { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, preventDefault() { this.prevented = true; }, stopPropagation() {} };
-  f.q('#review-feedback-body').listeners.get('keydown')(submitEvt);
+  const submitEvt = f.q('#review-feedback-body').dispatch('keydown', { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false });
   await Promise.resolve();await Promise.resolve();await Promise.resolve();await Promise.resolve();
-  assert.equal(submitEvt.prevented, true);
+  assert.equal(submitEvt.defaultPrevented, true);
   assert.equal(sent.length, 2);
   assert.equal(f.q('#review-feedback-overlay').hidden, true);
   assert.deepEqual(f.focused, ['codex:parent']);
@@ -532,22 +519,8 @@ test('held Ctrl+Enter repeat never triggers AG confirmation send without an inde
     closedTokens: new Set(), realToNew: new Map(), newToReal: new Map(), pendingNew: [],
     agentProviders: new Map([['antigravity', { name: 'Antigravity', shortName: 'AG', fileSendMode: 'terminal_guarded' }]]),
   };
-  let documentRef;
-  class Node {
-    constructor(tag, cls = '', text = '') {Object.assign(this,{tag,className:cls,textContent:text,children:[],value:'',dataset:{},listeners:new Map(),hidden:false,disabled:false});}
-    set innerHTML(_v) {this.children = [];}
-    append(...nodes) {this.children.push(...nodes);}
-    appendChild(node) {this.children.push(node);return node;}
-    setAttribute() {}
-    addEventListener(type, fn) {this.listeners.set(type,fn);}
-    click() {return this.listeners.get('click')?.({target:this});}
-    focus() {if (this.disabled) return; documentRef.activeElement=this;}
-    querySelectorAll(selector) {const nodes=this.children.flatMap(node=>[node,...node.querySelectorAll('*')]);return nodes.filter(node=>selector.split(',').some(value=>{const s=value.trim();return s==='*'||s.startsWith('#')&&node.id===s.slice(1)||s.startsWith('.')&&node.className.split(' ').includes(s.slice(1))||node.tag===s;}));}
-    querySelector(selector) {return this.querySelectorAll(selector)[0];}
-  }
-  documentRef = { body: new Node('body') };
-  const workspaceRoot = new Node('main');
-  const el = (...args) => new Node(...args);
+  const {documentRef, el} = createDom();
+  const workspaceRoot = el('main');
   const backend = {
     GetReviewFeedbackView: async () => ({
       review: { id: 'rev', parentId: 'antigravity:parent', parentName: 'AG', parentProvider: 'antigravity', dir: 'project' },
@@ -574,7 +547,7 @@ test('held Ctrl+Enter repeat never triggers AG confirmation send without an inde
 
   await fbCtrl.open({ reviewId: 'rev' });
   const body = documentRef.body.querySelector('#review-feedback-body');
-  body.listeners.get('keydown')({ key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, repeat: false, preventDefault() {}, stopPropagation() {} });
+  body.dispatch('keydown', { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, repeat: false });
   for (let i = 0; i < 6; i++) await Promise.resolve();
   assert.equal(documentRef.body.querySelector('#file-instruction-overlay').hidden, false);
   assert.equal(documentRef.activeElement, documentRef.body.querySelector('#file-instruction-send'));
@@ -583,14 +556,13 @@ test('held Ctrl+Enter repeat never triggers AG confirmation send without an inde
 
   // Key-repeat events while user is still holding Ctrl+Enter must never confirm AG send.
   const confirmDialog = documentRef.body.querySelector('#file-instruction-overlay').children[0];
-  const repeatChord = { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, repeat: true, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
-  confirmDialog.listeners.get('keydown')(repeatChord);
-  assert.equal(repeatChord.prevented, true);
+  const repeatChord = confirmDialog.dispatch('keydown', { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, repeat: true });
+  assert.equal(repeatChord.defaultPrevented, true);
   assert.equal(prepared.length, 0);
   assert.equal(sent.length, 0);
 
   // Independent fresh Ctrl+Enter after release does confirm AG send once.
-  confirmDialog.listeners.get('keydown')({ key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, repeat: false, preventDefault() {}, stopPropagation() {} });
+  confirmDialog.dispatch('keydown', { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, repeat: false });
   for (let i = 0; i < 6; i++) await Promise.resolve();
   assert.equal(prepared.length, 1);
   assert.deepEqual(sent, [{ id: 'made-1', ready: true }]);
@@ -838,7 +810,7 @@ test('feedback intent defaults strictly to verify, supports explicit fix toggle,
   await f.controller.open({ reviewId: 'rev' });
   assert.equal(f.q('#review-feedback-send').textContent, '回传审核报告');
   f.q('#review-feedback-body').value = '仅修高优问题';
-  f.q('#review-feedback-body').listeners.get('input')();
+  f.q('#review-feedback-body').dispatch('input');
   f.q('#review-feedback-mode-fix').click();
   assert.equal(f.q('#review-feedback-send').textContent, '回传意见并请求修复');
   await f.q('#review-feedback-send').click();

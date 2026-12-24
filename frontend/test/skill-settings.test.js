@@ -1,18 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSkillSettings } from '../src/skills/settings.js';
-import { FakeNode as DOMNode } from './fixtures/dom.js';
-
-class FakeNode extends DOMNode {
-  constructor(tag, className, text) {
-    super();
-    this.tagName = tag;
-    this.className = className || '';
-    this.textContent = text || '';
-    this.title = '';
-  }
-  click() { return this.listeners.get('click')?.(); }
-}
+import { element } from './fixtures/dom.js';
 
 function findNode(root, predicate) {
   if (predicate(root)) return root;
@@ -41,7 +30,7 @@ function baseState(overrides = {}) {
 }
 
 function fixture(overrides = {}) {
-  const root = new FakeNode('section');
+  const root = element('section');
   const calls = [];
   const statuses = [];
   const copied = [];
@@ -90,7 +79,7 @@ function fixture(overrides = {}) {
 
   const view = createSkillSettings({
     backend,
-    el: (tag, cls, text) => new FakeNode(tag, cls, text),
+    el: element,
     setStatus: (...args) => statuses.push(args),
     writeClipboard: async text => { copied.push(text); },
   });
@@ -111,7 +100,7 @@ function fixture(overrides = {}) {
     confirmUninstallBtn: p => findNode(root, n => n.dataset.skillUninstallConfirm === p),
     cancelUninstallBtn: p => findNode(root, n => n.dataset.skillUninstallCancel === p),
     badge: p => findNode(root, n => n.dataset.skillStatus === p),
-    link: () => findNode(root, n => n.tagName === 'a'),
+    link: () => findNode(root, n => n.localName === 'a'),
   };
 }
 

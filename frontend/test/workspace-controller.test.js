@@ -1,33 +1,17 @@
 import test from 'node:test';
+import { element } from './fixtures/dom.js';
 import assert from 'node:assert/strict';
 import { createWorkspaceController } from '../src/workspace/controller.js';
 import { createPreferenceStorage } from '../src/settings/storage.js';
 import { createAppState } from '../src/state/app-state.js';
 
-function node() {
-  const listeners = new Map();
-  const classes = new Set();
-  const attributes = new Map();
-  const styles = new Map();
-  return { listeners, attributes, styles, hidden: false, textContent: '',
-    style: { setProperty: (key, value) => styles.set(key, value) },
-    classList: { add: (...names) => names.forEach(n => classes.add(n)),
-      remove: (...names) => names.forEach(n => classes.delete(n)),
-      toggle: (name, value) => value ? classes.add(name) : classes.delete(name) },
-    setAttribute: (key, value) => attributes.set(key, String(value)),
-    addEventListener: (name, callback) => listeners.set(name, callback),
-    removeEventListener: (name, callback) => { if (listeners.get(name) === callback) listeners.delete(name); },
-    emit: (name, values = {}) => listeners.get(name)?.({ preventDefault() {}, ...values }),
-  };
-}
-
 function fixture(storage, runtime = {}, flags) {
   const nodes = Object.fromEntries(['app','sidebar','sidebar-divider','btn-sidebar-toggle',
     'workspace-toolbar','window-controls','btn-window-minimize','btn-window-maximize','btn-window-close',
-    'workspace-project','workspace-directory','workspace-summary','status-message'].map(key=>[key,node()]));
-  const documentRef = node();
-  documentRef.defaultView = { wails: { flags } };
-  documentRef.documentElement = node();
+    'workspace-project','workspace-directory','workspace-summary','status-message'].map(key=>[key,element()]));
+  const documentRef = element('document');
+  documentRef.defaultView = Object.assign(element('window'), { wails: { flags } });
+  documentRef.documentElement = element('html');
   const state = createAppState();
   const timers = new Map();
   let resizes = 0;
@@ -51,15 +35,15 @@ test('window controls use native actions and toolbar double clicks ignore intera
     Quit: () => actions.push('quit'),
   });
   const toolbar = nodes['workspace-toolbar'];
-  nodes['btn-window-minimize'].emit('click');
-  nodes['btn-window-maximize'].emit('click');
-  toolbar.emit('dblclick', { button: 0, target: { closest: () => null } });
-  toolbar.emit('dblclick', { button: 0, target: { closest: () => nodes['btn-sidebar-toggle'] } });
-  toolbar.emit('dblclick', { button: 2, target: toolbar });
-  nodes['btn-window-close'].emit('click');
+  nodes['btn-window-minimize'].click();
+  nodes['btn-window-maximize'].click();
+  toolbar.dispatch('dblclick', { button: 0, target: { closest: () => null } });
+  toolbar.dispatch('dblclick', { button: 0, target: { closest: () => nodes['btn-sidebar-toggle'] } });
+  toolbar.dispatch('dblclick', { button: 2, target: toolbar });
+  nodes['btn-window-close'].click();
   assert.deepEqual(actions, ['minimize', 'toggle', 'toggle', 'quit']);
   controller.stop();
-  nodes['btn-window-close'].emit('click');
+  nodes['btn-window-close'].click();
   assert.equal(actions.length, 4);
   assert.equal(toolbar.listeners.size, 0);
 });
@@ -125,14 +109,14 @@ test('window toggles suspend edge detection before the native resize and recheck
     timers.delete(id);
     await run();
   }
-  button.emit('click');
+  button.click();
   assert.equal(flags.enableResize, false);
   await Promise.resolve();
   assert.equal(flags.enableResize, false, 'pending initial response cannot undo the toggle');
   await settle();
   assert.equal(flags.enableResize, true, 're-enable resizing if the native window did not maximize');
   const toolbar = nodes['workspace-toolbar'];
-  toolbar.emit('dblclick', { button: 0, target: toolbar });
+  toolbar.dispatch('dblclick', { button: 0, target: toolbar });
   assert.equal(flags.enableResize, false);
   maximized = true;
   controller.onWindowResize();
@@ -167,12 +151,12 @@ test('maximized startup guards the first edge move even if Wails enables resizin
   const { documentRef, controller } = fixture(undefined, { WindowIsMaximised: async () => maximized }, flags);
   await Promise.resolve();
   flags.enableResize = true;
-  documentRef.emit('mousemove', { clientY: 1 });
+  documentRef.dispatch('mousemove', { clientY: 1 });
   assert.equal(flags.enableResize, false);
   maximized = false;
   controller.onWindowResize();
   await Promise.resolve();
-  documentRef.emit('mousemove', { clientY: 1 });
+  documentRef.dispatch('mousemove', { clientY: 1 });
   assert.equal(flags.enableResize, true);
   controller.stop();
   assert.equal(documentRef.listeners.size, 0);
@@ -186,7 +170,7 @@ test('window buttons keep edge moves and presses out of native resize without di
   const controls = nodes['window-controls'];
   for (const event of ['mousemove', 'mousedown']) {
     let bubbles = true;
-    controls.emit(event, { clientY: 1, stopPropagation: () => { bubbles = false; } });
+    controls.dispatch(event, { clientY: 1, stopPropagation: () => { bubbles = false; } });
     assert.equal(bubbles, false, event + ' must not reach the Wails window handler');
     assert.equal(flags.resizeEdge, undefined);
     assert.equal(style.cursor, 'auto');
@@ -208,9 +192,9 @@ test('sidebar geometry survives shutdown, preference persistence and a fresh ren
   first.controller.stop();await firstStorage.flush();
   const secondStorage = createPreferenceStorage({backend});await secondStorage.initialize();
   const second = fixture(secondStorage);
-  assert.equal(second.nodes.app.styles.get('--sidebar-width'),'310px');
+  assert.equal(second.nodes.app.style.getPropertyValue('--sidebar-width'),'310px');
   assert.equal(second.nodes.sidebar.hidden,true);
-  second.nodes['btn-sidebar-toggle'].emit('click');
+  second.nodes['btn-sidebar-toggle'].click();
   assert.equal(second.nodes.sidebar.hidden,false);
   assert.equal(second.nodes['sidebar-divider'].hidden,false);
 });
@@ -220,18 +204,18 @@ test('sidebar drag clamps dimensions and persists once when the owning pointer r
   const f=fixture({getItem:()=>null,setItem:(k,v)=>writes.push([k,v])});
   const divider=f.nodes['sidebar-divider'];
   assert.equal(divider.attributes.get('aria-valuenow'),'242');
-  divider.emit('pointerdown',{button:0,pointerId:7,clientX:280});
-  f.documentRef.emit('pointermove',{pointerId:8,clientX:900});
-  assert.equal(f.nodes.app.styles.get('--sidebar-width'),'242px');
-  f.documentRef.emit('pointermove',{pointerId:7,clientX:900});
-  assert.equal(f.nodes.app.styles.get('--sidebar-width'),'360px');
+  divider.dispatch('pointerdown',{button:0,pointerId:7,clientX:280});
+  f.documentRef.dispatch('pointermove',{pointerId:8,clientX:900});
+  assert.equal(f.nodes.app.style.getPropertyValue('--sidebar-width'),'242px');
+  f.documentRef.dispatch('pointermove',{pointerId:7,clientX:900});
+  assert.equal(f.nodes.app.style.getPropertyValue('--sidebar-width'),'360px');
   assert.deepEqual(writes,[]);
-  f.documentRef.emit('pointerup',{pointerId:8});
+  f.documentRef.dispatch('pointerup',{pointerId:8});
   assert.deepEqual(writes,[]);
-  f.documentRef.emit('pointerup',{pointerId:7});
+  f.documentRef.dispatch('pointerup',{pointerId:7});
   assert.deepEqual(writes,[['sidebar-width','360']]);
   assert.equal(f.documentRef.listeners.size,0);
-  divider.emit('keydown',{key:'Home'});
+  divider.dispatch('keydown',{key:'Home'});
   assert.equal(divider.attributes.get('aria-valuenow'),'220');
   assert.ok(f.resizes>=2);
 });
@@ -255,12 +239,12 @@ test('success timeout cannot clear a later warning and stop releases timers and 
   f.controller.setStatus('Cannot save','warn');
   assert.equal(f.timers.size,0);
   assert.equal(f.nodes['status-message'].textContent,'Cannot save');
-  f.nodes['sidebar-divider'].emit('pointerdown',{pointerId:1,clientX:250});
+  f.nodes['sidebar-divider'].dispatch('pointerdown',{pointerId:1,clientX:250});
   f.controller.setStatus('Done','ok');f.controller.stop();
   assert.equal(f.documentRef.listeners.size,0);
   assert.equal(f.timers.size,0);
   assert.equal(f.nodes['btn-sidebar-toggle'].listeners.size,0);
-  f.controller.start();f.nodes['btn-sidebar-toggle'].emit('click');
+  f.controller.start();f.nodes['btn-sidebar-toggle'].click();
   assert.equal(f.nodes.sidebar.hidden,true);
 });
 
@@ -269,7 +253,7 @@ test('clicking a persistent warning status clears it immediately', () => {
   f.controller.setStatus('归档失败', 'warn');
   assert.equal(f.nodes['status-message'].textContent, '归档失败');
   assert.match(f.nodes['status-message'].title, /点击关闭/);
-  f.nodes['status-message'].emit('click');
+  f.nodes['status-message'].click();
   assert.equal(f.nodes['status-message'].textContent, '');
   assert.equal(f.nodes['status-message'].className, '');
 });
@@ -278,14 +262,14 @@ test('sidebar drag suspends terminal resize until release while collapse resizes
   const f = fixture();
   const divider = f.nodes['sidebar-divider'];
 
-  divider.emit('pointerdown', { button: 0, pointerId: 3, clientX: 250 });
+  divider.dispatch('pointerdown', { button: 0, pointerId: 3, clientX: 250 });
   assert.deepEqual(f.resizeHolds, [{ active: true, options: undefined }]);
-  f.documentRef.emit('pointermove', { pointerId: 3, clientX: 290 });
-  f.documentRef.emit('pointermove', { pointerId: 3, clientX: 320 });
-  assert.equal(f.nodes.app.styles.get('--sidebar-width'), '312px');
+  f.documentRef.dispatch('pointermove', { pointerId: 3, clientX: 290 });
+  f.documentRef.dispatch('pointermove', { pointerId: 3, clientX: 320 });
+  assert.equal(f.nodes.app.style.getPropertyValue('--sidebar-width'), '312px');
   assert.equal(f.resizeCalls.length, 0, 'pointermove must not trigger terminal resize mid-drag');
 
-  f.documentRef.emit('pointerup', { pointerId: 3 });
+  f.documentRef.dispatch('pointerup', { pointerId: 3 });
   assert.deepEqual(f.resizeHolds.at(-1), { active: false, options: { flush: false } });
   assert.deepEqual(f.resizeCalls, [undefined]);
 
@@ -293,12 +277,12 @@ test('sidebar drag suspends terminal resize until release while collapse resizes
   assert.deepEqual(f.resizeCalls, [undefined, undefined]);
   f.controller.setSidebarCollapsed(false);
 
-  divider.emit('keydown', { key: 'ArrowRight' });
+  divider.dispatch('keydown', { key: 'ArrowRight' });
   assert.deepEqual(f.resizeCalls.at(-1), { debounce: true });
 
   // Teardown during an active drag releases the hold without calling onResize.
   const countBeforeStop = f.resizeCalls.length;
-  divider.emit('pointerdown', { button: 0, pointerId: 4, clientX: 260 });
+  divider.dispatch('pointerdown', { button: 0, pointerId: 4, clientX: 260 });
   f.controller.stop();
   assert.equal(f.resizeCalls.length, countBeforeStop);
   assert.deepEqual(f.resizeHolds.at(-1), { active: false, options: { flush: false } });
@@ -307,11 +291,7 @@ test('sidebar drag suspends terminal resize until release while collapse resizes
 test('sidebar drag captures pointer and recovers cleanly on blur, lostpointercapture, buttons=0, and capture release errors', () => {
   const f = fixture();
   const divider = f.nodes['sidebar-divider'];
-  const windowListeners = new Map();
-  f.documentRef.defaultView.addEventListener = (name, cb) => windowListeners.set(name, cb);
-  f.documentRef.defaultView.removeEventListener = (name, cb) => {
-    if (windowListeners.get(name) === cb) windowListeners.delete(name);
-  };
+  const windowRef = f.documentRef.defaultView;
   const captures = [];
   const releases = [];
   let throwRelease = false;
@@ -322,36 +302,36 @@ test('sidebar drag captures pointer and recovers cleanly on blur, lostpointercap
   };
 
   // 1. Recovery via window blur when pointerup is dropped.
-  divider.emit('pointerdown', { button: 0, pointerId: 11, clientX: 250, currentTarget: divider });
+  divider.dispatch('pointerdown', { button: 0, pointerId: 11, clientX: 250, currentTarget: divider });
   assert.deepEqual(captures, [11]);
-  assert.equal(windowListeners.has('blur'), true);
-  f.documentRef.emit('pointermove', { pointerId: 11, clientX: 280, buttons: 1 });
+  assert.equal(windowRef.listeners.has('blur'), true);
+  f.documentRef.dispatch('pointermove', { pointerId: 11, clientX: 280, buttons: 1 });
   assert.equal(f.resizeCalls.length, 0);
-  windowListeners.get('blur')();
+  windowRef.dispatch('blur');
   assert.deepEqual(releases, [11]);
-  assert.equal(windowListeners.size, 0);
+  assert.equal(windowRef.listeners.size, 0);
   assert.equal(f.documentRef.listeners.size, 0);
   assert.deepEqual(f.resizeHolds.at(-1), { active: false, options: { flush: false } });
   assert.equal(f.resizeCalls.length, 1);
 
   // 2. Recovery via pointermove with buttons === 0 (wrong pointerId must be ignored).
-  divider.emit('pointerdown', { button: 0, pointerId: 12, clientX: 280, currentTarget: divider });
-  f.documentRef.emit('pointermove', { pointerId: 99, clientX: 300, buttons: 0 });
+  divider.dispatch('pointerdown', { button: 0, pointerId: 12, clientX: 280, currentTarget: divider });
+  f.documentRef.dispatch('pointermove', { pointerId: 99, clientX: 300, buttons: 0 });
   assert.equal(f.resizeCalls.length, 1, 'unrelated pointer with buttons=0 must not finish drag');
-  f.documentRef.emit('pointermove', { pointerId: 12, clientX: 300, buttons: 0 });
+  f.documentRef.dispatch('pointermove', { pointerId: 12, clientX: 300, buttons: 0 });
   assert.equal(f.resizeCalls.length, 2);
   assert.deepEqual(f.resizeHolds.at(-1), { active: false, options: { flush: false } });
 
   // 3. Recovery via lostpointercapture even when releasePointerCapture throws; repeated finish is idempotent.
   throwRelease = true;
-  divider.emit('pointerdown', { button: 0, pointerId: 13, clientX: 280, currentTarget: divider });
-  divider.emit('lostpointercapture', { pointerId: 99 });
+  divider.dispatch('pointerdown', { button: 0, pointerId: 13, clientX: 280, currentTarget: divider });
+  divider.dispatch('lostpointercapture', { pointerId: 99 });
   assert.equal(f.resizeCalls.length, 2);
-  divider.emit('lostpointercapture', { pointerId: 13 });
+  divider.dispatch('lostpointercapture', { pointerId: 13 });
   assert.equal(f.resizeCalls.length, 3);
   assert.equal(f.documentRef.listeners.size, 0);
-  assert.equal(windowListeners.size, 0);
+  assert.equal(windowRef.listeners.size, 0);
   assert.deepEqual(f.resizeHolds.at(-1), { active: false, options: { flush: false } });
-  f.documentRef.emit('pointerup', { pointerId: 13 });
+  f.documentRef.dispatch('pointerup', { pointerId: 13 });
   assert.equal(f.resizeCalls.length, 3, 'duplicate finish after lostpointercapture must be a no-op');
 });

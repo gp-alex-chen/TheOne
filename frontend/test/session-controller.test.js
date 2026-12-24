@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import { createAppState } from '../src/state/app-state.js';
 import { createPaneController } from '../src/panes/controller.js';
 import { createSessionController } from '../src/sessions/controller.js';
-import { FakeNode, session, clickProvider } from './fixtures/session-ui.js';
+import { FakeNode, element, createDom } from './fixtures/dom.js';
+import { session, clickProvider } from './fixtures/session-ui.js';
 
 function makeFixture(options = {}) {
   const state = createAppState();
@@ -29,25 +30,16 @@ function makeFixture(options = {}) {
   const archiveClose = new FakeNode();
   const workspaceRoot = new FakeNode();
   const historyNotice = new FakeNode();
-  const documentListeners = new Map();
-  const documentRef = {
-    body: new FakeNode(),
-    createElement: () => new FakeNode(),
-    addEventListener: (name, callback) => documentListeners.set(name, callback),
-    removeEventListener: (name, callback) => { if (documentListeners.get(name) === callback) documentListeners.delete(name); },
-  };
-  for (const element of [archiveSearch, archiveClose, hiddenButton]) element.focus = () => { documentRef.activeElement = element; };
+  const {documentRef} = createDom();
+  for (const node of [archiveSearch, archiveClose, hiddenButton]) node.ownerDocument = documentRef;
   archiveDialog.querySelectorAll = () => [archiveClose, archiveSearch];
-  const windowListeners = new Map();
-  const windowRef = {
+  const windowRef = Object.assign(element('window'), {
     innerWidth: 1000,
     innerHeight: 800,
     ResizeObserver: options.ResizeObserver,
     prompt: options.prompt || (() => 'Renamed'),
     confirm: options.confirm || (() => options.confirmResult ?? true),
-    addEventListener: (name, handler) => windowListeners.set(name, handler),
-    removeEventListener: (name, handler) => { if (windowListeners.get(name) === handler) windowListeners.delete(name); },
-  };
+  });
   const terminals = new Map();
   const stagedLaunches = new Map();
   state.agentProviders = new Map([['claude', { id: 'claude', name: 'Claude', hasStatus: true, hasUsage: true, newSessionRestorable: true }]]);
@@ -205,12 +197,7 @@ function makeFixture(options = {}) {
     eyeButton,
     documentRef,
     windowRef,
-    el: (tag, cls, text) => {
-      const node = new FakeNode();
-      node.className = cls;
-      node.textContent = text || '';
-      return node;
-    },
+    el: element,
     setStatus: (message, kind) => statuses.push({ message, kind }),
     onProjects: (list) => projectCalls.push(list),
     onVisibilityChange: () => { renderCount++; },
@@ -229,7 +216,7 @@ function makeFixture(options = {}) {
     nowFn: options.nowFn || (() => clock),
   });
   return {
-    state, controller, backend, terminals, statuses, intervals, cleared, listCalls, windowRef, windowListeners,
+    state, controller, backend, terminals, statuses, intervals, cleared, listCalls, windowRef,
     listRoot, addProjectButton, terminalController, projectCalls, projectAddCalls,
     chooserCalls, openCalls,
     documentRef, folderCalls,
@@ -237,7 +224,7 @@ function makeFixture(options = {}) {
     adoptionCalls,
     filterRoot, hiddenCount, hiddenButton, hiddenPanel,
     paneController,
-    searchInput, openedButton, archiveOverlay, archiveSearch, archiveClose, workspaceRoot, historyNotice, documentListeners,
+    searchInput, openedButton, archiveOverlay, archiveSearch, archiveClose, workspaceRoot, historyNotice,
     advanceHistoryClock(ms) { clock += ms; },
     get renderCount() { return renderCount; },
   };
@@ -366,7 +353,7 @@ test('project counts do not shrink with search or opened-only navigation', async
   const count = () => f.listRoot.children[0].children[0].children.find(child => child.className === 'group-count').textContent;
   assert.equal(count(), '1/2');
   f.searchInput.value = 'one';
-  f.searchInput.listeners.get('input')();
+  f.searchInput.dispatch('input');
   assert.equal(f.listRoot.children[0].children[1].children.length, 1);
   assert.equal(count(), '1/2');
   f.openedButton.click();
@@ -550,7 +537,7 @@ test('unimported history never adds project groups, archive counts, or project p
   await f.controller.initialize();
   await refreshArchive(f, false);
   assert.deepEqual(visibleIDs(f), []);
-  assert.equal(f.listRoot.children.filter(node => node.className === 'group').length, 0);
+  assert.equal(f.listRoot.children.filter(node => node.classList.contains('group')).length, 0);
   assert.match(f.listRoot.children[0].textContent, /导入文件夹/);
   assert.equal(f.hiddenCount.textContent, '');
   assert.ok(f.projectCalls.every(rows => rows.length === 0));
@@ -599,7 +586,7 @@ test('only live terminal owners remain outside imported projects and disappear a
   f.state.closedTokens.delete('current');
   f.controller.closeRealSession('current');
   assert.deepEqual(visibleIDs(f), []);
-  assert.equal(f.listRoot.children.filter(node => node.className === 'group').length, 0);
+  assert.equal(f.listRoot.children.filter(node => node.classList.contains('group')).length, 0);
 });
 
 test('folder import remains available during history loading and immediately shows an empty project', async () => {
@@ -613,7 +600,7 @@ test('folder import remains available during history loading and immediately sho
   assert.match(f.listRoot.children[0].textContent, /导入文件夹/);
   assert.ok(f.listRoot.children[0].children.some(node => node.className === 'empty-add-project'));
   await f.addProjectButton.click();
-  const groups = f.listRoot.children.filter(node => node.className === 'group');
+  const groups = f.listRoot.children.filter(node => node.classList.contains('group'));
   assert.equal(groups.length, 1);
   assert.equal(groups[0].children[0].dataset.dir, 'c:/chosen');
   assert.equal(groups[0].children[1].children.length, 0);
@@ -668,10 +655,10 @@ test('late project loading cannot repaint or replace imports from a newer startu
 });
 
 function projectMenu(f, dir) {
-  const group = f.listRoot.children.find(node => node.className === 'group'
+  const group = f.listRoot.children.find(node => node.classList.contains('group')
     && node.children[0].children[1].title === dir);
   assert.ok(group, 'project group exists');
-  group.children[0].listeners.get('contextmenu')({ clientX: 20, clientY: 30, preventDefault() {} });
+  group.children[0].dispatch('contextmenu', { clientX: 20, clientY: 30, preventDefault() {} });
   return f.documentRef.body.children.find(node => node.id === 'ctx-menu');
 }
 
@@ -727,7 +714,7 @@ test('removing a folder retains its open terminal until it closes and hides othe
   assert.deepEqual(f.terminalController.disposed, []);
   assert.equal(projectMenu(f, dir).children.some(node => node.textContent === '移除项目'), false);
   f.controller.closeRealSession('live');
-  assert.equal(f.listRoot.children.some(node => node.className === 'group'), false);
+  assert.equal(f.listRoot.children.some(node => node.classList.contains('group')), false);
 });
 
 test('failed folder removal preserves imports, favorites and the current terminal', async () => {
@@ -791,6 +778,11 @@ test('search scrolling keeps review families together and releases the old viewp
   const reads = f.queries.length, updates = picks.length;
   f.searchInput.value = 'record';
   f.searchInput.dispatchEvent({type: 'input'});
+  // The transient menu and the search window both listen on the scroll root.
+  const first = f.listRoot.querySelector('.session-item');
+  first.dispatch('contextmenu', {bubbles: true, clientX: 20, clientY: 30});
+  const menu = f.documentRef.body.querySelector('#ctx-menu');
+  assert.equal(menu.style.display, 'block');
   const observed = new Set();
   for (let y = 0; y <= 12000; y += 400) {
     f.listRoot.scrollTop = y;
@@ -805,6 +797,7 @@ test('search scrolling keeps review families together and releases the old viewp
       }
     }
   }
+  assert.equal(menu.style.display, 'none');
   assert.equal(observed.size, 120);
   assert.equal(picks.length, updates);
   assert.equal(f.queries.length, reads);
@@ -850,13 +843,13 @@ test('archive dialog searches locally, restores the original identity, and relea
   await settleAsync();
   assert.deepEqual(restored,[filterCodex.id]);
   assert.equal(f.hiddenPanel.children[0].textContent,'没有匹配的归档会话');
-  f.documentListeners.get('keydown')({key:'Tab',shiftKey:false,preventDefault(){}});
+  f.documentRef.dispatch('keydown', {key:'Tab',shiftKey:false,preventDefault(){}});
   assert.equal(f.documentRef.activeElement,f.archiveClose);
-  f.documentListeners.get('keydown')({key:'Escape',preventDefault(){}});
+  f.documentRef.dispatch('keydown', {key:'Escape',preventDefault(){}});
   assert.equal(f.archiveOverlay.hidden,true);
   assert.equal(f.workspaceRoot.inert,false);
   assert.equal(f.documentRef.activeElement,f.hiddenButton);
-  f.controller.stop();assert.equal(f.documentListeners.has('keydown'),false);
+  f.controller.stop();assert.equal(f.documentRef.listeners.has('keydown'),false);
 });
 
 test('navigation search never prevents restoring a filtered-out provider at startup', async () => {
@@ -897,21 +890,21 @@ test('brand filter trigger toggles the agent popover, updates summary, and close
   assert.equal(filterTrigger.classList.contains('is-filtered'), true);
 
   // Clicking inside the popover keeps it open; clicking outside closes it.
-  fixture.documentListeners.get('pointerdown')?.({ target: fixture.filterRoot.children[0] });
+  fixture.documentRef.dispatch('pointerdown', { target: fixture.filterRoot.children[0] });
   assert.equal(filterPopover.hidden, false);
-  fixture.documentListeners.get('pointerdown')?.({ target: fixture.listRoot });
+  fixture.documentRef.dispatch('pointerdown', { target: fixture.listRoot });
   assert.equal(filterPopover.hidden, true);
   assert.equal(filterTrigger.attributes.get('aria-expanded'), 'false');
 
   // Re-opening and pressing Escape closes the popover and restores trigger focus.
   await filterTrigger.click();
   assert.equal(filterPopover.hidden, false);
-  fixture.documentListeners.get('keydown')?.({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  fixture.documentRef.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
   assert.equal(filterPopover.hidden, true);
   assert.equal(fixture.documentRef.activeElement, filterTrigger);
 
   await filterTrigger.click();
-  fixture.windowListeners.get('blur')();
+  fixture.windowRef.dispatch('blur');
   assert.equal(filterPopover.hidden, true);
   assert.equal(filterTrigger.attributes.get('aria-expanded'), 'false');
 
@@ -920,8 +913,8 @@ test('brand filter trigger toggles the agent popover, updates summary, and close
   assert.equal(filterPopover.hidden, false);
   fixture.controller.dismissTransientMenus();
   assert.equal(filterPopover.hidden, true);
-  assert.equal(fixture.documentListeners.has('pointerdown'), false);
-  assert.equal(fixture.documentListeners.has('keydown'), false);
+  assert.equal(fixture.documentRef.listeners.has('pointerdown'), false);
+  assert.equal(fixture.documentRef.listeners.has('keydown'), false);
 });
 
 test('provider buttons default to both, persist filtering, and protect the last selection', async () => {
@@ -1849,15 +1842,10 @@ test('directory context menu calls the backend to open the project folder', asyn
   await fixture.controller.initialize();
 
   const head = fixture.listRoot.children[0].children[0];
-  const event = {
-    clientX: 12,
-    clientY: 34,
-    preventDefault() { this.prevented = true; },
-  };
-  head.listeners.get('contextmenu')(event);
+  const event = head.dispatch('contextmenu', { clientX: 12, clientY: 34 });
   const menu = fixture.documentRef.body.children.find((node) => node.id === 'ctx-menu');
 
-  assert.equal(event.prevented, true);
+  assert.equal(event.defaultPrevented, true);
   assert.equal(menu.children.length, 3);
   assert.equal(menu.children[1].textContent, '打开文件夹');
   assert.equal(menu.children[2].textContent, '移除项目');
@@ -1877,7 +1865,7 @@ test('an unimported live session directory can be favorited without importing it
   await fixture.controller.initialize();
 
   const head = fixture.listRoot.children[0].children[0];
-  head.listeners.get('contextmenu')({
+  head.dispatch('contextmenu', {
     clientX: 12,
     clientY: 34,
     preventDefault() {},
@@ -1889,7 +1877,7 @@ test('an unimported live session directory can be favorited without importing it
 
   assert.deepEqual(fixture.favoriteCalls, [[dir, true]]);
   assert.deepEqual(fixture.state.projectFavorites, [dir]);
-  const groups = fixture.listRoot.children.filter((node) => node.className === 'group');
+  const groups = fixture.listRoot.children.filter((node) => node.classList.contains('group'));
   assert.equal(groups[0].children[0].children[0].classList.contains('favorite'), true);
 });
 
@@ -1905,7 +1893,7 @@ test('failed directory favorite writes leave the group unchanged', async () => {
 
   await fixture.controller.initialize();
   const head = fixture.listRoot.children[0].children[0];
-  head.listeners.get('contextmenu')({ clientX: 12, clientY: 34, preventDefault() {} });
+  head.dispatch('contextmenu', { clientX: 12, clientY: 34, preventDefault() {} });
   const menu = fixture.documentRef.body.children.find((node) => node.id === 'ctx-menu');
 
   await menu.children[0].click();
@@ -1927,7 +1915,7 @@ test('adding a project favorite pins its group and updates the folder icon', asy
   await fixture.controller.initialize();
 
   const regularHead = fixture.listRoot.children[0].children[0];
-  regularHead.listeners.get('contextmenu')({
+  regularHead.dispatch('contextmenu', {
     clientX: 12,
     clientY: 34,
     preventDefault() { this.prevented = true; },
@@ -1939,7 +1927,7 @@ test('adding a project favorite pins its group and updates the folder icon', asy
 
   assert.deepEqual(fixture.favoriteCalls, [[regular, true]]);
   assert.deepEqual(fixture.state.projectFavorites, [regular]);
-  const groups = fixture.listRoot.children.filter((node) => node.className === 'group');
+  const groups = fixture.listRoot.children.filter((node) => node.classList.contains('group'));
   const favoriteGroup = groups[0];
   assert.equal(favoriteGroup.children[0].dataset.dir, regular.toLowerCase().replaceAll('\\', '/'));
   assert.equal(favoriteGroup.children[0].children[0].classList.contains('favorite'), true);
@@ -1957,7 +1945,7 @@ test('a favorited project offers remove favorite and restores normal ordering', 
   await fixture.controller.initialize();
 
   const favoriteHead = fixture.listRoot.children[0].children[0];
-  favoriteHead.listeners.get('contextmenu')({
+  favoriteHead.dispatch('contextmenu', {
     clientX: 12,
     clientY: 34,
     preventDefault() {},
@@ -1969,7 +1957,7 @@ test('a favorited project offers remove favorite and restores normal ordering', 
 
   assert.deepEqual(fixture.favoriteCalls, [[favorite, false]]);
   assert.deepEqual(fixture.state.projectFavorites, []);
-  const groups = fixture.listRoot.children.filter((node) => node.className === 'group');
+  const groups = fixture.listRoot.children.filter((node) => node.classList.contains('group'));
   assert.equal(groups[0].children[0].children[1].textContent, 'regular');
   assert.equal(groups[1].children[0].children[1].textContent, 'favorite');
 });
@@ -1994,7 +1982,7 @@ test('project load failure reports status but still loads sessions and open sess
 });
 
 function assertEmptyProjectGroup(fixture) {
-  const groups = fixture.listRoot.children.filter((node) => node.className === 'group');
+  const groups = fixture.listRoot.children.filter((node) => node.classList.contains('group'));
   assert.equal(groups.length, 1);
   assert.equal(groups[0].children[0].className, 'group-head');
   assert.equal(groups[0].children[1].className, 'group-body');
@@ -2034,7 +2022,7 @@ test('saved project group plus start failure leaves pending sessions empty', asy
   });
 
   await fixture.controller.initialize();
-  const groups = fixture.listRoot.children.filter((node) => node.className === 'group');
+  const groups = fixture.listRoot.children.filter((node) => node.classList.contains('group'));
   await groups[0].children[0].children.find((child) => child.className === 'plus').click();
 
   assert.deepEqual(fixture.state.pendingNew, []);
@@ -2674,15 +2662,15 @@ test('window focus reconciles stale sources and releases its listener on stop', 
   await fixture.controller.initialize();
 
   now = 1000;
-  fixture.windowListeners.get('focus')();
+  fixture.windowRef.dispatch('focus');
   assert.deepEqual(fresh, []);
   now = 10_000;
-  fixture.windowListeners.get('focus')();
+  fixture.windowRef.dispatch('focus');
   await settleAsync();
   assert.deepEqual(fresh, [['claude'], ['codex']]);
 
   fixture.controller.stop();
-  assert.equal(fixture.windowListeners.has('focus'), false);
+  assert.equal(fixture.windowRef.listeners.has('focus'), false);
 });
 
 test('history retry forces a new read only for the affected source', async () => {
@@ -2861,7 +2849,7 @@ test('non-favorited project with an opened Antigravity session ranks ahead of pr
   read:async ids=>({sessions:ids.flatMap(id=>byProvider[id]||[]),succeededProviders:ids,warnings:[]}),
  });
  await f.controller.initialize();
- const groupDirs=f.listRoot.children.filter(node=>node.className==='group').map(node=>node.children[0].dataset.dir);
+ const groupDirs=f.listRoot.children.filter(node=>node.classList.contains('group')).map(node=>node.children[0].dataset.dir);
  assert.deepEqual(groupDirs,['c:/work/fav','c:/work/agy-open','c:/work/codex-only']);
 });
 
@@ -2895,15 +2883,9 @@ test('new Claude sessions appear immediately as temporary sidebar cards and arch
 });
 
 test('context menu renders button menuitems, clamps inside viewport, supports keyboard navigation and Escape restore', async () => {
-  const docListeners = new Map();
   const f = makeFilterFixture({
     read: async (ids) => ({ sessions: [filterClaude], succeededProviders: ids, warnings: [] }),
   });
-  f.documentRef.addEventListener = (name, fn) => {
-    if (!docListeners.has(name)) docListeners.set(name, new Set());
-    docListeners.get(name).add(fn);
-  };
-  f.documentRef.removeEventListener = (name, fn) => { docListeners.get(name)?.delete(fn); };
   await f.controller.initialize();
   expandProjects(f);
   const row = f.listRoot.children[0].children[1].children[0];
@@ -2920,33 +2902,13 @@ test('context menu renders button menuitems, clamps inside viewport, supports ke
   const focusedItems = [];
   for (const item of menu.children) item.focus = () => { focusedItems.push(item.textContent); f.documentRef.activeElement = item; };
   f.documentRef.activeElement = menu.children[0];
-  for (const fn of docListeners.get('keydown') || []) fn({ key: 'ArrowDown', preventDefault() {}, stopPropagation() {} });
+  f.documentRef.dispatch('keydown', {key: 'ArrowDown'});
   assert.equal(focusedItems.at(-1), menu.children[1].textContent);
 
-  for (const fn of docListeners.get('keydown') || []) fn({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  f.documentRef.dispatch('keydown', {key: 'Escape'});
   assert.equal(menu.style.display, 'none');
   assert.equal(rowFocused, 2);
 });
-
-function enableTreeQueries(root) {
-  const all = (node) => [node, ...(node.children || []).flatMap(all)];
-  const matches = (node, selector) => selector.split(/\s+/).every((part) => {
-    const cls = part.startsWith('.') ? part.slice(1) : part;
-    return part === '.group' ? true : (node.className || '').split(/\s+/).includes(cls) || node.classList?.contains(cls);
-  });
-  const wire = (node) => {
-    node.querySelectorAll = (sel) => {
-      const target = sel.trim().split(/\s+/).at(-1);
-      const cls = target.startsWith('.') ? target.slice(1) : target;
-      const found = all(node).slice(1).filter((child) => (child.className || '').split(/\s+/).includes(cls) || child.classList?.contains(cls));
-      found.forEach(wire);
-      return found;
-    };
-    node.querySelector = (sel) => node.querySelectorAll(sel)[0] || null;
-  };
-  wire(root);
-  return root;
-}
 
 test('new Claude session inside a collapsed project stays visible until eyeGlobalOff is turned on and leaves one row after pairing', async () => {
   const f = makeFilterFixture({
@@ -2954,7 +2916,6 @@ test('new Claude session inside a collapsed project stays visible until eyeGloba
     StartNew: async () => 'new-claude-collapsed',
     read: async (ids) => ({ sessions: [filterClaude], succeededProviders: ids, warnings: [] }),
   });
-  enableTreeQueries(f.listRoot);
   await f.controller.initialize();
   const groupDir = 'work';
   f.state.collapsedDirs.add(groupDir);
@@ -2986,7 +2947,6 @@ test('new Claude session inside a collapsed project stays visible until eyeGloba
 });
 
 test('open Agent Ring rebinds to the new plus trigger on sidebar re-render and context menu obeys workspaceRoot.inert', async () => {
-  const docListeners = new Map();
   const f = makeFilterFixture({
     ListAgentProviders: async () => [
       { id: 'claude', name: 'Claude', hasHistory: true },
@@ -2994,17 +2954,11 @@ test('open Agent Ring rebinds to the new plus trigger on sidebar re-render and c
     ],
     read: async (ids) => ({ sessions: [filterClaude], succeededProviders: ids, warnings: [] }),
   });
-  enableTreeQueries(f.listRoot);
-  f.documentRef.addEventListener = (name, fn) => {
-    if (!docListeners.has(name)) docListeners.set(name, new Set());
-    docListeners.get(name).add(fn);
-  };
-  f.documentRef.removeEventListener = (name, fn) => { docListeners.get(name)?.delete(fn); };
   await f.controller.initialize();
 
   // Open Agent Ring from the first .plus button (with real currentTarget).
   const oldPlus = f.listRoot.querySelectorAll('.group-head')[0].querySelector('.plus');
-  oldPlus.listeners.get('click')({ currentTarget: oldPlus, stopPropagation() {} });
+  oldPlus.click();
   const ring = f.documentRef.body.children.find(node => node.id === 'agent-ring');
   assert.equal(ring.hidden, false);
   assert.equal(oldPlus.attributes.get('aria-expanded'), 'true');
@@ -3021,7 +2975,7 @@ test('open Agent Ring rebinds to the new plus trigger on sidebar re-render and c
   assert.equal(newPlus.attributes.get('aria-controls'), 'agent-ring');
   let newPlusFocused = 0;
   newPlus.focus = () => { newPlusFocused += 1; f.documentRef.activeElement = newPlus; };
-  ring.listeners.get('keydown')({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  ring.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
   assert.equal(ring.hidden, true);
   assert.equal(newPlusFocused, 1, 'Escape must restore focus to the replacement .plus button');
 
@@ -3038,7 +2992,7 @@ test('open Agent Ring rebinds to the new plus trigger on sidebar re-render and c
   row.dispatchEvent({type: 'contextmenu', bubbles: true, clientX: 20, clientY: 20, preventDefault() {} });
   assert.equal(menu.style.display, 'block');
   f.workspaceRoot.inert = true;
-  for (const fn of docListeners.get('keydown') || []) fn({ key: 'End', preventDefault() {}, stopPropagation() {} });
+  f.documentRef.dispatch('keydown', {key: 'End'});
   assert.equal(menu.style.display, 'none');
 });
 
@@ -3122,7 +3076,6 @@ test('open parent session keeps its closed review children visible under collaps
     { id: 'rev-1', parentId: parent.id, childId: reviewClosed.id, runtimeToken: reviewClosed.id, provider: 'codex', dir: 'work' },
     { id: 'rev-2', parentId: parent.id, childId: reviewSecond.id, runtimeToken: reviewSecond.id, provider: 'codex', dir: 'work' },
   ];
-  enableTreeQueries(f.listRoot);
   await f.controller.initialize();
 
   const rowById = (id) => f.listRoot.querySelectorAll('.session-item').find((row) => row.dataset.id === id) || null;
@@ -3309,7 +3262,7 @@ test('context menus expose continue-review on parent sessions only and keep revi
   // Parent context menu includes both 审核… and 继续已有审核…
   parentRow.dispatchEvent({type: 'contextmenu', bubbles: true, clientX: 20, clientY: 30, preventDefault() {} });
   assert.deepEqual(menu.children.map(i => i.textContent), ['审核…', '继续已有审核…', '重命名…', '归档（不再显示）']);
-  menu.children[1].listeners.get('click')({ stopPropagation() {} });
+  menu.children[1].click();
   assert.deepEqual(reviewCalls, [{ id: parent.id, opts: { mode: 'reuse' } }]);
 
   // Review child context menu omits 继续复审… and keeps feedback/delete/rename/archive.
@@ -3374,14 +3327,14 @@ test('outside left-click cancels context menu without pass-through, survives mid
   const cancelled = leftClick(rowB);
   assert.equal(menu.style.display, 'none');
   assert.equal(cancelled.pointerdown.defaultPrevented, true);
-  assert.equal(cancelled.pointerdown.propagationStopped, true);
+  assert.equal(cancelled.pointerdown.cancelBubble, true);
   assert.equal(cancelled.click.defaultPrevented, true);
-  assert.equal(cancelled.click.propagationStopped, true);
+  assert.equal(cancelled.click.cancelBubble, true);
   assert.deepEqual(startedSessions, []);
   assert.equal(pendingTimers.size, 0);
 
   const normal = leftClick(rowB);
-  assert.equal(normal.click.propagationStopped, false);
+  assert.equal(normal.click.cancelBubble, false);
   await Promise.resolve();
   assert.deepEqual(startedSessions, [sessionB.id]);
 
@@ -3406,7 +3359,7 @@ test('outside left-click cancels context menu without pass-through, survives mid
   f.controller.dismissTransientMenus();
   dispatchDom(closeButtonA, 'pointerup', { button: 0 });
   const releaseClick = dispatchDom(closeButtonA, 'click', { button: 0 });
-  assert.equal(releaseClick.propagationStopped, true);
+  assert.equal(releaseClick.cancelBubble, true);
   assert.equal(f.state.terminals.has(sessionA.id), true);
   assert.deepEqual(killedSessions, []);
   // Next independent click on × closes session A once.
@@ -3436,7 +3389,7 @@ test('outside left-click cancels context menu without pass-through, survives mid
   // 5. Right-clicking outside closes old menu and opens the new target's menu directly.
   dispatchDom(rowA, 'contextmenu', { clientX: 20, clientY: 30, button: 2 });
   const rightDown = dispatchDom(head, 'pointerdown', { button: 2 });
-  assert.equal(rightDown.propagationStopped, false);
+  assert.equal(rightDown.cancelBubble, false);
   assert.equal(menu.style.display, 'none');
   dispatchDom(head, 'contextmenu', { clientX: 40, clientY: 50, button: 2 });
   assert.equal(menu.style.display, 'block');
@@ -3479,13 +3432,13 @@ test('outside left-click cancels context menu without pass-through, survives mid
 
   dispatchDom(rowA, 'contextmenu', { clientX: 20, clientY: 30, button: 2 });
   const synthClick = dispatchDom(head, 'click', { button: 0 });
-  assert.equal(synthClick.propagationStopped, true);
+  assert.equal(synthClick.cancelBubble, true);
   assert.equal(menu.style.display, 'none');
 
   // 8. blur and stop() tear down any armed capture listeners cleanly.
   dispatchDom(rowA, 'contextmenu', { clientX: 20, clientY: 30, button: 2 });
   dispatchDom(head, 'pointerdown', { button: 0 });
-  f.windowListeners.get('blur')?.();
+  f.windowRef.dispatch('blur');
   for (const listeners of docCapture.values()) assert.equal(listeners.size, 0);
 
   dispatchDom(rowA, 'contextmenu', { clientX: 20, clientY: 30, button: 2 });

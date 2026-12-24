@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { clampProgress } from '../src/utils.js';
 import { createUpdateController } from '../src/updates/controller.js';
 
-import { FakeNode } from './fixtures/dom.js';
+import { FakeNode, element } from './fixtures/dom.js';
 
 function fixture(options = {}) {
   const calls = { check: 0, apply: 0 };
@@ -26,13 +26,7 @@ function fixture(options = {}) {
         return backend.UpdateToLatest(...args);
       },
     },
-    el: (tag, className, text) => {
-      const node = new FakeNode();
-      node.tagName = tag.toUpperCase();
-      node.className = className || '';
-      node.textContent = text ?? '';
-      return node;
-    },
+    el: element,
     setStatus: (message, kind) => statuses.push({ message, kind }),
     showToast: (message) => toasts.push(message),
     clampProgress,
@@ -86,7 +80,7 @@ function nodeText(root) {
 
 test('check no-update and reject states return to retryable idle', async () => {
   const noUpdate = fixture({ check: async () => ({ hasUpdate: false, current: 'v0.3-wails-rc2-local' }) });
-  await noUpdate.item.listeners.get('click')();
+  await noUpdate.item.click();
   assert.equal(noUpdate.controller.getSnapshot().mode, 'idle');
   assert.equal(noUpdate.calls.check, 1);
   assert.equal(noUpdate.item.disabled, false);
@@ -94,11 +88,11 @@ test('check no-update and reject states return to retryable idle', async () => {
   assert.equal(noUpdate.statuses.at(-1).message, '✅ 已是最新版本（v0.3-wails-rc2-local）');
 
   const noPrefix = fixture({ check: async () => ({ hasUpdate: false, current: '0.3-wails-rc2-local' }) });
-  await noPrefix.item.listeners.get('click')();
+  await noPrefix.item.click();
   assert.equal(noPrefix.statuses.at(-1).message, '✅ 已是最新版本（v0.3-wails-rc2-local）');
 
   const rejected = fixture({ check: async () => { throw new Error('offline'); } });
-  await rejected.item.listeners.get('click')();
+  await rejected.item.click();
   assert.equal(rejected.controller.getSnapshot().mode, 'idle');
   assert.equal(rejected.controller.getSnapshot().busy, false);
   assert.match(rejected.statuses.at(-1).message, /offline/);
@@ -300,10 +294,10 @@ test('available update leaves checking mode and action invokes UpdateToLatest', 
   const fixtureData = fixture({
     check: async () => ({ hasUpdate: true, latest: '2.0.0', current: '1.0.0' }),
   });
-  await fixtureData.item.listeners.get('click')();
+  await fixtureData.item.click();
   assert.equal(fixtureData.controller.getSnapshot().mode, 'ready');
   assert.equal(fixtureData.controller.getSnapshot().busy, false);
-  await fixtureData.item.listeners.get('click')();
+  await fixtureData.item.click();
   assert.equal(fixtureData.calls.apply, 1);
   assert.equal(fixtureData.controller.getSnapshot().mode, 'idle');
 });
@@ -352,7 +346,7 @@ test('ready information survives remount and remains actionable', async () => {
   const replacementAction = findClass(replacement, 'update-action');
   assert.match(findClass(replacement, 'update-status').textContent, /发现新版本 v2.0.0/);
   assert.equal(findClass(replacement, 'update-warning').hidden, false);
-  await replacementAction.listeners.get('click')();
+  await replacementAction.click();
   assert.equal(applied, 1);
 });
 
@@ -374,7 +368,7 @@ test('progress is clamped and download state renders a percentage', () => {
     apply: () => new Promise((resolve) => { resolveApply = resolve; }),
   });
   return fixtureData.controller.check().then(async () => {
-    const applying = fixtureData.item.listeners.get('click')();
+    const applying = fixtureData.item.click();
     fixtureData.controller.handleState('下载中');
     fixtureData.controller.handleProgress(-1);
     assert.equal(fixtureData.controller.getSnapshot().pct, 0);
@@ -422,7 +416,7 @@ test('restart phase stays applying and disabled until the process exits', async 
     apply: () => new Promise((resolve) => { resolveApply = resolve; }),
   });
   await fixtureData.controller.check();
-  const applying = fixtureData.actionButton.listeners.get('click')();
+  const applying = fixtureData.actionButton.click();
   fixtureData.controller.handleState('重启中');
   assert.equal(fixtureData.controller.getSnapshot().mode, 'applying');
   assert.equal(fixtureData.controller.getSnapshot().busy, true);
@@ -451,7 +445,7 @@ test('UpdateToLatest rejection preserves ready info for direct retry and clickab
   try {
     fixtureData.controller.start();
     await fixtureData.controller.check();
-    await fixtureData.actionButton.listeners.get('click')();
+    await fixtureData.actionButton.click();
     assert.equal(fixtureData.controller.getSnapshot().mode, 'ready');
     assert.equal(fixtureData.controller.getSnapshot().busy, false);
     assert.equal(fixtureData.controller.getSnapshot().info.latest, '2.0.0');
@@ -459,7 +453,7 @@ test('UpdateToLatest rejection preserves ready info for direct retry and clickab
     assert.equal(fixtureData.actionButton.textContent, '重试更新');
     assert.match(fixtureData.statusNode.textContent, /download failed/);
     assert.equal(noticeNode.hidden, false);
-    noticeNode.listeners.get('click')({ stopPropagation() {} });
+    noticeNode.click();
     assert.equal(noticeClicks, 1);
   } finally {
     fixtureData.controller.stop();
@@ -471,8 +465,8 @@ test('checking and applying suppress duplicate requests', async () => {
   const checking = fixture({
     check: () => new Promise((resolve) => { resolveCheck = resolve; }),
   });
-  const firstCheck = checking.item.listeners.get('click')();
-  await checking.item.listeners.get('click')();
+  const firstCheck = checking.item.click();
+  await checking.item.click();
   assert.equal(checking.calls.check, 1);
   resolveCheck({ hasUpdate: false, current: '1.0.0' });
   await firstCheck;
@@ -483,8 +477,8 @@ test('checking and applying suppress duplicate requests', async () => {
     apply: () => new Promise((resolve) => { resolveApply = resolve; }),
   });
   await applying.controller.check();
-  const firstApply = applying.item.listeners.get('click')();
-  await applying.item.listeners.get('click')();
+  const firstApply = applying.item.click();
+  await applying.item.click();
   assert.equal(applying.calls.apply, 1);
   resolveApply();
   await firstApply;

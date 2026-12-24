@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { createAppState } from '../src/state/app-state.js';
 import { createAgentController } from '../src/agents/controller.js';
 import { renderSessionList, disposeSessionList, renderHiddenSessions, syncTruncatedSessionNames, updateNavigationPresentation, updateProjectUsageLabels } from '../src/sessions/view.js';
-import { FakeNode, session } from './fixtures/session-ui.js';
+import { FakeNode, element } from './fixtures/dom.js';
+import { session } from './fixtures/session-ui.js';
 
 function renderProjectGroups(
   projects,
@@ -20,12 +21,7 @@ function renderProjectGroups(
     state: createAppState(),
     favoriteProjects,
     agentController: { classifyAgent: () => 'idle' },
-    el: (tag, className, text) => {
-      const node = new FakeNode();
-      node.className = className;
-      node.textContent = text || '';
-      return node;
-    },
+    el: element,
     onStartNew,
     onToggleGroup,
     onOpen() {},
@@ -35,19 +31,12 @@ function renderProjectGroups(
   return listRoot;
 }
 
-function iconTestElement(tag, className, text) {
-  const node = new FakeNode();
-  node.className = className;
-  node.textContent = text || '';
-  return node;
-}
-
 test('reused sidebar rows act on the latest session and release their handlers on disposal', () => {
   const listRoot = new FakeNode();
   const state = createAppState();
   const opened = [];
   const render = value => renderSessionList({
-    listRoot, list: [value], state, el: iconTestElement,
+    listRoot, list: [value], state, el: element,
     agentController: { classifyAgent: () => 'idle' },
     onOpen: row => opened.push(row),
   });
@@ -80,12 +69,7 @@ test('session rows keep their custom context menu and prevent the native menu', 
     list: [session('session-1')],
     state: createAppState(),
     agentController: { classifyAgent: () => 'idle' },
-    el: (tag, className, text) => {
-      const node = new FakeNode();
-      node.className = className;
-      node.textContent = text || '';
-      return node;
-    },
+    el: element,
     onStartNew() {},
     onToggleGroup() {},
     onOpen() {},
@@ -94,14 +78,9 @@ test('session rows keep their custom context menu and prevent the native menu', 
   });
 
   const row = listRoot.children[0].children[1].children[0];
-  const event = {
-    clientX: 12,
-    clientY: 34,
-    preventDefault() { this.prevented = true; },
-  };
-  row.dispatchEvent(Object.assign(event, {type: 'contextmenu', bubbles: true}));
+  const event = row.dispatch('contextmenu', { clientX: 12, clientY: 34, bubbles: true });
 
-  assert.equal(event.prevented, true);
+  assert.equal(event.defaultPrevented, true);
   assert.deepEqual(opened, {
     x: 12,
     y: 34,
@@ -117,12 +96,7 @@ test('directory group heads open the custom context menu for their folder', () =
     list: [session('session-1', 'C:\\work\\project')],
     state: createAppState(),
     agentController: { classifyAgent: () => 'idle' },
-    el: (tag, className, text) => {
-      const node = new FakeNode();
-      node.className = className;
-      node.textContent = text || '';
-      return node;
-    },
+    el: element,
     onStartNew() {},
     onToggleGroup() {},
     onOpen() {},
@@ -131,14 +105,9 @@ test('directory group heads open the custom context menu for their folder', () =
   });
 
   const head = listRoot.children[0].children[0];
-  const event = {
-    clientX: 12,
-    clientY: 34,
-    preventDefault() { this.prevented = true; },
-  };
-  head.listeners.get('contextmenu')(event);
+  const event = head.dispatch('contextmenu', { clientX: 12, clientY: 34 });
 
-  assert.equal(event.prevented, true);
+  assert.equal(event.defaultPrevented, true);
   assert.deepEqual(opened, {
     x: 12,
     y: 34,
@@ -159,12 +128,7 @@ test('group heads show a stateful folder icon and an icon-only new-session butto
       project_found: true,
       project_total: { input_tokens: 1000, output_tokens: 20 },
     }]]),
-    el: (tag, className, text) => {
-      const node = new FakeNode();
-      node.className = className;
-      node.textContent = text || '';
-      return node;
-    },
+    el: element,
     onStartNew() {},
     onToggleGroup() {},
     onOpen() {},
@@ -234,12 +198,7 @@ test('collapsed group renders the closed folder variant', () => {
     list: [session('session-1', 'work')],
     state,
     agentController: { classifyAgent: () => 'idle' },
-    el: (tag, className, text) => {
-      const node = new FakeNode();
-      node.className = className;
-      node.textContent = text || '';
-      return node;
-    },
+    el: element,
     onStartNew() {},
     onToggleGroup() {},
     onOpen() {},
@@ -336,7 +295,7 @@ test('session rows combine provider and status on the left without a duplicate r
     listRoot,
     list: [session('claude'), { ...session('codex'), provider: 'codex', temporary: true },
       { ...session('future'), provider: 'future' }],
-    state, agentController: { classifyAgent: () => 'idle' }, el: iconTestElement,
+    state, agentController: { classifyAgent: () => 'idle' }, el: element,
     onStartNew() {}, onToggleGroup() {}, onOpen() {}, onClose() {}, onContextMenu() {},
   });
   const rows = listRoot.children[0].children[1].children;
@@ -373,7 +332,7 @@ test('sidebar shows and clears Antigravity background tasks in the right indicat
   const agentController = { classifyAgent: () => 'open' };
   renderSessionList({
     listRoot, list: [{ ...session(id), provider: 'antigravity' }],
-    state, agentController, el: iconTestElement,
+    state, agentController, el: element,
     onStartNew() {}, onToggleGroup() {}, onOpen() {}, onClose() {}, onContextMenu() {},
   });
   const row = listRoot.children[0].children[1].children[0];
@@ -402,7 +361,7 @@ test('hidden sessions show product icons without changing names or restore targe
   const hiddenPanel = new FakeNode();
   const list = [session('claude'), { ...session('codex'), provider: 'codex' }];
   const restored = [];
-  renderHiddenSessions({ hiddenPanel, list, el: iconTestElement,
+  renderHiddenSessions({ hiddenPanel, list, el: element,
     onRestore: (item) => restored.push(item) });
   for (const [index, provider] of ['Claude', 'Codex'].entries()) {
     const row = hiddenPanel.children[index];
@@ -421,7 +380,7 @@ test('unopened session rows hide the close button while opened rows expose it', 
   renderSessionList({
     listRoot,
     list: [session('open-1'), session('closed-1')],
-    state, agentController, el: iconTestElement,
+    state, agentController, el: element,
     onStartNew() {}, onToggleGroup() {}, onOpen() {}, onClose() {}, onContextMenu() {},
   });
   const [openRow, closedRow] = listRoot.children[0].children[1].children;
@@ -452,7 +411,7 @@ test('temporary Claude and Codex review sessions still open their context menu',
     ],
     state: createAppState(),
     agentController: { classifyAgent: () => 'open' },
-    el: iconTestElement,
+    el: element,
     onStartNew() {}, onToggleGroup() {}, onOpen() {}, onClose() {},
     onContextMenu: (x, y, target) => opened.push({ x, y, target }),
   });
@@ -475,7 +434,7 @@ test('more action button and Shift+F10 open session context menu while review-co
     ],
     state: createAppState(),
     agentController: { classifyAgent: () => 'idle' },
-    el: iconTestElement,
+    el: element,
     onStartNew() {}, onToggleGroup: id => toggled.push(id), onOpen() {}, onClose() {},
     onContextMenu: (x, y, target) => opened.push({ x, y, target }),
   });
@@ -493,7 +452,7 @@ test('more action button and Shift+F10 open session context menu while review-co
   assert.equal(opened[1].target.id, 'normal-1');
 
   const head = listRoot.children[0].children[0];
-  const key = (target, key) => head.listeners.get('keydown')({target, key, preventDefault() {}});
+  const key = (target, key) => head.dispatch('keydown', {target, key, preventDefault() {}});
   key(head.children[0], 'Enter');
   assert.deepEqual(toggled, []);
   key(head, 'Enter');
@@ -521,7 +480,7 @@ test('normal Claude, Codex and Antigravity rows are draggable while review-conte
     ],
     state: createAppState(),
     agentController: { classifyAgent: () => 'idle' },
-    el: iconTestElement,
+    el: element,
     onStartNew() {}, onToggleGroup() {}, onOpen() {}, onClose() {}, onContextMenu() {},
   });
   const [claudeRow, codexRow, agRow, ctxRow, tempRow] = listRoot.children[0].children[1].children;
@@ -553,7 +512,7 @@ test('pure session cards hide time and idle text rows while preserving full meta
     ],
     state,
     agentController: { classifyAgent: () => 'open' },
-    el: iconTestElement,
+    el: element,
     onStartNew() {}, onToggleGroup() {}, onOpen() {}, onClose() {}, onContextMenu() {},
   });
   const [parentRow, childRow] = listRoot.children[0].children[1].children;
@@ -597,7 +556,7 @@ test('same-title cross-agent sessions stay distinguishable via brand SVGs and ma
     ],
     state,
     agentController,
-    el: iconTestElement,
+    el: element,
     onStartNew() {}, onToggleGroup() {}, onOpen() {}, onClose() {}, onContextMenu() {},
   });
   const [codexRow, agRow, workingRow, unreadRow] = listRoot.children[0].children[1].children;
@@ -661,7 +620,7 @@ test('historical review child entering deletionPending exposes readable card too
     }],
     state,
     agentController,
-    el: iconTestElement,
+    el: element,
     onStartNew() {}, onToggleGroup() {}, onOpen() {}, onClose() {}, onContextMenu() {},
   });
   const row = listRoot.children[0].children[1].children[0];

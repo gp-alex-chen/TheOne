@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { element } from './fixtures/dom.js';
 import assert from 'node:assert/strict';
 import { createAppState } from '../src/state/app-state.js';
 import { createAgentController } from '../src/agents/controller.js';
@@ -10,17 +11,15 @@ const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve()
 function fixture(update) {
   const state = createAppState();
   const writes = [];
-  const listeners = new Map();
-  const doc = { visibilityState: 'visible', hasFocus: () => true,
-    addEventListener: (name, callback) => listeners.set(name, callback),
-    removeEventListener: name => listeners.delete(name) };
+  const doc = Object.assign(element('document'), {visibilityState: 'visible', hasFocus: () => true});
+  const win = element('window');
   let completion;
   const agents = createAgentController({ state, listRoot: null, documentRef: null,
     GetAgents: async () => [], DebugLog() {}, setStatus() {},
     onTaskCompleted: (...args) => completion.complete(...args),
     onUnreadChange: () => completion?.sync(),
     setTimeoutFn: () => 0, clearTimeoutFn() {} });
-  completion = createCompletionController({ state, documentRef: doc, windowRef: doc,
+  completion = createCompletionController({ state, documentRef: doc, windowRef: win,
     getAttention: () => agents.hasTaskbarAttention(),
     SetTaskbarStatus: async (...args) => { writes.push(args); await update?.(...args); } });
   completion.start();
@@ -34,7 +33,7 @@ function fixture(update) {
       state.realToNew.set(id, runtimeToken);
     }
   };
-  return { state, writes, listeners, agents, completion, add };
+  return { state, writes, win, agents, completion, add };
 }
 
 test('approval and input waits produce taskbar attention; other states do not', async () => {
@@ -71,7 +70,7 @@ test('attention remains while focused and restores the completion count after al
   f.agents.applyAgents([blocked('a'), blocked('b')]);
   f.completion.complete('finished');
   f.completion.activate('a');
-  f.listeners.get('focus')();
+  f.win.dispatch('focus');
   await flush();
   assert.deepEqual(f.writes.at(-1).slice(0, 2), [1, true]);
   f.agents.applyAgents([blocked('b')]);

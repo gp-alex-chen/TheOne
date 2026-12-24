@@ -1,22 +1,12 @@
 import test from 'node:test';
+import { element } from './fixtures/dom.js';
 import assert from 'node:assert/strict';
 import { createNotificationSettings } from '../src/notifications/settings.js';
 
-class Node {
-  constructor(tag, className, text) {
-    this.tagName = tag; this.className = className; this.textContent = text || '';
-    this.children = []; this.dataset = {}; this.listeners = new Map(); this.value = ''; this.checked = false;
-  }
-  append(...nodes) { this.children.push(...nodes); }
-  appendChild(node) { this.children.push(node); return node; }
-  setAttribute() {}
-  addEventListener(name, fn) { this.listeners.set(name, fn); }
-  click() { return this.listeners.get('click')?.(); }
-}
 const config = () => ({ enabled: false, program: 'python.exe', args: ['script with spaces.py', '中文'], workingDir: '', timeoutSeconds: 10,
   events: ['input_requested', 'permission_requested', 'task_completed'] });
 function fixture(overrides = {}, onSaved) {
-  const root = new Node('section'); const calls = []; const intervals = new Map(); let id = 0;
+  const root = element('section'); const calls = []; const intervals = new Map(); let id = 0;
   const backend = {
     GetNotificationConfig: async () => config(),
     SetNotificationConfig: async c => calls.push(['save', c]),
@@ -24,7 +14,7 @@ function fixture(overrides = {}, onSaved) {
     GetNotificationStatus: async () => ({ running: false, pending: 0, dropped: 0, last: null }),
     ...overrides,
   };
-  const view = createNotificationSettings({ backend, onSaved, el: (...args) => new Node(...args),
+  const view = createNotificationSettings({ backend, onSaved, el: element,
     setIntervalFn: fn => { intervals.set(++id, fn); return id; }, clearIntervalFn: id => intervals.delete(id) });
   const find = key => { const visit = n => n.dataset.field === key ? n : n.children.map(visit).find(Boolean); return visit(root); };
   return { root, calls, intervals, view, find };

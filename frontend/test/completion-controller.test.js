@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { element } from './fixtures/dom.js';
 import assert from 'node:assert/strict';
 import { createAppState } from '../src/state/app-state.js';
 import { createCompletionController } from '../src/notifications/controller.js';
@@ -8,15 +9,13 @@ function fixture(update) {
   const calls = [];
   const notifications = [];
   let focused = true;
-  const listeners = new Map();
-  const doc = { visibilityState: 'visible', hasFocus: () => focused,
-    addEventListener: (event, cb) => listeners.set(event, cb), removeEventListener: event => listeners.delete(event) };
-  const win = { addEventListener: (event, cb) => listeners.set(event, cb), removeEventListener: event => listeners.delete(event) };
+  const doc = Object.assign(element('document'), {visibilityState: 'visible', hasFocus: () => focused});
+  const win = element('window');
   const controller = createCompletionController({ state, documentRef: doc, windowRef: win,
     SetNotificationAttention: async (...args) => { notifications.push(args); },
     SetTaskbarStatus: async (...args) => { calls.push(args); await update?.(...args); } });
   controller.start();
-  return { state, calls, notifications, controller, doc, listeners, focus: value => { focused = value; } };
+  return { state, calls, notifications, controller, doc, win, focus: value => { focused = value; } };
 }
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 
@@ -43,9 +42,11 @@ test('minimized or unfocused current sessions count and focus acknowledges only 
   f.controller.activate('a'); assert.equal(f.controller.count(), 2);
   f.focus(true); f.doc.visibilityState = 'hidden'; f.controller.activate('a');
   assert.equal(f.controller.count(), 2);
-  f.doc.visibilityState = 'visible'; f.listeners.get('focus')();
+  f.doc.visibilityState = 'visible'; f.win.dispatch('focus');
   assert.equal(f.controller.count(), 1);
-  f.controller.stop(); assert.equal(f.listeners.size, 0);
+  f.controller.stop();
+  assert.equal(f.doc.listeners.size, 0);
+  assert.equal(f.win.listeners.size, 0);
 });
 
 test('native identities deduplicate before binding and preserve the previous session when a runtime changes thread', () => {

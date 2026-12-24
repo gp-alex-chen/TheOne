@@ -7,151 +7,11 @@ import { createPaneController } from '../src/panes/controller.js';
 import { createSessionController } from '../src/sessions/controller.js';
 import { createTermOptions, THEMES } from '../src/themes/catalog.js';
 import { bytesToB64 } from '../src/utils.js';
-import { FakeClassList } from './fixtures/dom.js';
+import { FakeNode as DOMNode } from './fixtures/dom.js';
 
-function matchesSelector(node, selector) {
-  for (const part of selector.split(',').map((s) => s.trim())) {
-    if (matchesSingle(node, part)) return true;
-  }
-  return false;
-}
-
-function matchesSingle(node, selector) {
-  if (!selector) return false;
-  if (selector.includes(' ')) {
-    const tokens = selector.trim().split(/\s+/);
-    const tail = tokens[tokens.length - 1];
-    if (!matchesSingle(node, tail)) return false;
-    let cur = node.parentNode;
-    for (let i = tokens.length - 2; i >= 0; i -= 1) {
-      while (cur && !matchesSingle(cur, tokens[i])) cur = cur.parentNode;
-      if (!cur) return false;
-      cur = cur.parentNode;
-    }
-    return true;
-  }
-  const classMatches = [...selector.matchAll(/\.([\w-]+)/g)].map((m) => m[1]);
-  const attrMatches = [...selector.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)];
-  const tagMatch = selector.match(/^([a-zA-Z][\w-]*)/);
-  if (tagMatch && node.tagName !== tagMatch[1].toUpperCase()) return false;
-  for (const cls of classMatches) {
-    const classes = String(node.className || '').split(/\s+/).filter(Boolean);
-    if (!node.classList.contains(cls) && !classes.includes(cls)) return false;
-  }
-  for (const [, attr, val] of attrMatches) {
-    const actual = attr.startsWith('data-')
-      ? node.dataset[attr.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())]
-      : node.attributes.get(attr);
-    if (val === undefined) {
-      if (actual === undefined) return false;
-    } else if (String(actual) !== val) {
-      return false;
-    }
-  }
-  return true;
-}
-
-class FakeNode {
-  constructor(tag = 'div') {
-    this.tagName = tag.toUpperCase();
-    this.className = '';
-    this.children = [];
-    this.parentNode = null;
-    this.dataset = {};
-    this.classList = new FakeClassList();
-    this.listeners = new Map();
-    this.attributes = new Map();
-    this.style = {
-      values: new Map(),
-      setProperty: (k, v) => this.style.values.set(k, String(v)),
-      getPropertyValue: (k) => this.style.values.get(k) || '',
-    };
-    this.hidden = false;
-    this.disabled = false;
-    this.value = '';
-    this.textContent = '';
-    this.title = '';
-    this.tabIndex = 0;
-    this.removed = false;
-    this.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 300 });
-  }
-  get innerHTML() { return this._innerHTML || ''; }
-  set innerHTML(val) { this._innerHTML = String(val); this.children = []; }
-  append(...nodes) { nodes.forEach((n) => this.appendChild(n)); }
-  appendChild(child) {
-    if (child.parentNode) {
-      child.parentNode.children = child.parentNode.children.filter((c) => c !== child);
-    }
-    child.parentNode = this;
-    child.removed = false;
-    this.children.push(child);
-    return child;
-  }
-  replaceChildren(...nodes) {
-    this.children.forEach((c) => { c.parentNode = null; });
-    this.children = [];
-    this.append(...nodes);
-  }
-  remove() {
-    if (this.parentNode) {
-      this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
-      this.parentNode = null;
-    }
-    this.removed = true;
-  }
-  addEventListener(name, fn) {
-    if (!this.listeners.has(name)) this.listeners.set(name, []);
-    this.listeners.get(name).push(fn);
-  }
-  removeEventListener(name, fn) {
-    const list = this.listeners.get(name);
-    if (!list) return;
-    this.listeners.set(name, list.filter((item) => item !== fn));
-  }
-  closest(selector) {
-    for (let node = this; node; node = node.parentNode) if (matchesSingle(node, selector)) return node;
-    return null;
-  }
-  dispatchEvent(event) {
-    if (!event.target) event.target = this;
-    const list = [...(this.listeners.get(event.type) || [])];
-    let last;
-    for (const fn of list) last = fn(event);
-    if (event.bubbles && !event.cancelBubble) this.parentNode?.dispatchEvent(event);
-    return last;
-  }
-  click() {
-    return this.dispatchEvent({
-      type: 'click',
-      bubbles: true,
-      cancelBubble: false,
-      stopPropagation() { this.cancelBubble = true; },
-      preventDefault() {},
-    });
-  }
-  focus() {}
-  contains(target) {
-    let cur = target;
-    while (cur) {
-      if (cur === this) return true;
-      cur = cur.parentNode;
-    }
-    return false;
-  }
-  setAttribute(name, value) { this.attributes.set(name, String(value)); }
-  getAttribute(name) { return this.attributes.get(name) ?? null; }
-  querySelectorAll(selector) {
-    const out = [];
-    const walk = (node) => {
-      for (const child of node.children) {
-        if (matchesSelector(child, selector)) out.push(child);
-        walk(child);
-      }
-    };
-    walk(this);
-    return out;
-  }
-  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+class FakeNode extends DOMNode {
+  constructor(tag = 'div') { super('', tag); }
+  getBoundingClientRect() { return { left: 0, top: 0, width: 400, height: 300 }; }
 }
 
 class FakeTerminal {
@@ -207,10 +67,7 @@ function createHarness(options = {}) {
   };
   const el = (tag, className, text) => {
     const node = new FakeNode(tag);
-    if (className) {
-      node.className = className;
-      className.split(/\s+/).filter(Boolean).forEach((c) => node.classList.add(c));
-    }
+    node.className = className;
     if (text !== undefined) node.textContent = text;
     return node;
   };

@@ -3,19 +3,14 @@ import assert from 'node:assert/strict';
 import {createAppState} from '../src/state/app-state.js';
 import {createSessionHistory} from '../src/sessions/history.js';
 import {createSessionRestore} from '../src/sessions/restore.js';
-import {FakeNode, fixtureElement, clickProvider} from './fixtures/session-ui.js';
-
-const events = () => {
-  const handlers = new Map();
-  return {handlers, addEventListener: (type, fn) => handlers.set(type, fn),
-    removeEventListener(type, fn) {if (handlers.get(type) === fn) handlers.delete(type);}};
-};
+import { element } from './fixtures/dom.js';
+import { clickProvider } from './fixtures/session-ui.js';
 
 function historyFixture(backend) {
-  const state = createAppState(), documentRef = events(), windowRef = events(), timers = new Map(), rendered = [];
+  const state = createAppState(), documentRef = element('document'), windowRef = element('window'), timers = new Map(), rendered = [];
   let timerID = 0, now = 0, generation = 0;
-  const filterRoot = new FakeNode();
-  const history = createSessionHistory({state, backend, documentRef, windowRef, filterRoot, el: fixtureElement,
+  const filterRoot = element();
+  const history = createSessionHistory({state, backend, documentRef, windowRef, filterRoot, el: element,
     getProviders: () => [{id: 'claude', name: 'Claude'}, {id: 'codex', name: 'Codex'}], getGeneration: () => generation,
     getRestoringIDs: () => [], isInitializing: () => false, isLaunching: () => false,
     prepareProviderRows: (id, rows) => rows.filter(row => (row.provider || 'claude') === id),
@@ -64,11 +59,11 @@ test('history stop and restart own one timer and reject a late read from the old
   f.history.initializeFilter();f.history.start();f.history.start();assert.equal(f.timers.size, 1);
   const read = f.history.loadSessions();
   f.history.pause();f.history.stop();f.advanceGeneration();
-  assert.equal(f.timers.size, 0);assert.equal(f.documentRef.handlers.has('visibilitychange'), false);
+  assert.equal(f.timers.size, 0);assert.equal(f.documentRef.listeners.has('visibilitychange'), false);
   pending.resolve({sessions: [], succeededProviders: ['claude', 'codex'], archivedSessions: []});
   assert.equal(await read, null);assert.deepEqual(f.rendered, []);
   f.history.start();f.history.initializeFilter();assert.equal(f.timers.size, 1);
-  assert.equal(f.windowRef.handlers.has('focus'), true);
+  assert.equal(f.windowRef.listeners.has('focus'), true);
   assert.equal(await f.history.requestHistoryRefresh(['claude', 'codex']), true, 'a late old load must not leave the restarted history busy');
   f.history.pause();f.history.stop();f.advanceGeneration();
 });

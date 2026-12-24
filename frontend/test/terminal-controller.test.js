@@ -7,29 +7,10 @@ import { formatExitCode, formatExitBannerText, normalizeExitInfo } from '../src/
 import { b64ToBytes, bytesToB64 } from '../src/utils.js';
 import { createTermOptions, THEMES } from '../src/themes/catalog.js';
 import { beginReferenceDrag } from '../src/sessions/reference-drag.js';
-import { FakeClassList } from './fixtures/dom.js';
+import { element, FakeNode } from './fixtures/dom.js';
 
-class FakeHost {
-  constructor() {
-    this.classList = new FakeClassList();
-    this.children = [];
-    this.parentNode = null;
-    this.removed = false;
-    this.listeners = new Map();
-  }
-
-  addEventListener(name, callback) { this.listeners.set(name, callback); }
-  emit(name, event) { return this.listeners.get(name)?.(event); }
-
-  appendChild(child) {
-    child.parentNode = this;
-    this.children.push(child);
-    return child;
-  }
-
-  remove() {
-    this.removed = true;
-  }
+class FakeHost extends FakeNode {
+  emit(name, event) { return this.dispatchEvent(Object.assign(event, {type: name})); }
 }
 
 class FakeFit {
@@ -215,13 +196,6 @@ function openAndActivate(fixture, token = 'session-1') {
 
 function pathMenuFixture(openTerminalPath) {
   class PathNode extends FakeHost {
-    style = {};
-    focus() { this.focused = true; }
-    contains(target) { return this === target || this.children.includes(target); }
-    removeEventListener(name) { this.listeners.delete(name); }
-    remove() {
-      this.parentNode.children = this.parentNode.children.filter((child) => child !== this);
-    }
     getBoundingClientRect() { return { width: 150, height: 60 }; }
   }
   const documentRef = new PathNode();
@@ -879,18 +853,6 @@ test('reference dragleave ignores child transitions and invalid drag refuses dro
 });
 
 test('terminal shows floating back-to-bottom button when scrolled up and tracks new output', () => {
-  const makeNode = (tag) => {
-    const listeners = new Map();
-    const classes = new FakeClassList();
-    return {
-      tag, className: '', textContent: '', hidden: false, style: {}, children: [],
-      classList: classes,
-      setAttribute() {},
-      appendChild(child) { this.children.push(child); return child; },
-      addEventListener(type, fn) { listeners.set(type, fn); },
-      click() { listeners.get('click')?.({ preventDefault() {}, stopPropagation() {} }); },
-    };
-  };
   let scrollHandler = null;
   class ScrollFakeTerm extends FakeTerm {
     constructor(options) {
@@ -913,7 +875,7 @@ test('terminal shows floating back-to-bottom button when scrolled up and tracks 
     FitAddonCtor: FakeFit,
     termOptions: createTermOptions(),
     themes: THEMES,
-    documentRef: { documentElement: { style: { setProperty() {} } }, createElement: makeNode },
+    documentRef: { documentElement: element('html'), createElement: element },
     hostFactory: () => new FakeHost(),
     appendHost() {},
   });
@@ -938,23 +900,13 @@ test('terminal shows floating back-to-bottom button when scrolled up and tracks 
 });
 
 test('overlay scrollbar thumb drag uses travel = trackHeight - thumbHeight and cleans up on pointercancel', () => {
-  const docListeners = new Map();
-  const makeNode = (tag) => {
-    const listeners = new Map();
-    const node = {
-      tag, className: '', textContent: '', hidden: false, style: {}, children: [],
-      classList: new FakeClassList(),
-      setAttribute() {},
-      appendChild(child) { this.children.push(child); return child; },
-      addEventListener(type, fn) { listeners.set(type, fn); },
-      emit(type, ev) { return listeners.get(type)?.(ev); },
-      getBoundingClientRect() {
-        if (this.className === 'term-scrollbar-thumb') {
-          return { top: parseFloat(this.style.top) || 0, height: parseFloat(this.style.height) || 0 };
-        }
-        return { top: 0, height: 706 };
-      },
-    };
+  const documentRef = element('document');
+  documentRef.documentElement = element('html');
+  documentRef.createElement = tag => {
+    const node = element(tag);
+    node.getBoundingClientRect = () => node.classList.contains('term-scrollbar-thumb')
+      ? {top: parseFloat(node.style.top) || 0, height: parseFloat(node.style.height) || 0}
+      : {top: 0, height: 706};
     return node;
   };
   let scrollHandler = null;
@@ -971,15 +923,6 @@ test('overlay scrollbar thumb drag uses travel = trackHeight - thumbHeight and c
     }
   }
   const state = createAppState();
-  const documentRef = {
-    documentElement: { style: { setProperty() {} } },
-    createElement: makeNode,
-    addEventListener(type, fn) {
-      if (!docListeners.has(type)) docListeners.set(type, new Set());
-      docListeners.get(type).add(fn);
-    },
-    removeEventListener(type, fn) { docListeners.get(type)?.delete(fn); },
-  };
   const controller = createTerminalController({
     state,
     backend: { TermWrite() {}, TermResize() {}, TermKill() {} },
@@ -1000,18 +943,18 @@ test('overlay scrollbar thumb drag uses travel = trackHeight - thumbHeight and c
 
   // Short history: rows=34, baseY=34 -> thumbHeight = 353px, travel = 353px.
   // Dragging 353px down from viewportY=0 must reach exact baseY=34 (not 17).
-  track.emit('pointerdown', { button: 0, target: thumb, clientY: 100, preventDefault() {}, stopPropagation() {} });
+  track.dispatch('pointerdown', { button: 0, target: thumb, clientY: 100, preventDefault() {}, stopPropagation() {} });
   assert.equal(track.classList.contains('is-dragging'), true);
-  for (const fn of docListeners.get('pointermove') || []) fn({ clientY: 100 + 176.5 });
+  documentRef.dispatch('pointermove', { clientY: 100 + 176.5 });
   assert.equal(session.term.buffer.active.viewportY, 17);
-  for (const fn of docListeners.get('pointermove') || []) fn({ clientY: 100 + 353 });
+  documentRef.dispatch('pointermove', { clientY: 100 + 353 });
   assert.equal(session.term.buffer.active.viewportY, 34);
 
   // pointercancel must stop dragging and detach document listeners cleanly.
-  for (const fn of [...(docListeners.get('pointercancel') || [])]) fn({});
+  documentRef.dispatch('pointercancel');
   assert.equal(track.classList.contains('is-dragging'), false);
-  assert.equal(docListeners.get('pointermove')?.size || 0, 0);
-  assert.equal(docListeners.get('pointercancel')?.size || 0, 0);
+  assert.equal(documentRef.listenerCount('pointermove'), 0);
+  assert.equal(documentRef.listenerCount('pointercancel'), 0);
 
   // Deep scrollback with min-height clamp (24px): trackHeight=200, ratio=0.08 -> 16px clamps to 24px, travel=176.
   track.getBoundingClientRect = () => ({ top: 0, height: 200 });
@@ -1020,10 +963,10 @@ test('overlay scrollbar thumb drag uses travel = trackHeight - thumbHeight and c
   session.term.buffer.active.viewportY = 0;
   scrollHandler();
   assert.equal(thumb.style.height, '24.0px');
-  track.emit('pointerdown', { button: 0, target: thumb, clientY: 50, preventDefault() {}, stopPropagation() {} });
-  for (const fn of docListeners.get('pointermove') || []) fn({ clientY: 50 + 176 });
+  track.dispatch('pointerdown', { button: 0, target: thumb, clientY: 50, preventDefault() {}, stopPropagation() {} });
+  documentRef.dispatch('pointermove', { clientY: 50 + 176 });
   assert.equal(session.term.buffer.active.viewportY, 5000);
-  for (const fn of [...(docListeners.get('pointerup') || [])]) fn({});
+  documentRef.dispatch('pointerup');
 });
 
 test('real xterm 5.5.0 intercepts Alt+2 via onShortcut with zero TermWrite bytes and hides/restores scrollbar across ESC[?1049h/l', async (t) => {
@@ -1040,12 +983,7 @@ test('real xterm 5.5.0 intercepts Alt+2 via onShortcut with zero TermWrite bytes
     focus() {}
   }
 
-  const makeNode = (tag) => ({
-    tag, className: '', textContent: '', hidden: false, style: {}, children: [],
-    classList: new FakeClassList(),
-    setAttribute() {},
-    appendChild(child) { this.children.push(child); return child; },
-    addEventListener() {},
+  const makeNode = tag => Object.assign(element(tag), {
     getBoundingClientRect: () => ({ top: 0, height: 300 }),
   });
 
@@ -1071,7 +1009,7 @@ test('real xterm 5.5.0 intercepts Alt+2 via onShortcut with zero TermWrite bytes
       }
       return false;
     },
-    documentRef: { documentElement: { style: { setProperty() {} } }, createElement: makeNode },
+    documentRef: { documentElement: element('html'), createElement: makeNode },
     hostFactory: () => new FakeHost(),
     appendHost() {},
   });
@@ -1138,37 +1076,6 @@ test('exit status formatting handles normal, nonzero, signed and unsigned Window
 });
 
 test('abnormal exit preserves terminal output, suppresses further writes, renders exit banner and reopens in place', async () => {
-  const makeNode = (tag) => {
-    const listeners = new Map();
-    const classes = new Set();
-    const node = {
-      tagName: tag.toUpperCase(),
-      className: '',
-      textContent: '',
-      title: '',
-      type: '',
-      disabled: false,
-      children: [],
-      parentNode: null,
-      attributes: new Map(),
-      classList: {
-        add: (...names) => names.forEach((n) => classes.add(n)),
-        contains: (n) => classes.has(n),
-        toggle: (n, on) => (on ? classes.add(n) : classes.delete(n)),
-      },
-      setAttribute: (k, v) => node.attributes.set(k, String(v)),
-      appendChild: (child) => { child.parentNode = node; node.children.push(child); return child; },
-      remove: () => {
-        if (!node.parentNode) return;
-        node.parentNode.children = node.parentNode.children.filter((item) => item !== node);
-        node.parentNode = null;
-      },
-      addEventListener: (name, fn) => listeners.set(name, fn),
-      click: (ev = { stopPropagation() {} }) => listeners.get('click')?.(ev),
-    };
-    return node;
-  };
-
   let resolveReopen;
   const reopenCalls = [];
   const state = createAppState();
@@ -1193,7 +1100,7 @@ test('abnormal exit preserves terminal output, suppresses further writes, render
       reopenCalls.push({ token: session.token, reopenId: session.reopenId, reopenNew: session.reopenNew });
       return new Promise((resolve) => { resolveReopen = resolve; });
     },
-    documentRef: { documentElement: { style: { setProperty() {} } }, createElement: makeNode },
+    documentRef: { documentElement: element('html'), createElement: element },
     hostFactory: () => new FakeHost(),
     appendHost() {},
   });
@@ -1213,7 +1120,7 @@ test('abnormal exit preserves terminal output, suppresses further writes, render
   assert.equal(writes.length, 0, 'exited terminal must not forward input to PTY');
   assert.match(statuses.at(-1).msg, /0xC0000005（内存访问冲突）/);
 
-  const banner = formal.host.children.find((node) => node.className === 'term-exit-banner');
+  const banner = formal.host.querySelector('.term-exit-banner');
   assert.ok(banner);
   assert.equal(banner.classList.contains('is-abnormal'), true);
   assert.equal(banner.children[0].textContent, '进程异常退出 · 退出码 0xC0000005（内存访问冲突）');
@@ -1259,7 +1166,7 @@ test('abnormal exit preserves terminal output, suppresses further writes, render
   assert.equal(state.pendingNew.length, 0);
   assert.equal(state.terminals.get('new-antigravity-2'), fresh);
   assert.deepEqual(fresh.reopenNew, { dir: 'D:/plug/fyne-sidebar', provider: 'antigravity' });
-  const freshBanner = fresh.host.children.find((node) => node.className === 'term-exit-banner');
+  const freshBanner = fresh.host.querySelector('.term-exit-banner');
   assert.equal(freshBanner.children[1].children[0].textContent, '重新启动');
 
   // 4. Normal exit (code 0) of a temporary session still disposes cleanly as before.
@@ -1278,24 +1185,6 @@ test('exited terminal blocks Ctrl+Enter, paste, onData, and TermResize while kee
   const resizes = [];
   let clipboardReads = 0;
   const copied = [];
-  const makeNode = (tag) => {
-    const node = {
-      tagName: tag.toUpperCase(),
-      className: '',
-      textContent: '',
-      title: '',
-      disabled: false,
-      children: [],
-      attributes: new Map(),
-      listeners: new Map(),
-      classList: new FakeClassList(),
-      appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
-      addEventListener(name, fn) { this.listeners.set(name, fn); },
-      setAttribute(name, value) { this.attributes.set(name, value); },
-      remove() { this.removed = true; },
-    };
-    return node;
-  };
   const controller = createTerminalController({
     state,
     backend: {
@@ -1309,7 +1198,7 @@ test('exited terminal blocks Ctrl+Enter, paste, onData, and TermResize while kee
     themes: THEMES,
     readClipboard: async () => { clipboardReads += 1; return 'pasted-text'; },
     writeClipboard: async (text) => { copied.push(text); },
-    documentRef: { documentElement: { style: { setProperty() {} } }, createElement: makeNode },
+    documentRef: { documentElement: element('html'), createElement: element },
     hostFactory: () => new FakeHost(),
     appendHost() {},
   });

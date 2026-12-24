@@ -5,7 +5,8 @@ import { playReviewReturn, disposeReviewConnections } from '../src/reviews/flow.
 import { reviewHierarchy } from '../src/reviews/hierarchy.js';
 import { renderSessionList, updateNavigationPresentation } from '../src/sessions/view.js';
 import { createAppState } from '../src/state/app-state.js';
-import { FakeNode, session } from './fixtures/session-ui.js';
+import { FakeNode } from './fixtures/dom.js';
+import { session } from './fixtures/session-ui.js';
 
 const rect = (left, top, width, height) => ({left, top, width, height, right: left + width, bottom: top + height});
 
@@ -13,38 +14,13 @@ const rect = (left, top, width, height) => ({left, top, width, height, right: le
 // and timers. No browser or native CLI is required for the behavior tests.
 class LayoutNode extends FakeNode {
   constructor(documentRef, tag) {
-    super();
+    super('', tag);
     this.ownerDocument = documentRef;
-    this.tag = tag;
     this.rect = rect(0, 0, 0, 0);
     this.offsetWidth = 22;
     this.offsetHeight = 22;
-    const values = new Map();
-    this.style = {setProperty: (name, value) => values.set(name, String(value)), getPropertyValue: name => values.get(name) || ''};
   }
-  set className(value) { this.classList.values = new Set(String(value).split(/\s+/).filter(Boolean)); }
-  get className() { return [...this.classList.values].join(' '); }
-  setAttribute(name, value) {
-    super.setAttribute(name, value);
-    if (name === 'class') this.className = value;
-  }
-  getAttribute(name) { return this.attributes.get(name); }
-  querySelectorAll(selector) {
-    const match = node => {
-      const [, name, id] = /^\.([\w-]+)(?:\[data-id="([^"]+)"\])?$/.exec(selector) || [];
-      return node.classList.contains(name) && (id === undefined || node.dataset.id === id);
-    };
-    return this.children.flatMap(child => [...(match(child) ? [child] : []), ...child.querySelectorAll(selector)]);
-  }
-  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
-  getBoundingClientRect() { return this.tag === 'svg' ? this.parentNode.rect : this.rect; }
-  remove() {
-    if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(child => child !== this);
-    this.parentNode = null;
-  }
-  removeEventListener(name, callback) {
-    if (this.listeners.get(name) === callback) this.listeners.delete(name);
-  }
+  getBoundingClientRect() { return this.localName === 'svg' ? this.parentNode.rect : this.rect; }
 }
 
 function fixture(firstProvider = 'codex') {

@@ -1,28 +1,11 @@
 import test from 'node:test';
+import { createDom } from './fixtures/dom.js';
 import assert from 'node:assert/strict';
 import {createReviewController, reviewEfforts} from '../src/reviews/controller.js';
 import {createAppState} from '../src/state/app-state.js';
 
 function fixture(overrides = {}, actions = {}) {
-  let documentRef;
-  class Node {
-    constructor(tag, cls, text) {this.tag = tag;this.className = cls || '';this.textContent = text || '';this.children = [];this.value = '';this.dataset = {};this.listeners = new Map();}
-    set innerHTML(value) {this.children = [];}
-    append(...children) {this.children.push(...children);}
-    appendChild(node) {this.children.push(node);return node;}
-    setAttribute() {}
-    addEventListener(name, fn) {this.listeners.set(name, fn);}
-    click() {return this.listeners.get('click')?.({target: this});}
-    focus() {documentRef.activeElement = this;}
-    get options() {return this.children;}
-    querySelectorAll(selector) {
-      const selectors = selector.split(',').map(v => v.trim());
-      const nodes = this.children.flatMap(v => [v, ...v.querySelectorAll('*')]);
-      return nodes.filter(v => selectors.some(s => s === '*' || s.startsWith('#') && v.id === s.slice(1) || s.startsWith('.') && v.className.split(' ').includes(s.slice(1)) || v.tag === s));
-    }
-    querySelector(selector) {return this.querySelectorAll(selector)[0];}
-  }
-  documentRef = {body: new Node('body')};
+  const {documentRef, el} = createDom();
   const state = createAppState();state.agentProviders.set('claude', {id: 'claude', name: 'Claude'});state.agentProviders.set('codex', {id: 'codex', name: 'Codex'});
   const rules = [], calls = [], started = [], statuses = [], confirmations = [];
   const backend = {
@@ -35,8 +18,8 @@ function fixture(overrides = {}, actions = {}) {
     StartReviewSession: async request => {calls.push(request);return {id: 'review', runtimeToken: 'child', ...request};},
     ...overrides,
   };
-  const workspaceRoot = new Node('main');
-  const controller = createReviewController({state, backend, documentRef, workspaceRoot, el: (tag,cls,text) => new Node(tag,cls,text), setStatus: (...args) => statuses.push(args), onStarted: rec => started.push(rec),
+  const workspaceRoot = el('main');
+  const controller = createReviewController({state, backend, documentRef, workspaceRoot, el, setStatus: (...args) => statuses.push(args), onStarted: rec => started.push(rec),
     onResumeReview: actions.onResumeReview, onContinueReview: (session, preset) => confirmations.push({session, preset}),
     nowFn: actions.nowFn, modelCacheTtlMs: actions.modelCacheTtlMs});
   return {controller, state, rules, calls, started, statuses, confirmations, workspaceRoot, documentRef, q: s => documentRef.body.querySelector(s)};
@@ -45,11 +28,11 @@ const parent = {id: 'parent', name: '原会话', dir: 'work', provider: 'claude'
 
 test('review models are selected from the current Agent catalog and effort follows the selected model', async () => {
   const f = fixture();f.controller.open(parent);await Promise.resolve();await Promise.resolve();
-  assert.equal(f.q('#review-model').tag, 'select');
+  assert.equal(f.q('#review-model').localName, 'select');
   assert.deepEqual(f.q('#review-model').options.map(option => option.value), ['', 'opus', 'sonnet']);
-  f.q('#review-agent').value = 'codex';f.q('#review-agent').listeners.get('change')();await Promise.resolve();await Promise.resolve();
+  f.q('#review-agent').value = 'codex';f.q('#review-agent').dispatch('change');await Promise.resolve();await Promise.resolve();
   assert.deepEqual(f.q('#review-model').options.map(option => option.value), ['', 'native-codex']);
-  f.q('#review-model').value = 'native-codex';f.q('#review-model').listeners.get('change')();
+  f.q('#review-model').value = 'native-codex';f.q('#review-model').dispatch('change');
   assert.deepEqual(f.q('#review-effort').options.map(option => option.value), ['', 'low', 'high']);
 });
 test('review panel starts blank, saves/applies/edits/deletes reusable requirements below the input', async () => {
@@ -58,7 +41,7 @@ test('review panel starts blank, saves/applies/edits/deletes reusable requiremen
   assert.equal(f.q('.review-primary').disabled, true);
   assert.ok(f.q('.review-empty'));
   f.q('#review-requirement').value = '检查文档\n只报告问题';
-  f.q('#review-requirement').listeners.get('input')();
+  f.q('#review-requirement').dispatch('input');
   await f.q('.review-secondary').click();
   assert.equal(f.rules[0].text, '检查文档\n只报告问题');
   f.q('#review-requirement').value = '临时要求';
@@ -73,17 +56,17 @@ test('review submit forwards exact free text and selected configuration and stay
   const f = fixture({StartReviewSession: async () => {throw Error('CLI missing');}});
   f.controller.open(parent);await Promise.resolve();
   f.q('#review-requirement').value = '审核 & %PATH%\n中文';
-  f.q('#review-agent').value = 'codex';f.q('#review-agent').listeners.get('change')();
+  f.q('#review-agent').value = 'codex';f.q('#review-agent').dispatch('change');
   await Promise.resolve();await Promise.resolve();
-  f.q('#review-model').value = 'native-codex';f.q('#review-model').listeners.get('change')();
+  f.q('#review-model').value = 'native-codex';f.q('#review-model').dispatch('change');
   assert.equal(f.q('#review-effort').options.at(-1).value, 'high');
   f.q('#review-effort').value = 'high';
   await f.q('.review-primary').click();
   assert.match(f.q('.review-error').textContent, /CLI missing/);assert.equal(f.q('#review-overlay').hidden, false);assert.equal(f.started.length, 0);
   const ok = fixture();ok.controller.open(parent);await Promise.resolve();
-  ok.q('#review-requirement').value = '审核 & %PATH%\n中文';ok.q('#review-agent').value = 'codex';ok.q('#review-agent').listeners.get('change')();
+  ok.q('#review-requirement').value = '审核 & %PATH%\n中文';ok.q('#review-agent').value = 'codex';ok.q('#review-agent').dispatch('change');
   await Promise.resolve();await Promise.resolve();
-  ok.q('#review-model').value = 'native-codex';ok.q('#review-model').listeners.get('change')();ok.q('#review-effort').value = 'high';
+  ok.q('#review-model').value = 'native-codex';ok.q('#review-model').dispatch('change');ok.q('#review-effort').value = 'high';
   await ok.q('.review-primary').click();
   assert.deepEqual(ok.calls[0], {parentId: 'parent', parentName: '原会话', dir: 'work', provider: 'codex', model: 'native-codex', effort: 'high', requirement: '审核 & %PATH%\n中文', handoff:''});
   assert.equal(ok.started.length, 1);assert.equal(ok.q('#review-overlay').hidden, true);assert.equal(ok.workspaceRoot.inert, false);
@@ -95,8 +78,8 @@ test('late catalogs from Agent switches and a closed panel cannot replace the cu
   const requests = [];
   const f = fixture({ListReviewModels: provider => {const pending = deferred();requests.push({provider,...pending});return pending.promise;}});
   f.controller.open(parent);
-  f.q('#review-agent').value = 'codex';f.q('#review-agent').listeners.get('change')();
-  f.q('#review-agent').value = 'claude';f.q('#review-agent').listeners.get('change')();
+  f.q('#review-agent').value = 'codex';f.q('#review-agent').dispatch('change');
+  f.q('#review-agent').value = 'claude';f.q('#review-agent').dispatch('change');
   requests[2].resolve([{id:'current',name:'Current',efforts:['high']}]);await Promise.resolve();
   f.q('#review-model').value = 'current';
   requests[0].resolve([{id:'old',name:'Old',efforts:[]}]);requests[1].reject(Error('old failure'));await Promise.resolve();
@@ -110,7 +93,7 @@ test('failed model lookup retains a default select and retry, and never creates 
   let fail = true;
   const f = fixture({ListReviewModels: async () => {if(fail) throw Error('unavailable');return [{id:'opus',name:'Opus',efforts:['high']}];}});
   f.controller.open(parent);await Promise.resolve();await Promise.resolve();
-  assert.equal(f.q('#review-model').tag, 'select');assert.deepEqual(f.q('#review-model').options.map(v=>v.value), ['']);
+  assert.equal(f.q('#review-model').localName, 'select');assert.deepEqual(f.q('#review-model').options.map(v=>v.value), ['']);
   assert.equal(f.q('.review-model-retry').hidden, false);
   f.q('#review-requirement').value = '检查';await f.q('.review-primary').click();
   assert.equal(f.calls[0].model, '');assert.equal(f.calls[0].effort, '');
@@ -125,10 +108,10 @@ test('Antigravity selections use only returned native budget variants and reset 
   ]});
   f.state.agentProviders.set('antigravity', {id:'antigravity',name:'Antigravity'});
   f.controller.open({...parent,provider:'antigravity'});await Promise.resolve();await Promise.resolve();
-  f.q('#review-model').value = 'gemini-native-xhigh';f.q('#review-model').listeners.get('change')();f.q('#review-effort').value = 'xhigh';
-  f.q('#review-model').value = 'orchestrator-native';f.q('#review-model').listeners.get('change')();
+  f.q('#review-model').value = 'gemini-native-xhigh';f.q('#review-model').dispatch('change');f.q('#review-effort').value = 'xhigh';
+  f.q('#review-model').value = 'orchestrator-native';f.q('#review-model').dispatch('change');
   assert.equal(f.q('#review-effort').value, '');assert.equal(f.q('#review-effort').disabled, true);
-  f.q('#review-model').value = 'gemini-native-xhigh';f.q('#review-model').listeners.get('change')();f.q('#review-effort').value = 'low';
+  f.q('#review-model').value = 'gemini-native-xhigh';f.q('#review-model').dispatch('change');f.q('#review-effort').value = 'low';
   f.q('#review-requirement').value = '检查';await f.q('.review-primary').click();
   assert.equal(f.calls[0].model, 'gemini-native-low');assert.equal(f.calls[0].effort, 'low');
 });
@@ -138,7 +121,7 @@ test('Antigravity group selection shows the exact preset budget before submittin
     const f = fixture({ListReviewModels: async () => [{id:'gemini-native-'+preset,name:'Gemini Native',efforts:['low','xhigh'],effortModels:{low:'gemini-native-low',xhigh:'gemini-native-xhigh'}}]});
     f.state.agentProviders.set('antigravity',{id:'antigravity',name:'Antigravity'});
     f.controller.open({...parent,provider:'antigravity'});await Promise.resolve();await Promise.resolve();
-    f.q('#review-model').value = 'gemini-native-'+preset;f.q('#review-model').listeners.get('change')();
+    f.q('#review-model').value = 'gemini-native-'+preset;f.q('#review-model').dispatch('change');
     assert.equal(f.q('#review-effort').value, preset);
     assert.match(f.q('#review-effort').options[0].textContent, new RegExp(preset));
     f.q('#review-requirement').value = '检查';await f.q('.review-primary').click();
@@ -273,7 +256,7 @@ test('an active Antigravity review waits for confirmation and reuses its observe
   f.controller.open(parent);
   f.q('#review-mode-reuse').click();
   f.q('#review-requirement').value = '复核 AG';
-  f.q('#review-requirement').listeners.get('input')();
+  f.q('#review-requirement').dispatch('input');
   assert.equal(f.q('.review-primary').disabled, true);
   await f.q('.review-primary').click();
   assert.equal(f.confirmations.length, 0);
@@ -342,7 +325,7 @@ test('remembers review target agent, model, and effort separately per source age
 
   // Failed submit does not overwrite saved default; successful submit updates only this source agent.
   failStart = true;
-  f.q('#review-model').value = 'sonnet';f.q('#review-model').listeners.get('change')();
+  f.q('#review-model').value = 'sonnet';f.q('#review-model').dispatch('change');
   f.q('#review-requirement').value = '失败不记忆';
   await f.q('.review-primary').click();
   f.controller.close();
@@ -351,7 +334,7 @@ test('remembers review target agent, model, and effort separately per source age
   assert.equal(f.q('#review-model').value, 'opus');
 
   failStart = false;
-  f.q('#review-model').value = 'sonnet';f.q('#review-model').listeners.get('change')();
+  f.q('#review-model').value = 'sonnet';f.q('#review-model').dispatch('change');
   f.q('#review-requirement').value = '记住新版选择';
   await f.q('.review-primary').click();
   f.controller.open({...parent, id: 'codex:p2', provider: 'codex'});
@@ -429,7 +412,7 @@ test('cold-open LoadReviewState applies saved defaults without overriding user e
   });
   f2.controller.open(parent);
   await Promise.resolve();await Promise.resolve();
-  f2.q('#review-model').value = 'sonnet';f2.q('#review-model').listeners.get('change')();
+  f2.q('#review-model').value = 'sonnet';f2.q('#review-model').dispatch('change');
   resolveSecond({rules: [], sessions: [], defaults: {claude: {provider: 'codex', model: 'native-codex', effort: 'high'}}});
   await Promise.resolve();await Promise.resolve();await Promise.resolve();
   assert.equal(f2.q('#review-agent').value, 'claude');
@@ -469,25 +452,22 @@ test('supports getDefault, reusableReviewsFor, open in reuse mode, and Ctrl+Ente
   f.controller.open(parent);
   await Promise.resolve();await Promise.resolve();
   const req = f.q('#review-requirement');
-  const emptyEvt = { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
-  req.listeners.get('keydown')(emptyEvt);
-  assert.equal(emptyEvt.prevented, undefined);
+  const emptyEvt = req.dispatch('keydown', { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false });
+  assert.equal(emptyEvt.defaultPrevented, false);
   assert.equal(f.calls.length, 0);
 
   req.value = '检查边界条件';
-  req.listeners.get('input')();
+  req.dispatch('input');
   // IME composition events must never submit review.
   for (const imeFlags of [{ isComposing: true }, { keyCode: 229 }]) {
-    const imeEvt = { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, ...imeFlags, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
-    req.listeners.get('keydown')(imeEvt);
-    assert.equal(imeEvt.prevented, undefined);
+    const imeEvt = req.dispatch('keydown', { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, ...imeFlags });
+    assert.equal(imeEvt.defaultPrevented, false);
   }
   assert.equal(f.calls.length, 0);
 
-  const submitEvt = { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
-  req.listeners.get('keydown')(submitEvt);
+  const submitEvt = req.dispatch('keydown', { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false });
   await Promise.resolve();await Promise.resolve();
-  assert.equal(submitEvt.prevented, true);
+  assert.equal(submitEvt.defaultPrevented, true);
   assert.equal(f.calls.length, 1);
   assert.equal(f.calls[0].requirement, '检查边界条件');
 });
@@ -520,8 +500,8 @@ test('explicit reuse mode never falls back to new review when candidates disappe
   assert.equal(f.q('.review-primary').disabled, true);
   const req = f.q('#review-requirement');
   req.value = '继续审核';
-  req.listeners.get('input')();
-  req.listeners.get('keydown')({ key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, preventDefault() {}, stopPropagation() {} });
+  req.dispatch('input');
+  req.dispatch('keydown', { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, preventDefault() {}, stopPropagation() {} });
   await Promise.resolve();
   assert.equal(f.calls.length, 0);
   f.controller.close();
@@ -577,7 +557,7 @@ test('model catalog uses short-TTL cache, supports manual refresh, skips reuse-m
   assert.equal(calls, 1);
   assert.deepEqual(f.q('#review-model').options.map(o => o.value), ['', 'opus']);
   f.q('#review-requirement').value = '快速发起';
-  f.q('#review-requirement').listeners.get('input')();
+  f.q('#review-requirement').dispatch('input');
   assert.equal(f.q('.review-primary').disabled, false);
 
   // Manual refresh bypasses cache and pulls updated catalog.
@@ -644,10 +624,10 @@ test('manual model refresh preserves valid model/effort, reports removed effort 
     },
   });
   f.controller.open(parent);await Promise.resolve();await Promise.resolve();
-  f.q('#review-agent').value = 'codex';f.q('#review-agent').listeners.get('change')();
+  f.q('#review-agent').value = 'codex';f.q('#review-agent').dispatch('change');
   await Promise.resolve();await Promise.resolve();
-  f.q('#review-model').value = 'native-codex';f.q('#review-model').listeners.get('change')();
-  f.q('#review-effort').value = 'high';f.q('#review-effort').listeners.get('change')();
+  f.q('#review-model').value = 'native-codex';f.q('#review-model').dispatch('change');
+  f.q('#review-effort').value = 'high';f.q('#review-effort').dispatch('change');
 
   // 1. Refresh returning the same catalog preserves both model and effort on submit.
   await f.q('.review-model-retry').click();await Promise.resolve();
@@ -677,10 +657,10 @@ test('manual model refresh preserves valid model/effort, reports removed effort 
   assert.match(f.q('.review-model-note').textContent, /不在当前列表/);
 
   // 4. Switching Agent during an in-flight manual refresh discards the stale refresh snapshot.
-  f.q('#review-model').value = 'codex-v2';f.q('#review-model').listeners.get('change')();
+  f.q('#review-model').value = 'codex-v2';f.q('#review-model').dispatch('change');
   pendingCodex = deferred();
   f.q('.review-model-retry').click();
-  f.q('#review-agent').value = 'claude';f.q('#review-agent').listeners.get('change')();
+  f.q('#review-agent').value = 'claude';f.q('#review-agent').dispatch('change');
   await Promise.resolve();await Promise.resolve();
   pendingCodex.resolve(codexCatalog);
   await Promise.resolve();await Promise.resolve();
@@ -689,10 +669,9 @@ test('manual model refresh preserves valid model/effort, reports removed effort 
 
   // 5. Key-repeat Ctrl+Enter is consumed and does not trigger submit.
   f.q('#review-requirement').value = '不连发';
-  f.q('#review-requirement').listeners.get('input')();
-  const repeatEvt = {key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, repeat: true, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; }};
-  f.q('#review-requirement').listeners.get('keydown')(repeatEvt);
-  assert.equal(repeatEvt.prevented, true);
+  f.q('#review-requirement').dispatch('input');
+  const repeatEvt = f.q('#review-requirement').dispatch('keydown', { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, repeat: true });
+  assert.equal(repeatEvt.defaultPrevented, true);
   assert.equal(f.calls.length, 1);
   f.controller.stop();
 });

@@ -1,28 +1,7 @@
 import test from 'node:test';
+import { element } from './fixtures/dom.js';
 import assert from 'node:assert/strict';
 import { createQuotaView, expectedRemainingPercent, resetText } from '../src/quota/view.js';
-
-class Node {
-  constructor(tag = '') {
-    this.tag = tag;
-    this.children = [];
-    this.attributes = new Map();
-    this.listeners = new Map();
-    this.classes = new Set();
-    this.classList = { toggle: (name, enabled) => enabled ? this.classes.add(name) : this.classes.delete(name) };
-    this.textContent = '';
-  }
-  append(...nodes) { this.children.push(...nodes); }
-  replaceChildren(...nodes) { this.children = nodes; }
-  setAttribute(name, value) { this.attributes.set(name, String(value)); }
-  getAttribute(name) { return this.attributes.get(name); }
-  addEventListener(name, callback) { this.listeners.set(name, callback); }
-  removeEventListener(name, callback) {
-    if (this.listeners.get(name) === callback) this.listeners.delete(name);
-  }
-  contains(target) { return this === target || this.children.some(node => node.contains(target)); }
-  dispatch(name, event = {}) { this.listeners.get(name)?.({ target: this, ...event }); }
-}
 
 const now = Date.UTC(2026, 0, 1);
 const windowAt = (minutes, fraction, usedPercent = 40) => ({
@@ -33,10 +12,10 @@ const input = windows => ({ provider: 'codex', snapshot: { status: 'available', 
 const textOf = node => [node.textContent, ...node.children.map(textOf)].join(' ');
 
 function fixture(initialTime = now) {
-  const root = new Node();
-  const documentRef = new Node();
-  documentRef.createElement = tag => new Node(tag);
-  documentRef.createElementNS = (_, tag) => new Node(tag);
+  const root = element();
+  const documentRef = element();
+  documentRef.createElement = element;
+  documentRef.createElementNS = (_, tag) => element(tag);
   const timers = new Map();
   const timeouts = new Map();
   const intervals = [];
@@ -52,7 +31,7 @@ function fixture(initialTime = now) {
   });
   const button = root.children[0];
   const panel = root.children[1];
-  const allCharts = node => [...(node.tag === 'svg' ? [node] : []), ...node.children.flatMap(allCharts)];
+  const allCharts = node => [...(node.localName === 'svg' ? [node] : []), ...node.children.flatMap(allCharts)];
   const charts = () => allCharts(panel);
   const chart = () => charts()[0];
   const byClass = name => chart().children.filter(node => node.getAttribute('class') === name);
@@ -101,19 +80,19 @@ test('missing and invalid reset metadata cannot produce a pace marker', () => {
 test('used color grows clockwise from noon while the number shows remaining allowance', () => {
   const f = fixture();
   f.view.render(input([windowAt(300, 0.5, 0)]));
-  assert.equal(f.chart().children.filter(node => node.tag === 'circle').length, 1);
-  assert.equal(f.byClass('quota-short').find(node => node.tag === 'text').textContent, '100%');
+  assert.equal(f.chart().children.filter(node => node.localName === 'circle').length, 1);
+  assert.equal(f.byClass('quota-short').find(node => node.localName === 'text').textContent, '100%');
   for (const used of [25, 50, 75, 100]) {
     f.view.render(input([windowAt(300, 0.5, used)]));
-    const arc = f.byClass('quota-short').find(node => node.tag === 'circle');
+    const arc = f.byClass('quota-short').find(node => node.localName === 'circle');
     assert.equal(arc.getAttribute('stroke-dasharray'), `${used} 100`);
     closeTo(arc.getAttribute('stroke-dashoffset') ?? 0, 0);
     assert.equal(arc.getAttribute('transform'), 'rotate(-90 28 28)');
-    assert.equal(f.byClass('quota-short').find(node => node.tag === 'text').textContent, `${100 - used}%`);
+    assert.equal(f.byClass('quota-short').find(node => node.localName === 'text').textContent, `${100 - used}%`);
   }
   f.view.render(input([windowAt(300, 0.5, 100)]));
-  assert.equal(f.chart().children.filter(node => node.tag === 'circle').length, 2);
-  assert.equal(f.byClass('quota-short').find(node => node.tag === 'text').textContent, '0%');
+  assert.equal(f.chart().children.filter(node => node.localName === 'circle').length, 2);
+  assert.equal(f.byClass('quota-short').find(node => node.localName === 'text').textContent, '0%');
   assert.equal(f.byClass('quota-pace-marker').length, 1);
 });
 
@@ -139,8 +118,8 @@ test('two rings use independent reset clocks and omit scoped windows from the me
   closeTo(markers[0].getAttribute('y1'), 28);
   closeTo(markers[1].getAttribute('x1'), 9.3);
   closeTo(markers[1].getAttribute('y1'), 28);
-  assert.equal(f.byClass('quota-short').find(node => node.tag === 'circle').getAttribute('r'), '25');
-  assert.equal(f.byClass('quota-week').find(node => node.tag === 'circle').getAttribute('r'), '20');
+  assert.equal(f.byClass('quota-short').find(node => node.localName === 'circle').getAttribute('r'), '25');
+  assert.equal(f.byClass('quota-week').find(node => node.localName === 'circle').getAttribute('r'), '20');
 });
 
 test('invalid or expired windows and unavailable snapshots show no reference', () => {
@@ -222,7 +201,7 @@ test('quota popup exposes persistent source selector independent of refresh and 
   f.button.dispatch('click');
   const field = f.panel.children.find(node => node.className === 'quota-source-field');
   assert.ok(field, 'popup must include a source selector');
-  const select = field.children.find(node => node.tag === 'select');
+  const select = field.children.find(node => node.localName === 'select');
   assert.deepEqual(select.children.map(node => [node.value, node.textContent]), [
     ['auto', '自动跟随会话'], ['codex', 'Codex / ChatGPT'], ['claude', 'Claude'], ['antigravity', 'Antigravity'],
   ]);
@@ -231,7 +210,7 @@ test('quota popup exposes persistent source selector independent of refresh and 
   assert.deepEqual(f.sources, ['claude']); assert.equal(f.refreshes(), 0);
   f.view.render({ ...input([]), source: 'claude', provider: 'claude', loading: true });
   assert.equal(f.panel.hidden, false);
-  assert.equal(select.value, 'claude'); assert.equal(select.disabled, undefined);
+  assert.equal(select.value, 'claude'); assert.equal(select.disabled, false);
   assert.match(textOf(f.button), /Claude/);
   assert.match(textOf(f.panel), /当前登录账户/);
   f.view.stop(); assert.equal(select.listeners.size, 0);
@@ -310,7 +289,7 @@ test('Antigravity renders two adaptive double rings and removes absent groups an
   assert.equal(f.charts().length, 1); assert.doesNotMatch(textOf(f.button), /第三方/);
   render(windows.filter(w => w.id === 'gemini-weekly'));
   assert.equal(f.charts().length, 1);
-  assert.equal(f.byClass('quota-track').length, 1); assert.equal(f.byClass('quota-week').filter(n => n.tag === 'text').length, 1);
+  assert.equal(f.byClass('quota-track').length, 1); assert.equal(f.byClass('quota-week').filter(n => n.localName === 'text').length, 1);
   render(windows);
   assert.equal(f.charts().length, 2, 'a returning group should reappear from fresh data');
   f.button.dispatch('click');

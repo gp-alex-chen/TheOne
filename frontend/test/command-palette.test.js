@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { element } from './fixtures/dom.js';
 import assert from 'node:assert/strict';
 import { createCommandPalette, matchCommands } from '../src/ui/command-palette.js';
 import { buildWorkspaceCommands } from '../src/app/commands.js';
@@ -8,121 +9,17 @@ import { createWorkspaceController } from '../src/workspace/controller.js';
 import { createAppState } from '../src/state/app-state.js';
 
 function makeDomFixture() {
-  const docListeners = new Map();
-  const documentRef = {
-    activeElement: null,
-    addEventListener(type, fn) {
-      if (!docListeners.has(type)) docListeners.set(type, new Set());
-      docListeners.get(type).add(fn);
-    },
-    removeEventListener(type, fn) {
-      docListeners.get(type)?.delete(fn);
-      if (docListeners.get(type)?.size === 0) docListeners.delete(type);
-    },
-    dispatch(type, values = {}) {
-      const event = {
-        target: this,
-        prevented: false,
-        stopped: false,
-        preventDefault() { this.prevented = true; },
-        stopPropagation() { this.stopped = true; },
-        ...values,
-      };
-      for (const fn of [...(docListeners.get(type) || [])]) fn(event);
-      return event;
-    },
-    listenerCount(type) {
-      return docListeners.get(type)?.size || 0;
-    },
-  };
-
-  function makeNode(tag, className = '', textContent = '') {
-    const listeners = new Map();
-    const attrs = new Map();
-    const classes = new Set(String(className || '').split(/\s+/).filter(Boolean));
-    const node = {
-      tag,
-      id: '',
-      className,
-      textContent,
-      value: '',
-      hidden: false,
-      disabled: false,
-      tabIndex: 0,
-      dataset: {},
-      style: {},
-      children: [],
-      parentNode: null,
-      scrolled: 0,
-      classList: {
-        add: (...names) => names.forEach((n) => classes.add(n)),
-        remove: (...names) => names.forEach((n) => classes.delete(n)),
-        contains: (name) => classes.has(name),
-        toggle: (name, force) => {
-          const next = force === undefined ? !classes.has(name) : Boolean(force);
-          if (next) classes.add(name);
-          else classes.delete(name);
-          return next;
-        },
-      },
-      append(...nodes) { nodes.forEach((child) => this.appendChild(child)); },
-      replaceChildren(...nodes) {
-        for (const child of this.children) child.parentNode = null;
-        this.children = [];
-        this.append(...nodes);
-      },
-      appendChild(child) {
-        child.parentNode = this;
-        this.children.push(child);
-        return child;
-      },
-      remove() {
-        if (!this.parentNode) return;
-        this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
-        this.parentNode = null;
-      },
-      set innerHTML(_v) { this.children = []; },
-      setAttribute(name, value) { attrs.set(name, String(value)); },
-      getAttribute(name) { return attrs.get(name); },
-      removeAttribute(name) { attrs.delete(name); },
-      focus() { documentRef.activeElement = this; },
-      select() {},
-      scrollIntoView() { this.scrolled += 1; },
-      contains(target) { return target === this || this.children.some((c) => c.contains?.(target)); },
-      addEventListener(type, fn) {
-        if (!listeners.has(type)) listeners.set(type, new Set());
-        listeners.get(type).add(fn);
-      },
-      removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
-      dispatch(type, values = {}) {
-        const event = {
-          target: this,
-          prevented: false,
-          stopped: false,
-          preventDefault() { this.prevented = true; },
-          stopPropagation() { this.stopped = true; },
-          ...values,
-        };
-        for (const fn of [...(listeners.get(type) || [])]) fn(event);
-        return event;
-      },
-      querySelectorAll(selector) {
-        const all = this.children.flatMap((c) => [c, ...c.querySelectorAll('*')]);
-        return all.filter((item) => selector.split(',').some((part) => {
-          const s = part.trim();
-          return s === '*'
-            || s === item.tag
-            || (s.startsWith('#') && item.id === s.slice(1))
-            || (s.startsWith('.') && item.classList.contains(s.slice(1)));
-        }));
-      },
-      querySelector(selector) { return this.querySelectorAll(selector)[0] || null; },
-    };
+  const documentRef = element('document');
+  function makeNode(...args) {
+    const node = element(...args);
+    node.ownerDocument = documentRef;
+    node.scrolled = 0;
+    node.scrollIntoView = () => node.scrolled++;
+    node.select = () => {};
     return node;
   }
-
   documentRef.body = makeNode('body');
-  documentRef.createElement = (tag) => makeNode(tag);
+  documentRef.createElement = makeNode;
   const workspaceRoot = { inert: false };
   const terminalFocus = makeNode('textarea', 'xterm-helper-textarea');
   terminalFocus.focus();
@@ -240,7 +137,7 @@ test('createCommandPalette supports Emacs navigation, IME safety, focus restorat
     { key: 'PageDown', keyCode: 229 },
   ]) {
     const evt = input.dispatch('keydown', imeEvent);
-    assert.equal(evt.prevented, false);
+    assert.equal(evt.defaultPrevented, false);
   }
   assert.equal(input.getAttribute('aria-activedescendant'), beforeIme);
   assert.deepEqual(executed, []);
@@ -248,7 +145,7 @@ test('createCommandPalette supports Emacs navigation, IME safety, focus restorat
 
   // Ctrl+G aborts palette and restores original terminal focus.
   const abortEvt = input.dispatch('keydown', { key: 'g', ctrlKey: true });
-  assert.equal(abortEvt.prevented, true);
+  assert.equal(abortEvt.defaultPrevented, true);
   assert.equal(palette.isOpen(), false);
   assert.equal(f.workspaceRoot.inert, false);
   assert.equal(f.documentRef.activeElement, f.terminalFocus);
@@ -260,10 +157,10 @@ test('createCommandPalette supports Emacs navigation, IME safety, focus restorat
   assert.equal(rows().length, 1);
   // With non-empty query, Home/End should not be hijacked by the list.
   const homeWithText = input.dispatch('keydown', { key: 'Home' });
-  assert.equal(homeWithText.prevented, false);
+  assert.equal(homeWithText.defaultPrevented, false);
 
   const enterEvt = input.dispatch('keydown', { key: 'Enter' });
-  assert.equal(enterEvt.prevented, true);
+  assert.equal(enterEvt.defaultPrevented, true);
   assert.equal(palette.isOpen(), false);
   assert.deepEqual(executed, ['first']);
   assert.equal(focusDuringRun, f.terminalFocus);

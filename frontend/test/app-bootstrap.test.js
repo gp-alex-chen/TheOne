@@ -1,6 +1,6 @@
 import { setImmediate as settleAsync } from 'node:timers/promises';
-import { installDocumentEvents, installListeners } from './fixtures/events.js';
-import { FakeNode } from './fixtures/dom.js';
+import { installDocumentEvents } from './fixtures/events.js';
+import { FakeNode, element, createDom } from './fixtures/dom.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createAgentController} from '../src/agents/controller.js';
@@ -27,34 +27,20 @@ function makeDocument(missing, extraIds = []) {
   const elements = new Map([...REQUIRED_IDS, ...extraIds]
     .filter((id) => id !== missing)
     .map((id) => [id, new FakeNode(id)]));
-  const documentRef = {
-    body: new FakeNode('body'),
-    documentElement: new FakeNode('html'),
-    getElementById: (id) => elements.get(id) || null,
-    createElement: (tag) => {
-      const node = new FakeNode(tag);
-      node.tagName = String(tag).toUpperCase();
-      return node;
-    },
-    createTextNode: (text) => ({ nodeType: 3, textContent: String(text) }),
-  };
+  const {documentRef} = createDom();
+  documentRef.getElementById = id => elements.get(id) || null;
   return { documentRef, elements };
 }
 
 function makeFixture(options = {}) {
   const { documentRef, elements } = makeDocument(options.missing, options.extraIds);
-  const windowListeners = new Map();
   const animationFrames = [];
-  const windowRef = {
-    addEventListener: (name, callback) => windowListeners.set(name, callback),
-    removeEventListener: (name, callback) => {
-      if (windowListeners.get(name) === callback) windowListeners.delete(name);
-    },
+  const windowRef = Object.assign(element('window'), {
     requestAnimationFrame: (callback) => {
       animationFrames.push(callback);
       return animationFrames.length;
     },
-  };
+  });
   const runtimeListeners = new Map();
   const eventsOff = [];
   const runtime = {
@@ -181,7 +167,6 @@ function makeFixture(options = {}) {
     documentRef,
     elements,
     windowRef,
-    windowListeners,
     runtimeListeners,
     eventsOff,
     animationFrames,
@@ -253,7 +238,7 @@ test('start is idempotent and initializes session/settings once', async () => {
   const second = fixture.app.start();
   assert.equal(first, second);
   assert.equal(fixture.runtimeListeners.size, 13);
-  assert.equal(fixture.windowListeners.size, 1);
+  assert.equal(fixture.windowRef.listeners.size, 1);
   assert.deepEqual(fixture.calls.starts, { agent: 0, terminal: 0, session: 0, settings: 0, usage: 0 });
   await first;
   assert.deepEqual(fixture.calls.starts, { agent: 1, terminal: 0, session: 1, settings: 1, usage: 1 });
@@ -295,7 +280,7 @@ test('runtime and resize events route to the matching controllers', async () => 
   fixture.calls.factories.terminal.onExit('token');
   fixture.runtimeListeners.get('update:state')('下载中');
   fixture.runtimeListeners.get('update:progress')(42);
-  fixture.windowListeners.get('resize')();
+  fixture.windowRef.dispatch('resize');
   assert.deepEqual(fixture.calls.routed, [
     ['usage-visible', { force: false }, []],
     ['agents', ['agent']], ['data', ['token', 'b64']], ['exit', ['token']],
@@ -364,7 +349,7 @@ test('stop is idempotent and uses returned event cancellation functions', async 
   fixture.app.stop();
   fixture.app.stop();
   assert.deepEqual(fixture.calls.stops, { agent: 1, terminal: 0, session: 1, settings: 1, usage: 1 });
-  assert.equal(fixture.windowListeners.size, 0);
+  assert.equal(fixture.windowRef.listeners.size, 0);
   assert.equal(fixture.runtimeListeners.size, 0);
   assert.deepEqual(fixture.eventsOff, []);
   assert.equal(fixture.calls.dailyStarts, 0);
@@ -593,10 +578,10 @@ test('quota popup selection is wired through application persistence and a fresh
     first.calls.factories.terminal.onActivate('claude-1');
     const root = first.elements.get('account-quota');
     const [button, panel] = root.children;
-    button.listeners.get('click')();
+    button.click();
     const field = panel.children.find(node => node.className === 'quota-source-field');
     const select = field.children.find(node => node.className === 'quota-source-select');
-    select.value = 'codex'; select.listeners.get('change')();
+    select.value = 'codex'; select.dispatch('change');
     assert.equal(panel.hidden, false, 'selection must keep the popup open');
     assert.equal(button.children[0].textContent, 'Codex · 订阅额度');
     first.app.state.activeToken = null;
@@ -616,7 +601,7 @@ test('quota popup selection is wired through application persistence and a fresh
     assert.equal(queries.at(-1), 'codex');
     const select = root.children[1].children.find(node => node.className === 'quota-source-field').children[1];
     assert.equal(select.value, 'codex');
-    select.value = 'auto'; select.listeners.get('change')();
+    select.value = 'auto'; select.dispatch('change');
     assert.equal(root.hidden, false);
     assert.equal(root.children[0].children[0].textContent, '订阅额度 · 跟随会话');
   } finally { restarted.app.stop(); }
@@ -637,12 +622,12 @@ test('Codex reset card popup confirms once and applies the returned account quot
  const find = (node, name) => node.className === name ? node : node.children.map(child => find(child, name)).find(Boolean);
  try {
   await f.app.start();
-  const root = f.elements.get('account-quota'); root.children[0].listeners.get('click')();
+  const root = f.elements.get('account-quota'); root.children[0].click();
   await Promise.resolve(); await Promise.resolve();
-  find(root, 'quota-credit-view').listeners.get('click')();
+  find(root, 'quota-credit-view').click();
   await Promise.resolve(); await Promise.resolve();
-  find(root, 'quota-credit-use').listeners.get('click')(); assert.equal(uses, 0);
-  find(root, 'quota-credit-confirm').listeners.get('click')();
+  find(root, 'quota-credit-use').click(); assert.equal(uses, 0);
+  find(root, 'quota-credit-confirm').click();
   await Promise.resolve(); await Promise.resolve();
   assert.equal(uses, 1); assert.equal(find(root, 'quota-credit-count').textContent, '可用 0 张');
   assert.equal(find(root, 'quota-credit-use'), undefined);
@@ -659,16 +644,16 @@ test('opening quota popup and changing sources never reads reset cards until Vie
  const find = (node, name) => node.className === name ? node : node.children.map(child => find(child, name)).find(Boolean);
  try {
   await f.app.start(); const root = f.elements.get('account-quota');
-  root.children[0].listeners.get('click')(); await Promise.resolve(); await Promise.resolve();
+  root.children[0].click(); await Promise.resolve(); await Promise.resolve();
   assert.equal(reads, 0);
   const select = find(root, 'quota-source-select');
-  select.value = 'claude'; select.listeners.get('change')();
-  select.value = 'codex'; select.listeners.get('change')();
+  select.value = 'claude'; select.dispatch('change');
+  select.value = 'codex'; select.dispatch('change');
   await Promise.resolve(); await Promise.resolve(); assert.equal(reads, 0);
-  find(root, 'quota-credit-view').listeners.get('click')();
+  find(root, 'quota-credit-view').click();
   await Promise.resolve(); await Promise.resolve(); assert.equal(reads, 1);
   await f.app.controllers.quota.refresh(true); assert.equal(reads, 1);
-  root.children[0].listeners.get('click')(); root.children[0].listeners.get('click')();
+  root.children[0].click(); root.children[0].click();
   await Promise.resolve(); assert.equal(reads, 1);
  } finally { f.app.stop(); }
 });
@@ -801,7 +786,6 @@ test('a retired startup rejection does not report errors in the restarted worksp
 
 test('workspace global shortcuts toggle sidebar, focus search, switch panes, open settings, and zoom terminal font', async () => {
   const f = makeFixture();
-  const docListeners = installListeners(f.documentRef);
   let searchFocused = 0, settingsToggled = 0, sidebarToggled = 0, sidebarExpanded = 0;
   const focusedPanes = [];
   const appliedFontSizes = [];
@@ -815,26 +799,24 @@ test('workspace global shortcuts toggle sidebar, focus search, switch panes, ope
   f.app.controllers.terminal.applyFontSize = (size) => { appliedFontSizes.push(size); return size; };
 
   await f.app.start();
-  const dispatchKey = (key, extras = {}) => {
-    const event = { key, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, preventDefault() { this.prevented = true; }, ...extras };
-    for (const fn of docListeners.get('keydown') || []) fn(event);
-    return event;
-  };
+  const dispatchKey = (key, extras = {}) => f.documentRef.dispatch('keydown', {
+    key, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...extras,
+  });
 
-  assert.equal(dispatchKey('B', { ctrlKey: true, shiftKey: true }).prevented, true);
-  assert.equal(dispatchKey('B', { ctrlKey: true, shiftKey: true, repeat: true }).prevented, true);
+  assert.equal(dispatchKey('B', { ctrlKey: true, shiftKey: true }).defaultPrevented, true);
+  assert.equal(dispatchKey('B', { ctrlKey: true, shiftKey: true, repeat: true }).defaultPrevented, true);
   assert.equal(sidebarToggled, 1);
-  assert.equal(dispatchKey('K', { ctrlKey: true, shiftKey: true }).prevented, true);
+  assert.equal(dispatchKey('K', { ctrlKey: true, shiftKey: true }).defaultPrevented, true);
   assert.equal(sidebarExpanded, 1);
   assert.equal(searchFocused, 1);
-  assert.equal(dispatchKey(',', { ctrlKey: true }).prevented, true);
-  assert.equal(dispatchKey(',', { ctrlKey: true, repeat: true }).prevented, true);
+  assert.equal(dispatchKey(',', { ctrlKey: true }).defaultPrevented, true);
+  assert.equal(dispatchKey(',', { ctrlKey: true, repeat: true }).defaultPrevented, true);
   assert.equal(settingsToggled, 1);
-  assert.equal(dispatchKey('2', { altKey: true }).prevented, true);
+  assert.equal(dispatchKey('2', { altKey: true }).defaultPrevented, true);
   assert.deepEqual(focusedPanes, ['pane-1']);
-  assert.equal(dispatchKey('=', { ctrlKey: true }).prevented, true);
-  assert.equal(dispatchKey('-', { ctrlKey: true }).prevented, true);
-  assert.equal(dispatchKey('0', { ctrlKey: true }).prevented, true);
+  assert.equal(dispatchKey('=', { ctrlKey: true }).defaultPrevented, true);
+  assert.equal(dispatchKey('-', { ctrlKey: true }).defaultPrevented, true);
+  assert.equal(dispatchKey('0', { ctrlKey: true }).defaultPrevented, true);
   assert.deepEqual(appliedFontSizes, [15, 13, 14]);
 
   // Shortcuts must pause while a modal marks the workspace inert.
@@ -843,12 +825,11 @@ test('workspace global shortcuts toggle sidebar, focus search, switch panes, ope
   assert.equal(sidebarToggled, 1);
 
   f.app.stop();
-  assert.equal(docListeners.size, 0);
+  assert.equal(f.documentRef.listeners.size, 0);
 });
 
 test('bootstrap wires terminal onShortcut, dismisses transient menus when modals open, and blocks toast switching during inert modals', async () => {
   const f = makeFixture();
-  installListeners(f.documentRef);
   const dismissed = [];
   const focusedPanes = [];
   const shownSessions = [];
@@ -916,7 +897,6 @@ test('bootstrap forwards term:exit detail payload and wires terminal onReopen to
 
 test('bootstrap wires Alt+X and Ctrl+Shift+P to command palette, intercepts xterm, and respects inert modals', async () => {
   const f = makeFixture();
-  const docListeners = installListeners(f.documentRef);
   const dismissed = [];
   f.app.controllers.session.dismissTransientMenus = () => dismissed.push('session');
   await f.app.start();
@@ -947,17 +927,10 @@ test('bootstrap wires Alt+X and Ctrl+Shift+P to command palette, intercepts xter
   assert.equal(f.app.controllers.commandPalette.isOpen(), true);
 
   // Pressing Alt+X again via document keydown toggles the palette closed.
-  const closeEvt = {
-    key: 'x',
-    altKey: true,
-    ctrlKey: false,
-    metaKey: false,
-    shiftKey: false,
-    preventDefault() { this.prevented = true; },
-    stopPropagation() { this.stopped = true; },
-  };
-  for (const fn of [...(docListeners.get('keydown') || [])]) fn(closeEvt);
-  assert.equal(closeEvt.prevented, true);
+  const closeEvt = f.documentRef.dispatch('keydown', {
+    key: 'x', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false,
+  });
+  assert.equal(closeEvt.defaultPrevented, true);
   assert.equal(f.app.controllers.commandPalette.isOpen(), false);
   assert.equal(f.elements.get('app').inert, false);
 
@@ -984,32 +957,16 @@ test('bootstrap wires Alt+X and Ctrl+Shift+P to command palette, intercepts xter
   assert.equal(f.app.controllers.commandPalette.isOpen(), false);
 
   f.app.stop();
-  assert.equal(docListeners.size, 0);
+  assert.equal(f.documentRef.listeners.size, 0);
 });
 
 test('bootstrap subscribes to dev:css-updated, hot-swaps stylesheet, resizes workspace, and cleans up on stop', async () => {
   const f = makeFixture();
-  const head = new FakeNode('head');
-  head.removeChild = (child) => {
-    const idx = head.children.indexOf(child);
-    if (idx >= 0) {
-      head.children.splice(idx, 1);
-      child.parentNode = null;
-    }
-    return child;
-  };
-  head.insertBefore = (child, ref) => {
-    child.parentNode = head;
-    const idx = ref ? head.children.indexOf(ref) : -1;
-    if (idx >= 0) head.children.splice(idx, 0, child);
-    else head.children.push(child);
-    return child;
-  };
-  const initialLink = new FakeNode('link');
+  const {head} = f.documentRef;
+  const initialLink = f.documentRef.createElement('link');
   initialLink.setAttribute('rel', 'stylesheet');
   initialLink.setAttribute('href', 'main.css');
   head.appendChild(initialLink);
-  f.documentRef.head = head;
 
   await f.app.start();
   const listener = f.runtimeListeners.get('dev:css-updated');
@@ -1021,7 +978,7 @@ test('bootstrap subscribes to dev:css-updated, hot-swaps stylesheet, resizes wor
   assert.equal(nextLink.getAttribute('href'), 'main.css?t=1700000001234-1');
 
   const resizeBefore = f.calls.resize;
-  nextLink.listeners.get('load')();
+  nextLink.dispatch('load');
   assert.deepEqual(head.children, [nextLink]);
   assert.equal(f.calls.resize, resizeBefore + 1);
 
@@ -1140,10 +1097,10 @@ test('background session history refresh keeps Git Diff open and preserves unsav
   assert.equal(f.app.controllers.gitDiff.isOpen(), true);
   const annotateBtn = findAll(diffView, (n) => String(n.textContent).includes('标注文件'))[0];
   assert.ok(annotateBtn, 'real Diff DOM must be constructed inside #gitdiff-view');
-  annotateBtn.listeners.get('click')();
+  annotateBtn.click();
   const ta = findAll(diffView, (n) => n.tagName === 'TEXTAREA')[0];
   ta.value = '正在输入的真实标注草稿';
-  ta.listeners.get('input')();
+  ta.dispatch('input');
 
   // Trigger sessions:history-changed and passive setSessionOptions -> Diff & unsaved composer survive!
   f.runtimeListeners.get('sessions:history-changed')?.(['antigravity']);
@@ -1154,8 +1111,8 @@ test('background session history refresh keeps Git Diff open and preserves unsav
   assert.equal(findAll(diffView, (n) => n.tagName === 'TEXTAREA')[0]?.value, '正在输入的真实标注草稿');
 
   // Save Repo A annotation and initiate AG send (SaveGitDiffNote stays pending).
-  findAll(diffView, (n) => n.textContent === '保存标注')[0].listeners.get('click')();
-  findAll(diffView, (n) => String(n.textContent).includes('发给 Antigravity'))[0].listeners.get('click')();
+  findAll(diffView, (n) => n.textContent === '保存标注')[0].click();
+  findAll(diffView, (n) => String(n.textContent).includes('发给 Antigravity'))[0].click();
   await Promise.resolve();
   assert.equal(typeof releaseAgSave, 'function');
 
@@ -1164,10 +1121,10 @@ test('background session history refresh keeps Git Diff open and preserves unsav
   f.calls.factories.terminal.onActivate('codex:b');
   assert.equal(f.app.controllers.gitDiff.isOpen(), false, 'explicit terminal activation closes Diff');
   await f.app.controllers.gitDiff.open('C:\\repoB');
-  findAll(diffView, (n) => String(n.textContent).includes('标注文件'))[0].listeners.get('click')();
+  findAll(diffView, (n) => String(n.textContent).includes('标注文件'))[0].click();
   const repoBTa = findAll(diffView, (n) => n.tagName === 'TEXTAREA')[0];
   repoBTa.value = '仓库B正在输入的标注';
-  repoBTa.listeners.get('input')();
+  repoBTa.dispatch('input');
 
   // Release Repo A's delayed AG save: must NOT hijack terminal back to Repo A, open AG dialog, or close Repo B Diff!
   releaseAgSave();
@@ -1301,7 +1258,7 @@ test('bootstrap wires lockFile and onDismiss when review feedback hands off to A
   const openedPresets = [];
   f.app.controllers.fileInstruction.open = async (session, preset) => { openedPresets.push({ session, preset }); };
   await f.app.controllers.reviewFeedback.open({ reviewId: 'rev-ag' });
-  await f.documentRef.body.querySelector('#review-feedback-send').listeners.get('click')();
+  await f.documentRef.body.querySelector('#review-feedback-send').click();
   assert.equal(openedPresets.length, 1);
   assert.equal(openedPresets[0].session.id, 'antigravity:parent');
   assert.equal(openedPresets[0].preset.lockFile, true);
@@ -1358,24 +1315,19 @@ test('bootstrap refreshes feedback parent status banner after runningAgents upda
 
 test('bootstrap debounces window resize, wires sidebar drag hold, and cancels pending resize on stop', async () => {
   const f = makeFixture();
-  const docListeners = new Map();
-  f.documentRef.addEventListener = (name, callback) => docListeners.set(name, callback);
-  f.documentRef.removeEventListener = (name, callback) => {
-    if (docListeners.get(name) === callback) docListeners.delete(name);
-  };
   await f.app.start();
   f.app.state.panes[0].token = 'agy-1';
 
-  f.windowListeners.get('resize')();
+  f.windowRef.dispatch('resize');
   assert.deepEqual(f.calls.resizeCalls.at(-1), { tokens: ['agy-1'], options: { debounce: true } });
 
   const divider = f.elements.get('sidebar-divider');
-  divider.listeners.get('pointerdown')({ button: 0, pointerId: 5, clientX: 240, preventDefault() {} });
+  divider.dispatch('pointerdown', { button: 0, pointerId: 5, clientX: 240, preventDefault() {} });
   assert.deepEqual(f.calls.resizeHolds.at(-1), { key: 'sidebar-divider', active: true, options: undefined });
-  docListeners.get('pointermove')({ pointerId: 5, clientX: 300, preventDefault() {} });
+  f.documentRef.dispatch('pointermove', { pointerId: 5, clientX: 300, preventDefault() {} });
   assert.equal(f.calls.resizeCalls.length, 1);
 
-  docListeners.get('pointerup')({ pointerId: 5 });
+  f.documentRef.dispatch('pointerup', { pointerId: 5 });
   assert.deepEqual(f.calls.resizeHolds.at(-1), { key: 'sidebar-divider', active: false, options: { flush: false } });
   assert.deepEqual(f.calls.resizeCalls.at(-1), { tokens: ['agy-1'], options: undefined });
 
@@ -1485,7 +1437,7 @@ test('review:draft retains pending draft across early toast click and timeout, a
   };
   const toastBody = findByClass(f.documentRef.body, 'toast-body');
   assert.ok(toastBody, 'expected real toast body');
-  toastBody.listeners.get('click')();
+  toastBody.click();
   assert.equal(opened.length, 1);
   assert.ok(findByClass(f.documentRef.body, 'toast-item'), 'early click while blocked must not discard toast');
 
@@ -1733,7 +1685,6 @@ test('shortcuts triggered while holding a left-click to dismiss context menu do 
     },
   });
   const {docBubble, dispatch} = installDocumentEvents(f.documentRef);
-  installListeners(f.windowRef);
   f.windowRef.innerWidth = 1200;
   f.windowRef.innerHeight = 800;
   f.app.controllers.terminal.beginLaunch = (token, name, meta = {}) => ({ token, labelText: name, exited: false, ...meta });
@@ -1816,7 +1767,7 @@ test('shortcuts triggered while holding a left-click to dismiss context menu do 
     fn({ altKey: false, ctrlKey: true, metaKey: false, shiftKey: false, key: ',', code: 'Comma', preventDefault() {}, stopPropagation() {} });
   }
   const kbClick = dispatch(settingsTab, 'click', { button: 0, detail: 0, pointerId: -1 });
-  assert.equal(kbClick.propagationStopped, false);
+  assert.equal(kbClick.cancelBubble, false);
   assert.equal(settingsTabClicks, 1);
   dispatch(winClose, 'pointerup', { button: 0, pointerId: 1 });
   dispatch(winClose, 'click', { button: 0, pointerId: 1 });
@@ -1852,17 +1803,17 @@ test('review creation opens the returned runtime and native deletion forgets its
   await settleAsync();
   const input = body.querySelector('#review-requirement');
   input.value = '核对变更';
-  input.listeners.get('input')();
+  input.dispatch('input');
   const start = button('review-primary');
   assert.equal(start.disabled, false);
-  await start.listeners.get('click')();
+  await start.click();
   assert.deepEqual(actions.splice(0), [['start', 'p', '核对变更'], ['open', record]]);
 
   f.calls.factories.session.onDeleteReview({reviewId: record.id, id: 'child-1'});
   await settleAsync();
   const confirm = button('review-delete-confirm');
   assert.equal(confirm.disabled, false);
-  await confirm.listeners.get('click')();
+  await confirm.click();
   assert.deepEqual(actions, [
     ['delete', record.id], ['forget', {reviewId: record.id, targetId: 'child-1'}], ['reload'],
   ]);
@@ -1901,7 +1852,7 @@ test('startup failure rolls back subscriptions and controllers and permits a fre
     };
     await assert.rejects(f.app.start(), /setup/);
     assert.equal(f.app.ready, null);
-    assert.equal(f.windowListeners.size, 0);
+    assert.equal(f.windowRef.listeners.size, 0);
     assert.equal(f.runtimeListeners.size, 0);
     assert.equal(f.elements.get('terminal').inert, false);
     fail = false;

@@ -8,7 +8,7 @@ import { createSettingsController } from '../src/settings/controller.js';
 import { createUpdateController } from '../src/updates/controller.js';
 import { createPreferenceStorage } from '../src/settings/storage.js';
 
-import { FakeNode } from './fixtures/dom.js';
+import { FakeNode, element } from './fixtures/dom.js';
 
 function fixture(options = {}) {
   const state = createAppState();
@@ -17,19 +17,11 @@ function fixture(options = {}) {
   settingsButton.getBoundingClientRect = () => ({ left: 10, top: 700 });
   const settingsMenu = new FakeNode();
   const workspaceRoot = options.workspaceRoot || new FakeNode();
-  const documentRef = {
+  const documentRef = Object.assign(new FakeNode(), {
     activeElement: settingsButton,
     documentElement: { dataset: {} },
-    listeners: new Map(),
-    addEventListener(name, callback) { this.listeners.set(name, callback); },
-    removeEventListener(name) { this.listeners.delete(name); },
-  };
-  const windowRef = {
-    innerHeight: 800,
-    listeners: new Map(),
-    addEventListener(name, callback) { this.listeners.set(name, callback); },
-    removeEventListener(name) { this.listeners.delete(name); },
-  };
+  });
+  const windowRef = Object.assign(new FakeNode(), {innerHeight: 800});
   const storageValues = new Map(Object.entries(options.storage || {}));
   const storage = options.preferenceStorage || {
     getItem: (key) => {
@@ -79,13 +71,7 @@ function fixture(options = {}) {
     documentRef,
     windowRef,
     storage,
-    el: (tag, className, text) => {
-      const node = new FakeNode();
-      node.tagName = tag.toUpperCase();
-      node.className = className || '';
-      node.textContent = text || '';
-      return node;
-    },
+    el: element,
     setStatus: (message, kind) => statuses.push({ message, kind }),
     updateController,
     ...dialogDeps,
@@ -113,7 +99,7 @@ test('toolbar theme toggle persists UI mode without changing the saved terminal 
   await f.controller.initialize();
   const terminalCalls = f.applied.length;
   f.controller.start(); f.controller.start();
-  f.themeButton.listeners.get('click')();
+  f.themeButton.click();
   assert.equal(f.documentRef.documentElement.dataset.theme, 'dark');
   assert.equal(f.storage.getItem('ui-theme'), 'dark');
   assert.equal(f.storage.getItem('term-theme'), 'dracula');
@@ -154,7 +140,7 @@ test('animation switch applies immediately and restores through fresh controller
     f.controller.open();
     const toggle = childWith(f.panels.appearance, 'setting', 'ui-animations');
     assert.ok(toggle, 'appearance contains the animation switch');
-    toggle.listeners.get('click')();
+    toggle.click();
     assert.equal(toggle.getAttribute('aria-checked'), String(enabled));
     assert.equal(f.documentRef.documentElement.dataset.motion, enabled ? 'on' : 'off');
     assert.equal(f.settingsMenu.hidden, false);
@@ -300,7 +286,7 @@ test('shell selection validates pwsh and preserves menu on failure', async () =>
   });
   await fixtureData.controller.build();
   fixtureData.settingsMenu.hidden = false;
-  await childWith(fixtureData.settingsMenu, 'shell', 'pwsh').listeners.get('click')();
+  await childWith(fixtureData.settingsMenu, 'shell', 'pwsh').click();
   assert.equal(setCalls, 0);
   assert.equal(fixtureData.settingsMenu.hidden, false);
   assert.ok(allNodes(fixtureData.panels.terminal).some((node) => /pwsh.*不可用|不可用.*pwsh/.test(node.textContent)));
@@ -308,7 +294,7 @@ test('shell selection validates pwsh and preserves menu on failure', async () =>
   fixtureData.backend.ShellInstalled = async () => true;
   fixtureData.backend.SetShell = async () => { throw new Error('cannot save'); };
   await fixtureData.controller.build();
-  await childWith(fixtureData.settingsMenu, 'shell', 'pwsh').listeners.get('click')();
+  await childWith(fixtureData.settingsMenu, 'shell', 'pwsh').click();
   assert.equal(fixtureData.settingsMenu.hidden, false);
   assert.match(fixtureData.statuses.at(-1).message, /切换 Shell 失败/);
 
@@ -318,7 +304,7 @@ test('shell selection validates pwsh and preserves menu on failure', async () =>
   });
   await success.controller.build();
   success.settingsMenu.hidden = false;
-  await childWith(success.settingsMenu, 'shell', 'pwsh').listeners.get('click')();
+  await childWith(success.settingsMenu, 'shell', 'pwsh').click();
   assert.equal(success.settingsMenu.hidden, false);
   assert.equal(childWith(success.settingsMenu, 'shell', 'pwsh').getAttribute('aria-pressed'), 'true');
   assert.match(success.statuses.at(-1).message, /底层 Shell 已切换: pwsh/);
@@ -344,12 +330,12 @@ test('appearance uses semantic mode buttons and theme cards without closing', as
   }
   assert.equal(cards[0].getAttribute('aria-pressed'), 'true');
 
-  modes[1].listeners.get('click')();
+  modes[1].click();
   assert.equal(fixtureData.state.uiTheme, 'dark');
   assert.equal(fixtureData.settingsMenu.hidden, false);
   assert.deepEqual(modes.map((button) => button.getAttribute('aria-pressed')), ['false', 'true']);
 
-  cards[1].listeners.get('click')();
+  cards[1].click();
   assert.equal(fixtureData.settingsMenu.hidden, false);
   assert.equal(fixtureData.state.currentTheme, 'dracula');
   assert.equal(cards[1].getAttribute('aria-pressed'), 'true');
@@ -372,7 +358,7 @@ test('pwsh is checked during build and disabled when unavailable', async () => {
   assert.equal(countOccurrences(visibleText(pwsh), 'PowerShell 7'), 1);
   assert.equal(pwsh.disabled, true);
   assert.equal(pwsh.getAttribute('aria-disabled'), 'true');
-  await pwsh.listeners.get('click')();
+  await pwsh.click();
   assert.equal(setCalls, 0);
   assert.ok(allNodes(fixtureData.panels.terminal).some((node) => /pwsh.*不可用|不可用.*pwsh/.test(node.textContent)));
 });
@@ -419,14 +405,14 @@ test('terminal font-size controls render before shell and update without closing
   assert.match(increase.getAttribute('aria-label'), /放大/);
   assert.equal(reset.disabled, true);
 
-  decrease.listeners.get('click')();
+  decrease.click();
   assert.equal(output.textContent, '13 px');
   assert.equal(reset.disabled, false);
   assert.equal(fixtureData.settingsMenu.hidden, false);
-  increase.listeners.get('click')();
-  increase.listeners.get('click')();
+  increase.click();
+  increase.click();
   assert.equal(output.textContent, '15 px');
-  reset.listeners.get('click')();
+  reset.click();
   assert.equal(output.textContent, '14 px');
   assert.equal(reset.disabled, true);
   assert.equal(fixtureData.settingsMenu.hidden, false);
@@ -465,7 +451,7 @@ test('first settings click opens CSS-hidden menu and second click closes it', as
   const fixtureData = fixture({ GetShell: async () => { throw new Error('offline'); } });
   fixtureData.controller.start();
   let stopped = false;
-  await fixtureData.settingsButton.listeners.get('click')({
+  await fixtureData.settingsButton.click({
     stopPropagation: () => { stopped = true; },
   });
   await Promise.resolve();
@@ -474,7 +460,7 @@ test('first settings click opens CSS-hidden menu and second click closes it', as
   assert.equal(fixtureData.settingsMenu.hidden, false);
   assert.ok(fixtureData.settingsMenu.children.length > 0);
 
-  fixtureData.settingsButton.listeners.get('click')({ stopPropagation() {} });
+  fixtureData.settingsButton.click();
   assert.equal(fixtureData.settingsMenu.hidden, true);
 });
 
@@ -524,7 +510,7 @@ test('settings uses a modal dialog with semantic categories and close paths', as
   const fixtureData = fixture();
   fixtureData.controller.start();
   let buttonStopped = false;
-  fixtureData.settingsButton.listeners.get('click')({
+  fixtureData.settingsButton.click({
     stopPropagation: () => { buttonStopped = true; },
   });
   await Promise.resolve();
@@ -536,7 +522,7 @@ test('settings uses a modal dialog with semantic categories and close paths', as
   assert.equal(fixtureData.workspaceRoot.inert, true);
   assert.equal(fixtureData.panels.appearance.hidden, false);
   for (const button of fixtureData.categoryButtons) {
-    button.listeners.get('click')({stopPropagation() {}});
+    button.click();
     for (const tab of fixtureData.categoryButtons) {
       assert.equal(tab.getAttribute('aria-selected'), String(tab === button));
       assert.equal(fixtureData.panels[tab.dataset.category].hidden, tab !== button);
@@ -544,21 +530,21 @@ test('settings uses a modal dialog with semantic categories and close paths', as
   }
   assert.ok(fixtureData.panels.notifications.children.length > 0);
   assert.ok(fixtureData.panels.skills.children.length > 0);
-  assert.equal(typeof fixtureData.settingsClose.listeners.get('click'), 'function');
+  assert.equal(fixtureData.settingsClose.listenerCount('click'), 1);
 
   let dialogStopped = false;
-  fixtureData.settingsDialog.listeners.get('click')({
+  fixtureData.settingsDialog.click({
     stopPropagation: () => { dialogStopped = true; },
   });
   assert.equal(dialogStopped, true);
 
-  fixtureData.settingsMenu.listeners.get('click')({ target: fixtureData.settingsMenu });
+  fixtureData.settingsMenu.click({ target: fixtureData.settingsMenu });
   assert.equal(fixtureData.settingsMenu.hidden, true);
   assert.equal(fixtureData.settingsButton.focused, true);
 
   fixtureData.settingsButton.focused = false;
-  fixtureData.settingsButton.listeners.get('click')({ stopPropagation() {} });
-  fixtureData.documentRef.listeners.get('keydown')({ key: 'Escape' });
+  fixtureData.settingsButton.click();
+  fixtureData.documentRef.dispatch('keydown', { key: 'Escape' });
   assert.equal(fixtureData.settingsMenu.hidden, true);
   assert.equal(fixtureData.settingsButton.focused, true);
 });
@@ -566,14 +552,14 @@ test('settings uses a modal dialog with semantic categories and close paths', as
 test('window blur does not close the modal or change its category', async () => {
   const fixtureData = fixture();
   fixtureData.controller.start();
-  fixtureData.settingsButton.listeners.get('click')({ stopPropagation() {} });
+  fixtureData.settingsButton.click();
   await Promise.resolve();
   await Promise.resolve();
   assert.equal(fixtureData.windowRef.listeners.has('blur'), false);
 
-  fixtureData.categoryButtons[1].listeners.get('click')({ stopPropagation() {} });
+  fixtureData.categoryButtons[1].click();
   fixtureData.settingsButton.focused = false;
-  fixtureData.windowRef.listeners.get('blur')?.();
+  fixtureData.windowRef.dispatch('blur');
 
   assert.equal(fixtureData.settingsMenu.hidden, false);
   assert.equal(fixtureData.panels.terminal.hidden, false);
@@ -587,13 +573,13 @@ test('settings category persists across close and stale shell builds cannot writ
     GetShell: () => new Promise((resolve) => resolvers.push(resolve)),
   });
   fixtureData.controller.start();
-  fixtureData.settingsButton.listeners.get('click')({ stopPropagation() {} });
+  fixtureData.settingsButton.click();
   await Promise.resolve();
-  fixtureData.categoryButtons[1].listeners.get('click')({ stopPropagation() {} });
+  fixtureData.categoryButtons[1].click();
   assert.equal(fixtureData.panels.terminal.hidden, false);
   assert.equal(fixtureData.panels.appearance.hidden, true);
   assert.ok(fixtureData.panels.update.children.length > 0);
-  fixtureData.settingsClose.listeners.get('click')({ stopPropagation() {} });
+  fixtureData.settingsClose.click();
   assert.equal(fixtureData.settingsMenu.hidden, true);
 
   resolvers[0]('pwsh');
@@ -607,7 +593,7 @@ test('settings category persists across close and stale shell builds cannot writ
   );
   assert.equal(childWith(fixtureData.panels.terminal, 'shell', 'pwsh'), undefined);
 
-  fixtureData.settingsButton.listeners.get('click')({ stopPropagation() {} });
+  fixtureData.settingsButton.click();
   assert.equal(fixtureData.panels.terminal.hidden, false);
   assert.equal(fixtureData.panels.appearance.hidden, true);
 });
@@ -634,7 +620,7 @@ test('settings start and stop do not accumulate listeners', () => {
   assert.equal(fixtureData.categoryButtons[0].listenerCounts.get('click'), 2);
   assert.equal(fixtureData.categoryButtons[0].listeners.size, 1);
   fixtureData.controller.open('skills');
-  fixtureData.documentRef.listeners.get('keydown')({key: 'Escape'});
+  fixtureData.documentRef.dispatch('keydown', {key: 'Escape'});
   assert.equal(fixtureData.settingsMenu.hidden, true);
   fixtureData.controller.stop();
 });
@@ -651,7 +637,7 @@ test('settings dialog locks workspace inert via shared modal behavior and shows 
   assert.equal(workspaceRoot.inert, true);
   assert.equal(fixtureData.panels.terminal.hidden, false);
   const pwshCard = childWith(fixtureData.panels.terminal, 'shell', 'pwsh');
-  await pwshCard.listeners.get('click')();
+  await pwshCard.click();
   const feedback = allNodes(fixtureData.panels.terminal).find((node) => String(node.className || '').includes('settings-shell-feedback'));
   assert.ok(feedback);
   assert.equal(feedback.hidden, false);

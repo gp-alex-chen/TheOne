@@ -5,14 +5,7 @@ import { createPaneController } from '../src/panes/controller.js';
 import { createAppState } from '../src/state/app-state.js';
 import { createUsageController } from '../src/usage/controller.js';
 import { createUsageView } from '../src/usage/view.js';
-import { FakeNode } from './fixtures/dom.js';
-
-class Node extends FakeNode {
-  constructor(tag = 'div') {
-    super();
-    this.tagName = tag.toUpperCase();
-  }
-}
+import { element } from './fixtures/dom.js';
 
 async function settle() {
   await Promise.resolve();
@@ -26,10 +19,10 @@ test('pane assignment, usage requests, and per-pane rendering use the production
   state.panes[0].token = 'A';
   state.panes[1].token = 'B';
 
-  const terminalRoot = new Node('main');
-  const statusBar = new Node('header');
-  const documentRef = new Node('document');
-  documentRef.createElement = (tag) => new Node(tag);
+  const terminalRoot = element('main');
+  const statusBar = element('header');
+  const documentRef = element('document');
+  documentRef.createElement = element;
   const storage = new Map([['terminal-layout-mode', 'split-cols-2']]);
   const requests = [];
   const responses = new Map([
@@ -53,12 +46,7 @@ test('pane assignment, usage requests, and per-pane rendering use the production
       getItem: (key) => storage.get(key) || null,
       setItem: (key, value) => storage.set(key, value),
     },
-    el: (tag, className, text) => {
-      const node = new Node(tag);
-      node.className = className || '';
-      node.textContent = text || '';
-      return node;
-    },
+    el: element,
     setStatus() {},
     onChange: () => {
       usageView?.render(state);
@@ -68,7 +56,7 @@ test('pane assignment, usage requests, and per-pane rendering use the production
   usageView = createUsageView({
     surfaces: paneController.view.paneSurfaces(),
     documentRef,
-    windowRef: new Node('window'),
+    windowRef: element('window'),
   });
   usageController = createUsageController({
     state,

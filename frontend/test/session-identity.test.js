@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { element, createDom } from './fixtures/dom.js';
 import assert from 'node:assert/strict';
 import {createAppState} from '../src/state/app-state.js';
 import {isLiveTerminal, resolveLiveSessionToken, providerForSession} from '../src/sessions/identity.js';
@@ -116,31 +117,18 @@ test('delivery stages retain file task wording and unknown stages', () => {
 });
 
 test('delivery rows preserve class, identity dataset, title and safe text', () => {
-  const el = (tag, className, textContent) => ({tag, className, textContent, dataset: {}, children: [], append(...nodes) {this.children.push(...nodes);}});
   const item = {id: 'delivery', stage: 'accepted', message: '<img src=x>', path: 'synthetic/report.md'};
-  const row = createDeliveryRecord({el, item});
+  const row = createDeliveryRecord({el: element, item});
   assert.equal(row.className, 'review-feedback-record');assert.deepEqual(row.dataset, {taskId: item.id});
-  assert.deepEqual(row.children.map(node => [node.tag, node.textContent]), [['strong', '已接收'], ['span', item.message]]);
+  assert.deepEqual(row.children.map(node => [node.localName, node.textContent]), [['strong', '已接收'], ['span', item.message]]);
   assert.equal(row.title, item.path);
-  const empty = createDeliveryRecord({el, item: {id: 'empty', stage: 'unknown'}});
-  assert.equal(empty.children[1].textContent, '');assert.equal(empty.title, undefined);
+  const empty = createDeliveryRecord({el: element, item: {id: 'empty', stage: 'unknown'}});
+  assert.equal(empty.children[1].textContent, '');assert.equal(empty.title, '');
 });
 
 test('feedback navigation and file handoff consume structured providers before legacy key compatibility', async () => {
-  const documentRef = {}, state = createAppState();
-  const el = (tag, className = '', textContent = '') => ({
-    tag, className, textContent, children: [], value: '', dataset: {}, listeners: new Map(),
-    append(...nodes) {this.children.push(...nodes);}, appendChild(node) {this.children.push(node);return node;},
-    set innerHTML(value) {this.children = [];}, setAttribute() {},
-    addEventListener(type, callback) {this.listeners.set(type, callback);},
-    click() {return this.listeners.get('click')?.({target: this});}, focus() {documentRef.activeElement = this;},
-    querySelectorAll(selector) {
-      const nodes = this.children.flatMap(node => [node, ...node.querySelectorAll('*')]);
-      return nodes.filter(node => selector === '*' || selector === node.tag || selector === '#' + node.id);
-    },
-    querySelector(selector) {return this.querySelectorAll(selector)[0];},
-  });
-  documentRef.body = el('body');
+  const {documentRef, el} = createDom();
+  const state = createAppState();
   const review = {id: 'review', parentId: 'codex:legacy', parentName: '原会话', parentProvider: 'antigravity', dir: 'work'};
   const opened = [], files = [];
   const controller = createReviewFeedbackController({state, documentRef, el, workspaceRoot: {}, setStatus() {},

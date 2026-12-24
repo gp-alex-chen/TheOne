@@ -1,88 +1,18 @@
 import test from 'node:test';
+import { element, createDom } from './fixtures/dom.js';
 import assert from 'node:assert/strict';
 
 import { createDevCssReloader } from '../src/app/dev-css-reload.js';
 
-class FakeElement {
-  constructor(tag) {
-    this.tagName = tag.toUpperCase();
-    this.children = [];
-    this.parentNode = null;
-    this.attributes = new Map();
-    this.listeners = new Map();
-    this.rel = '';
-    this.href = '';
-  }
-  get nextSibling() {
-    if (!this.parentNode) return null;
-    const idx = this.parentNode.children.indexOf(this);
-    return idx >= 0 && idx + 1 < this.parentNode.children.length
-      ? this.parentNode.children[idx + 1]
-      : null;
-  }
-  appendChild(child) {
-    child.parentNode = this;
-    this.children.push(child);
-    return child;
-  }
-  insertBefore(child, reference) {
-    child.parentNode = this;
-    if (!reference) {
-      this.children.push(child);
-      return child;
-    }
-    const idx = this.children.indexOf(reference);
-    if (idx === -1) this.children.push(child);
-    else this.children.splice(idx, 0, child);
-    return child;
-  }
-  removeChild(child) {
-    const idx = this.children.indexOf(child);
-    if (idx >= 0) {
-      this.children.splice(idx, 1);
-      child.parentNode = null;
-    }
-    return child;
-  }
-  remove() {
-    this.parentNode?.removeChild(this);
-  }
-  setAttribute(name, value) {
-    this.attributes.set(name, String(value));
-    if (name === 'rel') this.rel = String(value);
-    if (name === 'href') this.href = String(value);
-  }
-  getAttribute(name) {
-    return this.attributes.has(name) ? this.attributes.get(name) : null;
-  }
-  addEventListener(name, fn) {
-    if (!this.listeners.has(name)) this.listeners.set(name, new Set());
-    this.listeners.get(name).add(fn);
-  }
-  removeEventListener(name, fn) {
-    this.listeners.get(name)?.delete(fn);
-  }
-  dispatch(name) {
-    for (const fn of [...(this.listeners.get(name) || [])]) fn();
-  }
-}
-
 function makeDoc(initialLinks = [{ rel: 'stylesheet', href: 'main.css' }]) {
-  const head = new FakeElement('head');
+  const {documentRef, el} = createDom();
   for (const spec of initialLinks) {
-    const link = new FakeElement('link');
+    const link = el('link');
     link.setAttribute('rel', spec.rel);
     link.setAttribute('href', spec.href);
-    head.appendChild(link);
+    documentRef.head.appendChild(link);
   }
-  return {
-    head,
-    createElement: (tag) => new FakeElement(tag),
-    querySelectorAll: (selector) => {
-      if (selector !== 'link[rel="stylesheet"]') return [];
-      return head.children.filter((node) => node.tagName === 'LINK' && node.getAttribute('rel') === 'stylesheet');
-    },
-  };
+  return documentRef;
 }
 
 test('createDevCssReloader swaps main.css atomically after load without FOUC and preserves base href', () => {
@@ -141,8 +71,8 @@ test('createDevCssReloader preserves existing stylesheet when replacement fails 
 
   assert.deepEqual(doc.head.children, [initialMain]);
   assert.equal(appliedCount, 0);
-  assert.equal(failedLink.listeners.get('load')?.size ?? 0, 0);
-  assert.equal(failedLink.listeners.get('error')?.size ?? 0, 0);
+  assert.equal(failedLink.listenerCount('load'), 0);
+  assert.equal(failedLink.listenerCount('error'), 0);
 });
 
 test('createDevCssReloader cancels superseded pending link on rapid reloads', () => {
@@ -163,7 +93,7 @@ test('createDevCssReloader cancels superseded pending link on rapid reloads', ()
   const secondPending = doc.head.children[1];
   assert.deepEqual(doc.head.children, [initialMain, secondPending]);
   assert.equal(firstPending.parentNode, null);
-  assert.equal(firstPending.listeners.get('load')?.size ?? 0, 0);
+  assert.equal(firstPending.listenerCount('load'), 0);
 
   // Even if an old listener were invoked manually, stale revision must be ignored.
   for (const fn of firstLoadListeners) fn();
@@ -209,6 +139,6 @@ test('createDevCssReloader appends into head when no initial link exists and no-
   assert.equal(emptyDoc.head.children.length, 1);
   assert.equal(emptyDoc.head.children[0].getAttribute('href'), 'main.css?t=999-1');
 
-  const headlessReloader = createDevCssReloader({ documentRef: { createElement: () => new FakeElement('link') } });
+  const headlessReloader = createDevCssReloader({ documentRef: { createElement: () => element('link') } });
   assert.equal(headlessReloader.reload({ updatedAt: 999 }), false);
 });

@@ -9,30 +9,8 @@ import { createAppState } from '../src/state/app-state.js';
 import { FakeNode as DOMNode } from './fixtures/dom.js';
 
 class FakeNode extends DOMNode {
-  constructor(tag = 'div') {
-    super();
-    this.tagName = tag.toUpperCase();
-    this.style = {
-      values: new Map(),
-      setProperty: (name, value) => this.style.values.set(name, String(value)),
-      getPropertyValue: (name) => this.style.values.get(name) || '',
-    };
-    this.getBoundingClientRect = () => ({ left: 0, top: 0, width: 100, height: 100 });
-  }
-  append(...children) { children.forEach((child) => this.appendChild(child)); }
-  appendChild(child) {
-    if (child.parentNode) child.parentNode.children = child.parentNode.children.filter((item) => item !== child);
-    child.parentNode = this;
-    this.children.push(child);
-    return child;
-  }
-  replaceChildren(...children) {
-    this.children = [];
-    children.forEach((child) => this.appendChild(child));
-  }
-  click() {
-    return this.dispatchEvent({ type: 'click', target: this, stopPropagation() {} });
-  }
+  constructor(tag = 'div') { super('', tag); }
+  getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 100 }; }
 }
 
 class FakeResizeObserver {
@@ -881,12 +859,10 @@ test('resize observer and keyboard divider steps debounce terminal resizes and s
 
 test('pane divider recovers on lostpointercapture, blur, and buttons=0 while immediate resize and stop cancel stale observer/layout frames', () => {
   const fixture = makeFixture();
-  const windowListeners = new Map();
-  fixture.documentRef.defaultView = {
-    getComputedStyle: () => ({ paddingLeft: '4px', paddingRight: '4px', paddingTop: '4px', paddingBottom: '4px' }),
-    addEventListener: (name, cb) => windowListeners.set(name, cb),
-    removeEventListener: (name, cb) => { if (windowListeners.get(name) === cb) windowListeners.delete(name); },
-  };
+  fixture.documentRef.defaultView = new FakeNode('window');
+  fixture.documentRef.defaultView.getComputedStyle = () => ({
+    paddingLeft: '4px', paddingRight: '4px', paddingTop: '4px', paddingBottom: '4px',
+  });
   fixture.controller.initialize();
   fixture.controller.setLayout('split-cols-2');
   fixture.flushFrame();
@@ -915,12 +891,12 @@ test('pane divider recovers on lostpointercapture, blur, and buttons=0 while imm
   assert.equal(fixture.terminalRoot.classList.contains('is-resizing'), false);
   assert.equal(fixture.resizeCalls.length, beforeLost + 1);
   assert.deepEqual(fixture.resizeHolds.at(-1), { key: 'pane-divider', active: false, options: { flush: false } });
-  assert.equal(windowListeners.size, 0);
+  assert.equal(fixture.documentRef.defaultView.listeners.size, 0);
 
   // 3. Divider recovers from window blur and pointermove with buttons === 0.
   const beforeBlur = fixture.resizeCalls.length;
   divider.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 22, clientX: 50, currentTarget: divider });
-  windowListeners.get('blur')();
+  fixture.documentRef.defaultView.dispatch('blur');
   assert.equal(fixture.resizeCalls.length, beforeBlur + 1);
   assert.equal(fixture.terminalRoot.classList.contains('is-resizing'), false);
 
@@ -949,30 +925,9 @@ test('pane divider recovers on lostpointercapture, blur, and buttons=0 while imm
 
 test('combined workspace + pane + terminal flow prevents duplicate fits on late observer, recovers dropped pointerup, and holds across focus/overlap', () => {
   const state = createAppState();
-  const docListeners = new Map();
   const documentRef = new FakeNode('document');
-  documentRef.addEventListener = (name, cb) => {
-    let set = docListeners.get(name);
-    if (!set) { set = new Set(); docListeners.set(name, set); }
-    set.add(cb);
-  };
-  documentRef.removeEventListener = (name, cb) => { docListeners.get(name)?.delete(cb); };
-  documentRef.dispatchEvent = (event) => {
-    for (const cb of [...(docListeners.get(event.type) || [])]) cb(event);
-  };
-  const windowListeners = new Map();
-  const windowRef = {
-    devicePixelRatio: 1,
-    addEventListener: (name, cb) => {
-      let set = windowListeners.get(name);
-      if (!set) { set = new Set(); windowListeners.set(name, set); }
-      set.add(cb);
-    },
-    removeEventListener: (name, cb) => { windowListeners.get(name)?.delete(cb); },
-    dispatchEvent: (event) => {
-      for (const cb of [...(windowListeners.get(event.type) || [])]) cb(event);
-    },
-  };
+  const windowRef = new FakeNode('window');
+  windowRef.devicePixelRatio = 1;
   documentRef.defaultView = windowRef;
   documentRef.documentElement = new FakeNode('html');
   documentRef.createElement = (tag) => new FakeNode(tag);
@@ -1089,12 +1044,12 @@ test('combined workspace + pane + terminal flow prevents duplicate fits on late 
   });
 
   // Track sidebar width / collapsed state from rendered DOM so hostWidthFor stays live.
-  const origSetProp = nodes.app.style.setProperty;
+  const origSetProp = nodes.app.style.setProperty.bind(nodes.app.style);
   nodes.app.style.setProperty = (k, v) => {
     origSetProp(k, v);
     if (k === '--sidebar-width') sidebarWidthPx = parseInt(v, 10);
   };
-  const origSplitProp = terminalRoot.style.setProperty;
+  const origSplitProp = terminalRoot.style.setProperty.bind(terminalRoot.style);
   terminalRoot.style.setProperty = (k, v) => {
     origSplitProp(k, v);
     if (k === '--terminal-split-columns-first') splitRatio = parseFloat(v);

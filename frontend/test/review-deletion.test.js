@@ -1,21 +1,15 @@
 import test from 'node:test';
+import { createDom } from './fixtures/dom.js';
 import assert from 'node:assert/strict';
 import {createReviewDeletionController} from '../src/reviews/deletion.js';
 function fixture(options={}){
- let documentRef;
- class Node{
-  constructor(tag,cls,text){this.tag=tag;this.className=cls||'';this.textContent=text||'';this.children=[];this.listeners=new Map();}
-  append(...items){this.children.push(...items);}appendChild(node){this.children.push(node);return node;}setAttribute(){}
-  addEventListener(name,fn){this.listeners.set(name,fn);}click(){return this.listeners.get('click')?.({target:this});}focus(){documentRef.activeElement=this;}
-  querySelectorAll(selector){const all=this.children.flatMap(v=>[v,...v.querySelectorAll('*')]);return all.filter(v=>selector==='*'||selector.startsWith('#')&&v.id===selector.slice(1)||selector.startsWith('.')&&v.className.split(' ').includes(selector.slice(1))||v.tag===selector);}
-  querySelector(selector){return this.querySelectorAll(selector)[0];}
- }
- documentRef={body:new Node('body')};const state={reviewSessions:[{id:'review'}]},calls=[],removed=[],statuses=[];
+ const {documentRef, el} = createDom();
+ const state={reviewSessions:[{id:'review'}]},calls=[],removed=[],statuses=[];
  let info={reviewId:'review',id:'native-child',name:'审核',provider:'claude',dir:'fixture',supported:true,running:false,exists:true,pending:false,...options.info};
  const backend={GetReviewDeleteInfo:options.GetReviewDeleteInfo||(async()=>info),
   DeleteNativeReview:options.DeleteNativeReview||(async id=>{calls.push(['delete',id]);return{stage:'deleted',message:'原生删除成功'};}),
   CheckReviewDeletion:async id=>{calls.push(['check',id]);return{stage:'deleted',message:'已核验'};}};
- const controller=createReviewDeletionController({state,backend,documentRef,el:(...args)=>new Node(...args),workspaceRoot:new Node('main'),setStatus:(...args)=>statuses.push(args),onDeleted:result=>{removed.push(result);state.reviewSessions=[];},onChange:options.onChange});
+ const controller=createReviewDeletionController({state,backend,documentRef,el,workspaceRoot:el('main'),setStatus:(...args)=>statuses.push(args),onDeleted:result=>{removed.push(result);state.reviewSessions=[];},onChange:options.onChange});
  return{controller,state,calls,removed,statuses,q:s=>documentRef.body.querySelector(s),setInfo:value=>{info={...info,...value};}};
 }
 test('native review deletion confirms a specific target and removes it only after backend success',async()=>{

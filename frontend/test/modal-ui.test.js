@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createDom } from './fixtures/dom.js';
 import assert from 'node:assert/strict';
 import {attachModalBehavior, createButton, createField, registerModalDismissal} from '../src/ui/modal.js';
 import {createReviewController} from '../src/reviews/controller.js';
@@ -8,44 +9,8 @@ import {createFileInstructionController} from '../src/sessions/file-instructions
 import {createAppState} from '../src/state/app-state.js';
 
 function fixture() {
-  const documentRef = {};
-  function el(tag, className = '', textContent = '') {
-    const listeners = new Map();
-    return {
-      tag, className, textContent, children: [], hidden: false, disabled: false, value: '', dataset: {},
-      append(...nodes) {this.children.push(...nodes);},
-      appendChild(node) {this.children.push(node);return node;},
-      contains(target) {return target === this || this.children.some(child => child.contains?.(target));},
-      set innerHTML(value) {this.children = [];},
-      get options() {return this.children;},
-      setAttribute() {},
-      click() {return [...(listeners.get('click') || [])][0]?.({target: this});},
-      focus() {documentRef.activeElement = this;},
-      addEventListener(type, listener) {
-        if (!listeners.has(type)) listeners.set(type, new Set());
-        listeners.get(type).add(listener);
-      },
-      removeEventListener(type, listener) {listeners.get(type)?.delete(listener);},
-      dispatch(type, values = {}) {
-        const event = {target: this, prevented: false, stopped: false,
-          preventDefault() {this.prevented = true;}, stopPropagation() {this.stopped = true;}, ...values};
-        for (const listener of listeners.get(type) || []) listener(event);
-        return event;
-      },
-      querySelectorAll(selector) {
-        const nodes = this.children.flatMap(node => [node, ...node.querySelectorAll('*')]);
-        return nodes.filter(node => selector.split(',').some(value => {
-          const s = value.trim();
-          return s === '*' || s === node.tag || s.startsWith('#') && node.id === s.slice(1)
-            || s.startsWith('.') && node.className.split(' ').includes(s.slice(1));
-        }));
-      },
-      querySelector(selector) {return this.querySelectorAll(selector)[0];},
-      listenerCount(type) {return listeners.get(type)?.size || 0;},
-    };
-  }
+  const {documentRef, el} = createDom();
   const workspaceRoot = {inert: false};
-  documentRef.body = el('body');
   const trigger = el('button');trigger.focus();
   function view(options = {}) {
     const overlay = el('div'), dialog = el('section');
@@ -66,8 +31,8 @@ test('shared controls preserve button and labeled field structure', () => {
   assert.equal(button.type, 'button');assert.equal(button.className, 'review-primary');assert.equal(button.textContent, '确认');
   button.dispatch('click');assert.equal(clicks, 1);
   const field = createField(f.el, '操作要求', button);
-  assert.equal(field.tag, 'label');assert.equal(field.className, 'review-field');
-  assert.equal(field.children[0].tag, 'span');assert.equal(field.children[0].className, 'review-field-label');
+  assert.equal(field.localName, 'label');assert.equal(field.className, 'review-field');
+  assert.equal(field.children[0].localName, 'span');assert.equal(field.children[0].className, 'review-field-label');
   assert.equal(field.children[0].textContent, '操作要求');assert.equal(field.children[1], button);
 });
 
@@ -90,32 +55,32 @@ test('backdrop and Escape request closure while the controller can reject busy d
   const f = fixture(), v = f.view();v.modal.open(v.first);v.setBusy(true);
   v.overlay.dispatch('click', {target: v.dialog});assert.equal(v.requests, 0);
   v.overlay.dispatch('click');assert.equal(v.requests, 1);assert.equal(v.modal.isOpen(), true);
-  const escape = v.overlay.dispatch('keydown', {key: 'Escape'});
-  assert.equal(escape.prevented, true);assert.equal(escape.stopped, true);assert.equal(v.modal.isOpen(), true);
-  v.setBusy(false);v.overlay.dispatch('keydown', {key: 'Escape'});
+  const escape = f.documentRef.dispatch('keydown', {key: 'Escape'});
+  assert.equal(escape.defaultPrevented, true);assert.equal(escape.cancelBubble, true);assert.equal(v.modal.isOpen(), true);
+  v.setBusy(false);f.documentRef.dispatch('keydown', {key: 'Escape'});
   assert.equal(v.modal.isOpen(), false);assert.equal(f.documentRef.activeElement, f.trigger);
-  v.overlay.dispatch('keydown', {key: 'Escape'});assert.equal(v.requests, 3);
+  f.documentRef.dispatch('keydown', {key: 'Escape'});assert.equal(v.requests, 3);
 });
 
 test('Tab wraps enabled visible controls in both directions and preserves interior navigation', () => {
   const f = fixture(), v = f.view();v.modal.open(v.first);
-  assert.equal(v.overlay.dispatch('keydown', {key: 'Tab'}).prevented, false);
+  assert.equal(f.documentRef.dispatch('keydown', {key: 'Tab'}).defaultPrevented, false);
   v.first.hidden = true;v.last.disabled = true;
   v.middle.focus();
-  assert.equal(v.overlay.dispatch('keydown', {key: 'Tab', shiftKey: true}).prevented, true);
+  assert.equal(f.documentRef.dispatch('keydown', {key: 'Tab', shiftKey: true}).defaultPrevented, true);
   assert.equal(f.documentRef.activeElement, v.middle);
   v.first.hidden = false;v.last.disabled = false;v.first.focus();
-  v.overlay.dispatch('keydown', {key: 'Tab', shiftKey: true});assert.equal(f.documentRef.activeElement, v.last);
-  v.overlay.dispatch('keydown', {key: 'Tab'});assert.equal(f.documentRef.activeElement, v.first);
+  f.documentRef.dispatch('keydown', {key: 'Tab', shiftKey: true});assert.equal(f.documentRef.activeElement, v.last);
+  f.documentRef.dispatch('keydown', {key: 'Tab'});assert.equal(f.documentRef.activeElement, v.first);
   v.first.hidden = v.middle.hidden = v.last.hidden = true;
-  assert.equal(v.overlay.dispatch('keydown', {key: 'Tab'}).prevented, false);
+  assert.equal(f.documentRef.dispatch('keydown', {key: 'Tab'}).defaultPrevented, false);
 });
 
 test('custom selectors and keyboard target preserve the archive dialog contract', () => {
   const f = fixture(), keyboardTarget = f.el('document');
   const v = f.view({keyboardTarget, focusableSelector: 'input'});
   v.modal.open(v.middle);
-  assert.equal(keyboardTarget.dispatch('keydown', {key: 'Tab'}).prevented, true);
+  assert.equal(keyboardTarget.dispatch('keydown', {key: 'Tab'}).defaultPrevented, true);
   assert.equal(f.documentRef.activeElement, v.middle);
   v.modal.close({restoreFocus: false});assert.equal(f.documentRef.activeElement, v.middle);
   v.modal.open(v.first);v.modal.close({restoreFocus: f.trigger});
@@ -136,10 +101,11 @@ test('a hidden parent keeps workspace ownership while child confirmation returns
 
 test('destroy releases owned inert state and listeners and prevents reopening', () => {
   const f = fixture(), v = f.view();v.modal.open(v.first);
+  assert.equal(f.documentRef.listenerCount('keydown'), 1);
   v.modal.destroy();v.modal.destroy();
   assert.equal(v.modal.isOpen(), false);assert.equal(f.workspaceRoot.inert, false);
   assert.equal(f.documentRef.activeElement, f.trigger);
-  assert.equal(v.overlay.listenerCount('click'), 0);assert.equal(v.overlay.listenerCount('keydown'), 0);
+  assert.equal(v.overlay.listenerCount('click'), 0);assert.equal(f.documentRef.listenerCount('keydown'), 0);
   v.modal.open(v.first);v.overlay.dispatch('click');assert.equal(v.modal.isOpen(), false);assert.equal(v.requests, 0);
 });
 
@@ -192,7 +158,7 @@ test('review and file controllers retain the draft, inert state and focus across
   assert.equal(f.documentRef.activeElement, start);
   await start.click();
   const sending = q('#file-instruction-send').click();await Promise.resolve();
-  q('#file-instruction-overlay').dispatch('keydown', {key: 'Escape'});
+  f.documentRef.dispatch('keydown', {key: 'Escape'});
   q('#file-instruction-overlay').dispatch('click');
   assert.equal(q('#file-instruction-overlay').hidden, false, 'busy confirmation must reject both dismissals');
   assert.equal(f.workspaceRoot.inert, true);
@@ -205,9 +171,6 @@ test('review and file controllers retain the draft, inert state and focus across
 
 test('document-level keyboard listening handles Escape and Tab even when focus drops to body or hidden details exist', () => {
   const f = fixture();
-  const docTarget = f.el('document');
-  f.documentRef.addEventListener = docTarget.addEventListener.bind(docTarget);
-  f.documentRef.removeEventListener = docTarget.removeEventListener.bind(docTarget);
   const v = f.view();
   const hiddenDetails = f.el('details');
   hiddenDetails.open = false;
@@ -219,56 +182,50 @@ test('document-level keyboard listening handles Escape and Tab even when focus d
   v.modal.open(v.first);
   // Clicking static dialog text drops focus onto body.
   f.documentRef.activeElement = f.documentRef.body;
-  const tabEvent = docTarget.dispatch('keydown', {key: 'Tab'});
-  assert.equal(tabEvent.prevented, true);
+  const tabEvent = f.documentRef.dispatch('keydown', {key: 'Tab'});
+  assert.equal(tabEvent.defaultPrevented, true);
   assert.equal(f.documentRef.activeElement, v.first);
   // Hidden button inside closed <details> must not be the last focusable node.
   v.last.focus();
-  const wrapEvent = docTarget.dispatch('keydown', {key: 'Tab'});
-  assert.equal(wrapEvent.prevented, true);
+  const wrapEvent = f.documentRef.dispatch('keydown', {key: 'Tab'});
+  assert.equal(wrapEvent.defaultPrevented, true);
   assert.equal(f.documentRef.activeElement, v.first);
   // Escape from body still dismisses the open modal.
   f.documentRef.activeElement = f.documentRef.body;
-  const escEvent = docTarget.dispatch('keydown', {key: 'Escape'});
-  assert.equal(escEvent.prevented, true);
+  const escEvent = f.documentRef.dispatch('keydown', {key: 'Escape'});
+  assert.equal(escEvent.defaultPrevented, true);
   assert.equal(v.modal.isOpen(), false);
   v.modal.destroy();
-  assert.equal(docTarget.listenerCount('keydown'), 0);
+  assert.equal(f.documentRef.listenerCount('keydown'), 0);
 });
 
 test('interior details summary retains native Tab traversal while outside focus is pulled into dialog', () => {
   const f = fixture();
-  const docTarget = f.el('document');
-  f.documentRef.addEventListener = docTarget.addEventListener.bind(docTarget);
-  f.documentRef.removeEventListener = docTarget.removeEventListener.bind(docTarget);
   const v = f.view({focusableSelector: 'button, input, textarea, select, summary'});
   const details = f.el('details');
   const summary = f.el('summary', '', '高级选项');
   details.append(summary);
-  v.dialog.children.splice(1, 0, details);
+  v.dialog.insertBefore(details, v.middle);
 
   v.modal.open(v.first);
   summary.focus();
-  assert.equal(docTarget.dispatch('keydown', {key: 'Tab'}).prevented, false, 'Tab on summary inside dialog must keep native traversal');
+  assert.equal(f.documentRef.dispatch('keydown', {key: 'Tab'}).defaultPrevented, false, 'Tab on summary inside dialog must keep native traversal');
   assert.equal(f.documentRef.activeElement, summary);
-  assert.equal(docTarget.dispatch('keydown', {key: 'Tab', shiftKey: true}).prevented, false);
+  assert.equal(f.documentRef.dispatch('keydown', {key: 'Tab', shiftKey: true}).defaultPrevented, false);
   assert.equal(f.documentRef.activeElement, summary);
 
   // Focus outside dialog is still captured back into dialog bounds.
   f.documentRef.activeElement = f.documentRef.body;
-  assert.equal(docTarget.dispatch('keydown', {key: 'Tab'}).prevented, true);
+  assert.equal(f.documentRef.dispatch('keydown', {key: 'Tab'}).defaultPrevented, true);
   assert.equal(f.documentRef.activeElement, v.first);
   f.documentRef.activeElement = f.documentRef.body;
-  assert.equal(docTarget.dispatch('keydown', {key: 'Tab', shiftKey: true}).prevented, true);
+  assert.equal(f.documentRef.dispatch('keydown', {key: 'Tab', shiftKey: true}).defaultPrevented, true);
   assert.equal(f.documentRef.activeElement, v.last);
   v.modal.destroy();
 });
 
 test('opening any modal invokes registered transient-menu dismissers and reverse-order stacked modals close one per Escape', () => {
   const f = fixture();
-  const docTarget = f.el('document');
-  f.documentRef.addEventListener = docTarget.addEventListener.bind(docTarget);
-  f.documentRef.removeEventListener = docTarget.removeEventListener.bind(docTarget);
   let dismissed = 0;
   const unregister = registerModalDismissal(f.workspaceRoot, () => { dismissed += 1; });
 
@@ -283,15 +240,15 @@ test('opening any modal invokes registered transient-menu dismissers and reverse
   assert.equal(modalA.modal.isOpen(), true);
 
   // One Escape event must close ONLY the topmost modalA, keeping modalB open and workspace inert.
-  const firstEsc = docTarget.dispatch('keydown', {key: 'Escape'});
-  assert.equal(firstEsc.prevented, true);
+  const firstEsc = f.documentRef.dispatch('keydown', {key: 'Escape'});
+  assert.equal(firstEsc.defaultPrevented, true);
   assert.equal(modalA.modal.isOpen(), false);
   assert.equal(modalB.modal.isOpen(), true);
   assert.equal(f.workspaceRoot.inert, true);
 
   // Second Escape closes modalB and releases workspace inert lock.
-  const secondEsc = docTarget.dispatch('keydown', {key: 'Escape'});
-  assert.equal(secondEsc.prevented, true);
+  const secondEsc = f.documentRef.dispatch('keydown', {key: 'Escape'});
+  assert.equal(secondEsc.defaultPrevented, true);
   assert.equal(modalB.modal.isOpen(), false);
   assert.equal(f.workspaceRoot.inert, false);
 
@@ -309,7 +266,7 @@ test('closeOnBackdrop=false prevents accidental backdrop dismissal across all re
   v.overlay.dispatch('click');
   assert.equal(v.requests, 0);
   assert.equal(v.modal.isOpen(), true);
-  v.overlay.dispatch('keydown', {key: 'Escape'});
+  f.documentRef.dispatch('keydown', {key: 'Escape'});
   assert.equal(v.requests, 1);
   assert.equal(v.modal.isOpen(), false);
   v.modal.destroy();
@@ -348,7 +305,7 @@ test('closeOnBackdrop=false prevents accidental backdrop dismissal across all re
   assert.equal(f.workspaceRoot.inert, false);
   review.open(parent);
   await Promise.resolve();
-  q('#review-overlay').dispatch('keydown', {key: 'Escape'});
+  f.documentRef.dispatch('keydown', {key: 'Escape'});
   assert.equal(q('#review-overlay').hidden, true);
   assert.equal(f.workspaceRoot.inert, false);
   review.stop();
@@ -362,7 +319,7 @@ test('closeOnBackdrop=false prevents accidental backdrop dismissal across all re
   assert.equal(q('#review-feedback-overlay').hidden, true);
   assert.equal(f.workspaceRoot.inert, false);
   await feedback.open({reviewId: 'rev-1', id: 'codex:child'});
-  q('#review-feedback-overlay').dispatch('keydown', {key: 'Escape'});
+  f.documentRef.dispatch('keydown', {key: 'Escape'});
   assert.equal(q('#review-feedback-overlay').hidden, true);
   assert.equal(f.workspaceRoot.inert, false);
   feedback.stop();
@@ -376,7 +333,7 @@ test('closeOnBackdrop=false prevents accidental backdrop dismissal across all re
   assert.equal(q('#file-instruction-overlay').hidden, true);
   assert.equal(f.workspaceRoot.inert, false);
   await fileInst.open(parent, {file: {path: 'work/report.md', hash: 'h1'}});
-  q('#file-instruction-overlay').dispatch('keydown', {key: 'Escape'});
+  f.documentRef.dispatch('keydown', {key: 'Escape'});
   assert.equal(q('#file-instruction-overlay').hidden, true);
   assert.equal(f.workspaceRoot.inert, false);
   fileInst.stop();
@@ -392,7 +349,7 @@ test('closeOnBackdrop=false prevents accidental backdrop dismissal across all re
   assert.equal(f.workspaceRoot.inert, false);
   deletion.open({reviewId: 'rev-1'});
   await Promise.resolve();
-  q('#review-delete-overlay').dispatch('keydown', {key: 'Escape'});
+  f.documentRef.dispatch('keydown', {key: 'Escape'});
   assert.equal(q('#review-delete-overlay').hidden, true);
   assert.equal(f.workspaceRoot.inert, false);
   deletion.stop();

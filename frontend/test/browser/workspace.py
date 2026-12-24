@@ -145,6 +145,13 @@ class Workspace(unittest.TestCase):
         self.press("Tab")
         expect(first.locator(".s-more")).to_be_focused()
 
+        # Both scroll handlers must run: close the menu and update the rendered rows.
+        self.loc('.session-item[data-id="r15"]').click(button="right")
+        expect(self.loc("#ctx-menu")).to_be_visible()
+        root.evaluate("root => { root.scrollTop = 0 }")
+        expect(self.loc("#ctx-menu")).to_be_hidden()
+        expect(self.loc('.session-item[data-id="r0"]')).to_be_in_viewport()
+
         # Visit the whole scroll range, including the boundary between projects.
         # Count cards intersecting the viewport, not just buffered cards.
         self.page.set_viewport_size({"width": 1120, "height": 940})

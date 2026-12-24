@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createDom } from './fixtures/dom.js';
 import assert from 'node:assert/strict';
 import {createAppState} from '../src/state/app-state.js';
 import {createSessionProjects} from '../src/sessions/projects.js';
@@ -6,40 +7,20 @@ import {createSessionArchive} from '../src/sessions/archive.js';
 import {createSessionIdentities} from '../src/sessions/identities.js';
 import {session} from './fixtures/session-ui.js';
 
-function dom() {
-  const documentRef = {};
-  function el(tag = 'div', className = '', textContent = '') {
-    const listeners = new Map(), classes = new Set(className.split(' '));
-    return {tag, className, textContent, children: [], dataset: {}, value: '', hidden: false,
-      classList: {add: name => classes.add(name), toggle(name, enabled) {if (enabled) classes.add(name);else classes.delete(name);}},
-      append(...nodes) {this.children.push(...nodes);}, appendChild(node) {this.children.push(node);return node;},
-      set innerHTML(value) {this.children = [];}, setAttribute() {},
-      addEventListener(type, callback) {if (!listeners.has(type)) listeners.set(type, new Set());listeners.get(type).add(callback);},
-      removeEventListener(type, callback) {listeners.get(type)?.delete(callback);},
-      click() {return [...(listeners.get('click') || [])][0]?.({target: this});},
-      dispatch(type, event) {for (const callback of listeners.get(type) || []) callback(event);},
-      focus() {documentRef.activeElement = this;}, querySelectorAll() {return [];},
-      count(type) {return listeners.get(type)?.size || 0;},
-    };
-  }
-  Object.assign(documentRef, el('document'));
-  return {el, documentRef};
-}
-
 test('projects bind import once and reject chooser and load results from an older lifecycle', async () => {
-  const {el} = dom(), state = createAppState(), button = el('button'), choose = Promise.withResolvers(), load = Promise.withResolvers();
+  const {el} = createDom(), state = createAppState(), button = el('button'), choose = Promise.withResolvers(), load = Promise.withResolvers();
   let generation = 0, added = 0, renders = 0;
   const projects = createSessionProjects({state, addProjectButton: button,
     backend: {ChooseProjectDir: () => choose.promise, AddProject: async () => added++, ListProjects: () => load.promise},
     getGeneration: () => generation, hasLoadedSessions: () => false, renderHistory() {},
     renderNavigation: () => renders++, syncArchiveView() {}, hasOpenSessionInDirectory: () => false, setStatus() {}});
-  projects.bindProjectButton();projects.bindProjectButton();assert.equal(button.count('click'), 1);
+  projects.bindProjectButton();projects.bindProjectButton();assert.equal(button.listenerCount('click'), 1);
   const choosing = button.click();generation++;choose.resolve('synthetic/old');await choosing;assert.equal(added, 0);
   const current = generation, loading = projects.loadProjects(() => current === generation);
   generation++;state.projects = ['synthetic/current'];load.resolve(['synthetic/old']);
   assert.equal(await loading, false);assert.deepEqual(state.projects, ['synthetic/current']);assert.equal(renders, 0);
   await projects.loadProjects();await projects.loadProjects();
-  assert.equal(button.count('click'), 1, 'project refreshes must not rebind the import control');
+  assert.equal(button.listenerCount('click'), 1, 'project refreshes must not rebind the import control');
 });
 
 test('project removal updates normalized import and favorite lists and retains live-session notice', async () => {
@@ -55,7 +36,7 @@ test('project removal updates normalized import and favorite lists and retains l
 });
 
 test('archive owns request invalidation and removes modal listeners across stop and restart', async () => {
-  const {el, documentRef} = dom(), state = createAppState(), pending = Promise.withResolvers();
+  const {el, documentRef} = createDom(), state = createAppState(), pending = Promise.withResolvers();
   state.projects = ['work'];state.selectedProviders = new Set(['claude']);
   const hiddenPanel = el(), hiddenCount = el(), hiddenButton = el('button'), archiveOverlay = el(), workspaceRoot = {};
   const archive = createSessionArchive({state, backend: {ListHiddenSessionsForProviders: () => pending.promise},
@@ -64,11 +45,11 @@ test('archive owns request invalidation and removes modal listeners across stop 
     getProviders: () => [{id: 'claude'}], importedDirectories: () => new Set(['work']),
     prepareProviderRows: (id, rows) => rows.filter(row => (row.provider || 'claude') === id), withAntigravityAlias: row => row,
     loadSessions: async () => true});
-  archive.start();archive.start();assert.equal(documentRef.count('keydown'), 1);
-  const loading = archive.refreshHidden(false);archive.stop();assert.equal(documentRef.count('keydown'), 0);
+  archive.start();archive.start();assert.equal(documentRef.listenerCount('keydown'), 1);
+  const loading = archive.refreshHidden(false);archive.stop();assert.equal(documentRef.listenerCount('keydown'), 0);
   pending.resolve({sessions: [{id: 'old', dir: 'work', name: 'Old'}], succeededProviders: ['claude']});await loading;
   assert.equal(hiddenCount.textContent, '');
-  archive.start();assert.equal(documentRef.count('keydown'), 1);
+  archive.start();assert.equal(documentRef.listenerCount('keydown'), 1);
   archive.replaceRows([{id: 'current', dir: 'work', name: 'Current'}], ['claude']);archive.syncArchiveView();
   assert.equal(hiddenCount.textContent, ' · 1');
   hiddenButton.click();assert.equal(archiveOverlay.hidden, false);assert.equal(workspaceRoot.inert, true);

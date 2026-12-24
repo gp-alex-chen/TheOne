@@ -1,5 +1,6 @@
 import { setImmediate as settleAsync } from 'node:timers/promises';
 import test from 'node:test';
+import { element, createDom } from './fixtures/dom.js';
 import assert from 'node:assert/strict';
 
 import { buildChangeGroups, collectAllDirKeys, flattenGroupFiles } from '../src/gitdiff/tree.js';
@@ -13,134 +14,6 @@ import {
 import { createGitDiffController } from '../src/gitdiff/controller.js';
 import { createPreferenceStorage } from '../src/settings/storage.js';
 import { createFileInstructionController } from '../src/sessions/file-instructions.js';
-
-function makeFakeElement(tag = 'div') {
-  const node = {
-    tagName: tag.toUpperCase(),
-    id: '',
-    className: '',
-    textContent: '',
-    value: '',
-    title: '',
-    type: '',
-    hidden: false,
-    disabled: false,
-    dataset: {},
-    style: {
-      props: new Map(),
-      setProperty(k, v) { this.props.set(k, v); },
-    },
-    attributes: new Map(),
-    children: [],
-    parentNode: null,
-    listeners: new Map(),
-    classList: {
-      set: new Set(),
-      add(...names) { names.forEach((n) => this.set.add(n)); },
-      remove(...names) { names.forEach((n) => this.set.delete(n)); },
-      toggle(name, force) {
-        const next = force === undefined ? !this.set.has(name) : Boolean(force);
-        if (next) this.set.add(name);
-        else this.set.delete(name);
-        return next;
-      },
-      contains(name) { return this.set.has(name); },
-    },
-    append(...items) { items.forEach((item) => this.appendChild(item)); },
-    appendChild(child) {
-      if (child && typeof child === 'object') child.parentNode = this;
-      this.children.push(child);
-      return child;
-    },
-    replaceChildren(...items) {
-      this.children = [];
-      this.append(...items);
-    },
-    addEventListener(name, fn) {
-      if (!this.listeners.has(name)) this.listeners.set(name, new Set());
-      this.listeners.get(name).add(fn);
-    },
-    removeEventListener(name, fn) {
-      this.listeners.get(name)?.delete(fn);
-    },
-    dispatch(name, event = {}) {
-      for (const fn of [...(this.listeners.get(name) || [])]) fn(event);
-    },
-    setAttribute(k, v) { this.attributes.set(k, String(v)); },
-    getAttribute(k) { return this.attributes.get(k); },
-    focus() {},
-    setSelectionRange() {},
-    scrollIntoView() {},
-    querySelector(selector) {
-      return this.querySelectorAll(selector)[0] || null;
-    },
-    querySelectorAll(selector) {
-      const parts = String(selector).trim().split(/\s+/);
-      const matchSingle = (el, sel) => {
-        if (!el || typeof el !== 'object' || el.nodeType === 3) return false;
-        if (sel.startsWith('#')) return el.id === sel.slice(1);
-        if (sel.startsWith('.')) {
-          const classes = sel.slice(1).split('.');
-          const actual = new Set(String(el.className || '').split(/\s+/).filter(Boolean));
-          for (const c of el.classList?.set || []) actual.add(c);
-          return classes.every((c) => actual.has(c));
-        }
-        if (sel.startsWith('[')) {
-          const m = sel.match(/^\[data-([\w-]+)="([^"]+)"\]$/);
-          if (!m) return false;
-          const camel = m[1].replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-          return el.dataset?.[camel] === m[2];
-        }
-        return String(el.tagName || '').toLowerCase() === sel.toLowerCase();
-      };
-      const findUnder = (rootNode, sel) => {
-        const found = [];
-        const walk = (curr) => {
-          for (const child of curr.children || []) {
-            if (matchSingle(child, sel)) found.push(child);
-            if (child?.children) walk(child);
-          }
-        };
-        walk(rootNode);
-        return found;
-      };
-      let current = [this];
-      for (const part of parts) {
-        const next = [];
-        const seen = new Set();
-        for (const candidate of current) {
-          for (const matched of findUnder(candidate, part)) {
-            if (!seen.has(matched)) {
-              seen.add(matched);
-              next.push(matched);
-            }
-          }
-        }
-        current = next;
-      }
-      return current;
-    },
-  };
-  return node;
-}
-
-function makeFakeDoc() {
-  const listeners = new Map();
-  return {
-    createElement: (tag) => makeFakeElement(tag),
-    createTextNode: (text) => ({ nodeType: 3, textContent: String(text) }),
-    addEventListener(name, fn) {
-      if (!listeners.has(name)) listeners.set(name, new Set());
-      listeners.get(name).add(fn);
-    },
-    removeEventListener(name, fn) {
-      listeners.get(name)?.delete(fn);
-    },
-    dispatch(name, event = {}) {
-      for (const fn of [...(listeners.get(name) || [])]) fn(event);
-    },
-  };
-}
 
 test('tree builder groups tracked/untracked files, counts directories, and compacts single chains', () => {
   const changes = [
@@ -278,12 +151,12 @@ test('markdown compiler snapshots code anchors with context and safe fences', ()
 
 test('controller manages annotations in memory and dispatches across Codex RPC, AG guarded, and Claude copy', async () => {
   const makeHarness = (provider, token, sessionId) => {
-    const doc = makeFakeDoc();
-    const root = makeFakeElement('section');
+    const {documentRef: doc} = createDom();
+    const root = element('section');
     root.hidden = true;
-    const terminalRoot = makeFakeElement('div');
-    const toolbarButton = makeFakeElement('button');
-    const toolbarBadge = makeFakeElement('span');
+    const terminalRoot = element('div');
+    const toolbarButton = element('button');
+    const toolbarBadge = element('span');
     const statuses = [];
     const focusedTokens = [];
     const clipboard = [];
@@ -347,7 +220,7 @@ test('controller manages annotations in memory and dispatches across Codex RPC, 
       state,
       backend,
       documentRef: doc,
-      windowRef: makeFakeDoc(),
+      windowRef: element('window'),
       root,
       terminalRoot,
       toolbarButton,
@@ -450,12 +323,12 @@ test('controller manages annotations in memory and dispatches across Codex RPC, 
 });
 
 test('toggling tree folders and expanding diff folds preserve scroll positions, and hunk navigation advances across files without wrapping', async () => {
-  const doc = makeFakeDoc();
-  const root = makeFakeElement('section');
+  const {documentRef: doc} = createDom();
+  const root = element('section');
   root.hidden = true;
-  const terminalRoot = makeFakeElement('div');
-  const toolbarButton = makeFakeElement('button');
-  const toolbarBadge = makeFakeElement('span');
+  const terminalRoot = element('div');
+  const toolbarButton = element('button');
+  const toolbarBadge = element('span');
 
   const diffs = {
     'dirA/first.go': {
@@ -519,7 +392,7 @@ test('toggling tree folders and expanding diff folds preserve scroll positions, 
     state,
     backend,
     documentRef: doc,
-    windowRef: makeFakeDoc(),
+    windowRef: element('window'),
     root,
     terminalRoot,
     toolbarButton,
@@ -588,10 +461,10 @@ test('toggling tree folders and expanding diff folds preserve scroll positions, 
 });
 
 test('in-flight dispatch snapshots isolate cross-repo switching, mid-flight additions/edits, and UTF-8 Chinese overall notes', async () => {
-  const doc = makeFakeDoc();
-  const root = makeFakeElement('section');
+  const {documentRef: doc} = createDom();
+  const root = element('section');
   root.hidden = true;
-  const terminalRoot = makeFakeElement('div');
+  const terminalRoot = element('div');
   const statuses = [];
   const savedNotes = [];
   const preparedReqs = [];
@@ -648,7 +521,7 @@ test('in-flight dispatch snapshots isolate cross-repo switching, mid-flight addi
     state,
     backend,
     documentRef: doc,
-    windowRef: makeFakeDoc(),
+    windowRef: element('window'),
     root,
     terminalRoot,
     setStatus: (msg, kind) => statuses.push({ msg, kind }),
@@ -718,10 +591,10 @@ test('in-flight dispatch snapshots isolate cross-repo switching, mid-flight addi
 });
 
 test('switching to clean repo invalidates slow old diff, composer survives toggles, preferences persist, and edge states behave cleanly', async () => {
-  const doc = makeFakeDoc();
-  const root = makeFakeElement('section');
+  const {documentRef: doc} = createDom();
+  const root = element('section');
   root.hidden = true;
-  const terminalRoot = makeFakeElement('div');
+  const terminalRoot = element('div');
   const savedPrefs = { 'gitdiff-view-mode': 'unified', 'gitdiff-soft-wrap': 'false' };
   const prefWrites = [];
   const prefStorage = createPreferenceStorage({
@@ -805,7 +678,7 @@ test('switching to clean repo invalidates slow old diff, composer survives toggl
     backend,
     storage: prefStorage,
     documentRef: doc,
-    windowRef: makeFakeDoc(),
+    windowRef: element('window'),
     root,
     terminalRoot,
     setStatus: () => {},
@@ -863,9 +736,8 @@ test('switching to clean repo invalidates slow old diff, composer survives toggl
 });
 
 test('file instruction dialog locks file choice when opened with lockFile for Diff notes', async () => {
-  const doc = makeFakeDoc();
-  doc.body = makeFakeElement('body');
-  const workspaceRoot = makeFakeElement('div');
+  const {documentRef: doc} = createDom();
+  const workspaceRoot = element('div');
   let chooseCalls = 0;
   let sentPayload = null;
   const ctrl = createFileInstructionController({
@@ -878,7 +750,7 @@ test('file instruction dialog locks file choice when opened with lockFile for Di
     },
     documentRef: doc,
     el: (tag, cls, text) => {
-      const n = makeFakeElement(tag);
+      const n = element(tag);
       if (cls) n.className = cls;
       if (text !== undefined) n.textContent = text;
       return n;
@@ -910,10 +782,10 @@ test('file instruction dialog locks file choice when opened with lockFile for Di
 });
 
 test('R1/R2/R6: unsaved composer input survives receipts, late AG save does not hijack switched repo, and default target follows active session', async () => {
-  const doc = makeFakeDoc();
-  const root = makeFakeElement('section');
+  const {documentRef: doc} = createDom();
+  const root = element('section');
   root.hidden = true;
-  const terminalRoot = makeFakeElement('div');
+  const terminalRoot = element('div');
   const statuses = [];
   const savedNotes = [];
   const preparedReqs = [];
@@ -1011,7 +883,7 @@ test('R1/R2/R6: unsaved composer input survives receipts, late AG save does not 
     state,
     backend,
     documentRef: doc,
-    windowRef: makeFakeDoc(),
+    windowRef: element('window'),
     root,
     terminalRoot,
     setStatus: (msg, kind) => statuses.push({ msg, kind }),
@@ -1148,9 +1020,9 @@ test('R1/R2/R6: unsaved composer input survives receipts, late AG save does not 
 test('passive badge reads coalesce per directory and cannot overwrite newer status or a restart', async () => {
   let dir = 'D:/work';
   const reads = [];
-  const toolbarBadge = makeFakeElement('span');
+  const toolbarBadge = element('span');
   const controller = createGitDiffController({
-    state: {terminals: new Map()}, toolbarBadge, documentRef: makeFakeDoc(), windowRef: makeFakeDoc(),
+    state: {terminals: new Map()}, toolbarBadge, documentRef: createDom().documentRef, windowRef: element('window'),
     getActiveDir: () => dir,
     backend: {GetGitStatus: () => {
       const gate = Promise.withResolvers();

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createDom } from './fixtures/dom.js';
 import assert from 'node:assert/strict';
 import {createFileInstructionController} from '../src/sessions/file-instructions.js';
 
@@ -36,28 +37,18 @@ test('file modes support custom guarded receipts and manual continuation while o
 });
 
 function fixture(overrides = {}, state) {
-  let documentRef, tick;
-  let timeoutID = 0;const timeouts = new Map();
-  class Node {
-    constructor(tag, cls = '', text = '') {Object.assign(this,{tag,className:cls,textContent:text,children:[],value:'',dataset:{},listeners:new Map(),hidden:false});}
-    set innerHTML(value) {this.children = [];}
-    append(...nodes) {this.children.push(...nodes);}
-    appendChild(node) {this.children.push(node);return node;}
-    setAttribute() {}
-    addEventListener(type, fn) {this.listeners.set(type,fn);}
-    click() {return this.listeners.get('click')?.({target:this});}
-    focus() {documentRef.activeElement=this;}
-    querySelectorAll(selector) {const nodes=this.children.flatMap(node=>[node,...node.querySelectorAll('*')]);return nodes.filter(node=>selector.split(',').some(value=>{const s=value.trim();return s==='*'||s.startsWith('#')&&node.id===s.slice(1)||s.startsWith('.')&&node.className.split(' ').includes(s.slice(1))||node.tag===s;}));}
-    querySelector(selector) {return this.querySelectorAll(selector)[0];}
-  }
-  documentRef={body:new Node('body')};const workspaceRoot=new Node('main'),prepared=[],sent=[],focused=[],items=[],copied=[];
+  let tick;
+  let timeoutID = 0;
+  const timeouts = new Map();
+  const {documentRef, el} = createDom();
+  const workspaceRoot=el('main'),prepared=[],sent=[],focused=[],items=[],copied=[];
   const backend={
     ChooseInstructionFile:async()=>({path:'D:/fixture/中文 交付.md',hash:'hash',size:12}),
     PrepareFileInstruction:async request=>{prepared.push(request);const item={...request,id:'task-'+prepared.length,stage:'prepared'};items.push(item);return item;},
     SendFileInstruction:async(id,ready)=>{sent.push({id,ready});const item=items.find(item=>item.id===id);Object.assign(item,{stage:'accepted',message:'目标已接收'});return item;},
     ListFileInstructions:async()=>structuredClone(items),...overrides,
   };
-  const controller=createFileInstructionController({state,backend,documentRef,workspaceRoot,el:(...args)=>new Node(...args),onFocusTarget:id=>focused.push(id),
+  const controller=createFileInstructionController({state,backend,documentRef,workspaceRoot,el,onFocusTarget:id=>focused.push(id),
     writeClipboard: async text => {copied.push(text);},setIntervalFn:fn=>{tick=fn;return 1;},clearIntervalFn:()=>{tick=null;},
     setTimeoutFn:(callback,delay)=>{timeouts.set(++timeoutID,{callback,delay});return timeoutID;},clearTimeoutFn:id=>timeouts.delete(id)});
   return{controller,backend,documentRef,workspaceRoot,prepared,sent,focused,copied,q:s=>documentRef.body.querySelector(s),hasTimer:()=>Boolean(tick)||timeouts.size>0,timerDelay:()=>timeouts.values().next().value?.delay,fireTimer:()=>{const [id,timer]=timeouts.entries().next().value;timeouts.delete(id);return timer.callback();}};
@@ -71,7 +62,7 @@ test('each review send panel allows one confirmed task and closes before a later
   await f.q('#file-instruction-send').click();await f.q('#file-instruction-send').click();
   assert.deepEqual(f.prepared,[{target:'codex:one',path:'D:/fixture/中文 交付.md',instruction:'复核这一批修改',expectedHash:'hash'}]);
   assert.deepEqual(f.sent,[{id:'task-1',ready:false}]);
-  assert.equal(f.q('#file-instruction-next'),undefined);
+  assert.equal(f.q('#file-instruction-next'),null);
   assert.equal(f.q('#file-instruction-send').hidden,true);
   assert.equal(f.q('#file-instruction-choose').disabled,true);
   await f.q('#file-instruction-choose').click();await f.q('#file-instruction-send').click();assert.equal(f.sent.length,1);
@@ -305,25 +296,23 @@ test('locked file feedback hides chooser, focuses send, supports Back onDismiss 
   // Reopen and test IME-safe and repeat-safe Ctrl+Enter submission.
   await f.controller.open({ id: 'antigravity:one', provider: 'antigravity', name: 'AG 主会话' }, preset);
   const dialog = f.q('.review-dialog');
-  const imeEvt = { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, isComposing: true, preventDefault() { this.prevented = true; }, stopPropagation() {} };
-  dialog.listeners.get('keydown')(imeEvt);
-  assert.equal(imeEvt.prevented, undefined);
+  const imeEvt = dialog.dispatch('keydown', { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, isComposing: true });
+  assert.equal(imeEvt.defaultPrevented, false);
   assert.equal(f.sent.length, 0);
 
-  const repeatChord = { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, repeat: true, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
-  dialog.listeners.get('keydown')(repeatChord);
-  assert.equal(repeatChord.prevented, true);
-  assert.equal(repeatChord.stopped, true);
-  const repeatFocusedSend = { target: f.q('#file-instruction-send'), key: 'Enter', ctrlKey: false, altKey: false, metaKey: false, repeat: true, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
-  dialog.listeners.get('keydown')(repeatFocusedSend);
-  assert.equal(repeatFocusedSend.prevented, true);
+  const repeatChord = dialog.dispatch('keydown', { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, repeat: true });
+  assert.equal(repeatChord.defaultPrevented, true);
+  assert.equal(repeatChord.cancelBubble, true);
+  const repeatFocusedSend = dialog.dispatch('keydown', {
+    target: f.q('#file-instruction-send'), key: 'Enter', ctrlKey: false, altKey: false, metaKey: false, repeat: true,
+  });
+  assert.equal(repeatFocusedSend.defaultPrevented, true);
   assert.equal(f.prepared.length, 0);
   assert.equal(f.sent.length, 0);
 
-  const sendEvt = { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, repeat: false, preventDefault() { this.prevented = true; }, stopPropagation() {} };
-  dialog.listeners.get('keydown')(sendEvt);
+  const sendEvt = dialog.dispatch('keydown', { key: 'Enter', ctrlKey: true, altKey: false, metaKey: false, repeat: false });
   await Promise.resolve();await Promise.resolve();await Promise.resolve();
-  assert.equal(sendEvt.prevented, true);
+  assert.equal(sendEvt.defaultPrevented, true);
   assert.equal(f.sent.length, 1);
   assert.equal(f.sent[0].ready, true);
   assert.equal(f.q('#file-instruction-close').textContent, '关闭');

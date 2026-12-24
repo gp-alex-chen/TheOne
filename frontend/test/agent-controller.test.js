@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createDom } from './fixtures/dom.js';
 import assert from 'node:assert/strict';
 
 import { createAppState } from '../src/state/app-state.js';
@@ -376,45 +377,7 @@ test('status key and classification capabilities are independent and override bu
 });
 
 test('toast stack queues up to 3 concurrent notices, jumps to session on click, and supports manual dismiss', () => {
-  const created = new Map();
-  const makeNode = (tag) => {
-    const classes = new Set();
-    const listeners = new Map();
-    const node = {
-      tagName: tag.toUpperCase(),
-      id: '',
-      className: '',
-      textContent: '',
-      children: [],
-      parentNode: null,
-      classList: {
-        add: (...names) => names.forEach((n) => classes.add(n)),
-        remove: (...names) => names.forEach((n) => classes.delete(n)),
-        contains: (n) => classes.has(n),
-      },
-      setAttribute() {},
-      addEventListener: (name, fn) => listeners.set(name, fn),
-      emit: (name, event = {}) => listeners.get(name)?.(event),
-      appendChild(child) {
-        child.parentNode = this;
-        this.children.push(child);
-        if (child.id) created.set(child.id, child);
-        return child;
-      },
-      remove() {
-        if (!this.parentNode) return;
-        this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
-        this.parentNode = null;
-      },
-    };
-    return node;
-  };
-  const body = makeNode('body');
-  const documentRef = {
-    body,
-    createElement: makeNode,
-    getElementById: (id) => created.get(id) || null,
-  };
+  const {documentRef} = createDom();
   const jumped = [];
   const timers = new Set();
   const controller = createAgentController({
@@ -433,19 +396,19 @@ test('toast stack queues up to 3 concurrent notices, jumps to session on click, 
   controller.showToast('完成 2', { sessionId: 's-2' });
   controller.showToast('完成 3', { sessionId: 's-3' });
   controller.showToast('完成 4', { sessionId: 's-4' });
-  const stack = created.get('toast-stack');
+  const stack = documentRef.getElementById('toast-stack');
   assert.ok(stack);
   assert.equal(stack.children.length, 3);
   assert.equal(timers.size, 3, 'evicting the oldest notification cancels its timer');
   assert.deepEqual(stack.children.map((item) => item.children[0].textContent), ['完成 2', '完成 3', '完成 4']);
 
   // Clicking actionable toast jumps to that session and dismisses the item.
-  stack.children[0].children[0].emit('click');
+  stack.children[0].children[0].click();
   assert.deepEqual(jumped, ['s-2']);
   assert.equal(stack.children.length, 2);
 
   // Clicking dismiss button removes item without jumping.
-  stack.children[0].children[1].emit('click', { stopPropagation() {} });
+  stack.children[0].children[1].click();
   assert.deepEqual(jumped, ['s-2']);
   assert.equal(stack.children.length, 1);
 
@@ -473,7 +436,7 @@ test('toast stack queues up to 3 concurrent notices, jumps to session on click, 
   assert.equal(reportToast.classList.contains('is-actionable'), true);
   assert.equal(reportToast.children[0].tagName, 'BUTTON');
   assert.equal(reportToast.children[0].title, '点击打开反馈面板');
-  reportToast.children[0].emit('click');
+  reportToast.children[0].click();
   assert.deepEqual(customClicks, ['opened']);
 
   // Returned dismiss handle removes an active toast programmatically and is idempotent.
@@ -502,6 +465,6 @@ test('toast stack queues up to 3 concurrent notices, jumps to session on click, 
   controller.stop();
   assert.equal(timers.size, 0);
   assert.equal(stack.children.length, 0);
-  lastAction.emit('click');
+  lastAction.click();
   assert.deepEqual(jumped, ['s-2']);
 });
