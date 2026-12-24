@@ -10,9 +10,6 @@ const options = {
   supported: { 'template-literal': false },
   outfile: '../internal/provider/claude/claude_helper.cjs',
   define: { 'import.meta.url': '__helperModuleURL' },
-  // The SDK initializes createRequire even for its offline mutation API.
-  // stdin has no module URL, so provide an absolute synthetic module location.
-  banner: { js: '// Generated from the official Claude Agent SDK 0.3.293. See docs/native-rename.md and docs/maintenance.md.\nconst __helperModuleURL = require("url").pathToFileURL(require("path").resolve("claude-helper.cjs")).href;' },
 };
 const result = await build({ ...options, write: false, metafile: true });
 const packages = [...new Set(Object.keys(result.metafile.inputs)
@@ -30,5 +27,8 @@ const notices = packages.map(name => {
 }).join('\n');
 writeFileSync('../docs/claude-helper-third-party-notices.txt', notices);
 // Include the original notices in the embedded payload as well as the source distribution.
-options.banner.js += '\n/*\n' + notices.replaceAll('*/', '* /') + '\n*/';
-await build(options);
+// The SDK initializes createRequire even for its offline mutation API.
+// stdin has no module URL, so provide an absolute synthetic module location.
+const header = '// Generated from the official Claude Agent SDK 0.3.293. See docs/native-rename.md and docs/maintenance.md.\nconst __helperModuleURL = require("url").pathToFileURL(require("path").resolve("claude-helper.cjs")).href;';
+const licenses = '\n/*\n' + notices.replaceAll('*/', '* /') + '\n*/\n';
+writeFileSync(options.outfile, header + licenses + result.outputFiles[0].text);

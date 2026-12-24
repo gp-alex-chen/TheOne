@@ -817,16 +817,28 @@ func TestChooseProjectDirUsesInjectedChooserAndSupportsCancel(t *testing.T) {
 	}
 }
 
-func TestAddProjectRejectsBlankMissingAndFilePaths(t *testing.T) {
+func TestProjectActionsRejectBlankMissingAndFilePaths(t *testing.T) {
 	a, _, _, root := testApp(t)
 	filePath := filepath.Join(root, "not-a-directory")
 	if err := os.WriteFile(filePath, []byte("file"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	previous := openFolderFn
+	t.Cleanup(func() { openFolderFn = previous })
+	openFolderFn = func(path string) error {
+		t.Fatalf("invalid path sent to Explorer: %q", path)
+		return nil
+	}
 	for _, dir := range []string{"   ", filepath.Join(root, "missing"), filePath} {
 		if err := a.AddProject(dir); err == nil {
-			t.Fatalf("AddProject(%q) unexpectedly succeeded", dir)
+			t.Errorf("AddProject(%q) unexpectedly succeeded", dir)
 		}
+		if err := a.OpenFolder(dir); err == nil {
+			t.Errorf("OpenFolder(%q) unexpectedly succeeded", dir)
+		}
+	}
+	if projects := a.ListProjects(); len(projects) != 0 {
+		t.Fatalf("invalid projects persisted: %v", projects)
 	}
 }
 
@@ -850,19 +862,6 @@ func TestOpenFolderNormalizesAndPassesExistingDirectory(t *testing.T) {
 	}
 	if opened != dir {
 		t.Fatalf("opened directory = %q, want %q", opened, dir)
-	}
-}
-
-func TestOpenFolderRejectsBlankMissingAndFilePaths(t *testing.T) {
-	a, _, _, root := testApp(t)
-	filePath := filepath.Join(root, "not-a-directory")
-	if err := os.WriteFile(filePath, []byte("file"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, dir := range []string{"   ", filepath.Join(root, "missing"), filePath} {
-		if err := a.OpenFolder(dir); err == nil {
-			t.Fatalf("OpenFolder(%q) unexpectedly succeeded", dir)
-		}
 	}
 }
 
@@ -934,6 +933,13 @@ func TestDeleteProjectRemovesConfigurationOnly(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); err != nil {
 		t.Fatalf("DeleteProject removed the real directory: %v", err)
+	}
+	missing := filepath.Join(dir, "missing")
+	if err := a.store.AddProject(missing); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DeleteProject(missing); err != nil {
+		t.Fatalf("cannot forget missing project: %v", err)
 	}
 	if projects := a.ListProjects(); len(projects) != 0 {
 		t.Fatalf("projects after deletion = %v", projects)

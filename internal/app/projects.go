@@ -70,17 +70,25 @@ func (a *App) ChooseProjectDir() (string, error) {
 	return chooseDir(a.runtimeContext(), runtime.OpenDialogOptions{Title: "选择项目目录"})
 }
 
-func (a *App) AddProject(dir string) error {
+func existingProjectDir(dir string) (string, error) {
 	normalized, err := normalizeAppProjectDir(dir)
 	if err != nil {
-		return err
+		return "", err
 	}
 	info, err := os.Stat(normalized)
 	if err != nil {
-		return fmt.Errorf("项目目录不可用 %q: %w", normalized, err)
+		return "", fmt.Errorf("项目目录不可用 %q: %w", normalized, err)
 	}
 	if !info.IsDir() {
-		return fmt.Errorf("项目路径不是目录: %q", normalized)
+		return "", fmt.Errorf("项目路径不是目录: %q", normalized)
+	}
+	return normalized, nil
+}
+
+func (a *App) AddProject(dir string) error {
+	normalized, err := existingProjectDir(dir)
+	if err != nil {
+		return err
 	}
 	return a.store.AddProject(normalized)
 }
@@ -94,16 +102,9 @@ func (a *App) DeleteProject(dir string) error {
 }
 
 func (a *App) OpenFolder(dir string) error {
-	normalized, err := normalizeAppProjectDir(dir)
+	normalized, err := existingProjectDir(dir)
 	if err != nil {
 		return err
-	}
-	info, err := os.Stat(normalized)
-	if err != nil {
-		return fmt.Errorf("项目目录不可用 %q: %w", normalized, err)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("项目路径不是目录: %q", normalized)
 	}
 	return openFolderFn(normalized)
 }

@@ -85,7 +85,7 @@ export function createSessionController(deps) {
     getGeneration: identities.getGeneration, getFilterGeneration: () => history.getFilterGeneration(), getProviders: () => providers,
     importedDirectories: () => projects.importedDirectories(),
     prepareProviderRows: identities.prepareProviderRows, withAntigravityAlias, matchesSearch,
-    historyResponse: (...args) => history.historyResponse(...args), loadSessions: (...args) => history.loadSessions(...args),
+    loadSessions: (...args) => history.loadSessions(...args),
   });
   const {refreshHidden, syncArchiveView} = archive;
   const projects = createSessionProjects({

@@ -8,6 +8,11 @@ const HISTORY_CHECK_MS = 5000;
 const HISTORY_RECONCILE_MS = 30_000;
 const HISTORY_FOCUS_MIN_AGE_MS = 10_000;
 
+export function historyResponse(response) {
+  if (!Array.isArray(response?.sessions) || !Array.isArray(response.succeededProviders)) throw new Error('会话来源查询返回无效结果');
+  return response;
+}
+
 export function createSessionHistory({
   state, backend, documentRef, windowRef, filterRoot = null, filterTrigger = null, filterPopover = null,
   historyNotice = null, storageRef = null, el, setStatus,
@@ -223,25 +228,18 @@ export function createSessionHistory({
     renderProviderFilters();
   }
 
-  function historyResponse(response, ids) {
-    if (Array.isArray(response)) return { sessions: response, succeededProviders: ids, warnings: [] };
-    if (!response || !Array.isArray(response.sessions) || !Array.isArray(response.succeededProviders)) throw new Error('会话来源查询返回无效结果');
-    return response;
-  }
-
   async function readHistory(ids, readStartupHistory = null, onResult = null, fresh = false) {
     const listByProvider = fresh ? backend.RefreshSessionsForProviders ?? backend.ListSessionsForProviders : backend.ListSessionsForProviders;
     if (typeof backend.BeginSessionRestore !== 'function') {
-      const result = historyResponse(await listByProvider(ids), ids);
+      const result = historyResponse(await listByProvider(ids));
       await onResult?.(result, ids);
       return result;
     }
     const settled = await Promise.allSettled(ids.map(async id => {
       let result;
       try {
-        if (readStartupHistory && id === 'antigravity') {
-          result = historyResponse(await readStartupHistory(id), [id]);
-        } else result = historyResponse(await listByProvider([id]), [id]);
+        result = historyResponse(readStartupHistory && id === 'antigravity'
+          ? await readStartupHistory(id) : await listByProvider([id]));
         const belongsToProvider = row => (row.provider || 'claude') === id;
         result = { sessions: result.sessions.filter(belongsToProvider),
           archivedSessions: Array.isArray(result.archivedSessions) ? result.archivedSessions.filter(belongsToProvider) : undefined,
@@ -469,7 +467,7 @@ export function createSessionHistory({
     resources.dispose();
     invalidateRequests();
   }
-  return {historyResponse, loadSessions, loadHistorySnapshot, requestHistoryRefresh,
+  return {loadSessions, loadHistorySnapshot, requestHistoryRefresh,
     flushPendingHistory, renderSessions, renderCurrent, getRows, getClaudeHistory, updateHistoryName, removeSession,
     initializeFilter, closeFilterMenu, getFilterGeneration, hasLoadedSessions, hasWarnings, isLoading, isStarted,
     preflightClaude, invalidateHistory, start, pause, stop};

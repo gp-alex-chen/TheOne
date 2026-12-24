@@ -42,6 +42,22 @@ test('history supersedes UI commits while retaining every startup partial callba
   assert.deepEqual(f.history.getRows().map(row => row.name), ['Latest']);
 });
 
+test('malformed history cannot clear a successful provider snapshot', async () => {
+  let response = {sessions: [{id: 'a', provider: 'claude', name: 'Keep'}], succeededProviders: ['claude'], archivedSessions: []};
+  const f = historyFixture({BeginSessionRestore() {}, ListSessionsForProviders: async () => response});
+  f.history.initializeFilter();
+  const refresh = () => f.history.loadHistorySnapshot({providerIDs: ['claude']});
+  assert.equal((await refresh()).status, true);
+  for (const invalid of [[], {sessions: []}, null]) {
+    response = invalid;
+    const {status, result} = await refresh();
+    assert.equal(status, false);
+    assert.deepEqual(result.succeededProviders, []);
+    assert.match(result.warnings[0], /会话来源查询返回无效结果/);
+    assert.deepEqual(f.history.getRows().map(row => row.name), ['Keep']);
+  }
+});
+
 test('history stop and restart own one timer and reject a late read from the old request generation', async () => {
   const pending = Promise.withResolvers();
   const f = historyFixture({ListSessionsForProviders: () => pending.promise});
@@ -49,7 +65,8 @@ test('history stop and restart own one timer and reject a late read from the old
   const read = f.history.loadSessions();
   f.history.pause();f.history.stop();f.advanceGeneration();
   assert.equal(f.timers.size, 0);assert.equal(f.documentRef.handlers.has('visibilitychange'), false);
-  pending.resolve([]);assert.equal(await read, null);assert.deepEqual(f.rendered, []);
+  pending.resolve({sessions: [], succeededProviders: ['claude', 'codex'], archivedSessions: []});
+  assert.equal(await read, null);assert.deepEqual(f.rendered, []);
   f.history.start();f.history.initializeFilter();assert.equal(f.timers.size, 1);
   assert.equal(f.windowRef.handlers.has('focus'), true);
   assert.equal(await f.history.requestHistoryRefresh(['claude', 'codex']), true, 'a late old load must not leave the restarted history busy');

@@ -1,6 +1,7 @@
 import {createCleanup} from '../app/cleanup.js';
 import {dirIdentity} from '../utils.js';
 import {attachModalBehavior} from '../ui/modal.js';
+import {historyResponse} from './history.js';
 import {mergeProviderRows} from './order.js';
 import {listSig} from './pairing.js';
 import {renderHiddenSessions} from './view.js';
@@ -9,7 +10,7 @@ export function createSessionArchive({
   state, backend, hiddenPanel, hiddenCount, hiddenButton, archiveOverlay, archiveDialog,
   archiveSearch, archiveClose, documentRef, workspaceRoot, el, setStatus,
   getGeneration, getFilterGeneration, getProviders, importedDirectories, prepareProviderRows,
-  withAntigravityAlias, historyResponse, matchesSearch, loadSessions,
+  withAntigravityAlias, matchesSearch, loadSessions,
 }) {
   const archiveByProvider = new Map();
   let hiddenOpen = false;
@@ -33,8 +34,7 @@ export function createSessionArchive({
     const ids = [...state.selectedProviders].sort();
     let result;
     try {
-      const response = await backend.ListHiddenSessionsForProviders(ids);
-      result = historyResponse(response, ids);
+      result = historyResponse(await backend.ListHiddenSessionsForProviders(ids));
     } catch (error) {
       if (generation !== getFilterGeneration() || request !== hiddenRequestGeneration) return;
       if (!silent || hiddenOpen) setStatus('加载归档失败: ' + error, 'warn');

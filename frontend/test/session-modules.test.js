@@ -63,7 +63,7 @@ test('archive owns request invalidation and removes modal listeners across stop 
     documentRef, workspaceRoot, el, setStatus() {}, getFilterGeneration: () => 0,
     getProviders: () => [{id: 'claude'}], importedDirectories: () => new Set(['work']),
     prepareProviderRows: (id, rows) => rows.filter(row => (row.provider || 'claude') === id), withAntigravityAlias: row => row,
-    historyResponse: response => response, matchesSearch: () => true, loadSessions: async () => true});
+    matchesSearch: () => true, loadSessions: async () => true});
   archive.start();archive.start();assert.equal(documentRef.count('keydown'), 1);
   const loading = archive.refreshHidden(false);archive.stop();assert.equal(documentRef.count('keydown'), 0);
   pending.resolve({sessions: [{id: 'old', dir: 'work', name: 'Old'}], succeededProviders: ['claude']});await loading;

@@ -133,7 +133,7 @@ function makeFixture(options = {}) {
   const backend = {
     ListSessionsForProviders: options.ListSessionsForProviders || (async (ids) => {
       listCalls.push(true);
-      if (options.listWait) return options.listWait;
+      if (options.listWait) return {sessions: await options.listWait, succeededProviders: ids, archivedSessions: []};
       const result = listResults[Math.min(listIndex++, listResults.length - 1)];
       if (result instanceof Error) throw result;
       return { sessions: result, succeededProviders: ids, warnings: [] };
@@ -2304,7 +2304,10 @@ test('periodic refresh skips unchanged signatures, guards reentry, and recovers 
   await concurrent.controller.initialize();
   const initialCalls = concurrent.listCalls.length;
   const initialRenders = concurrent.renderCount;
-  concurrent.backend.ListSessionsForProviders = async () => { concurrent.listCalls.push(true); return pending; };
+  concurrent.backend.ListSessionsForProviders = async ids => {
+    concurrent.listCalls.push(true);
+    return {sessions: await pending, succeededProviders: ids, archivedSessions: []};
+  };
   const firstRequest = tickHistory(concurrent);
   const secondRequest = tickHistory(concurrent);
   assert.equal(concurrent.listCalls.length - initialCalls, 1);
