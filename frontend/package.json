@@ -8,6 +8,7 @@
     "build:claude-helper": "node scripts/build-claude-helper.js",
     "watch": "node scripts/watch-frontend.js",
     "test": "node --test test/*.test.js",
+    "compare:sidebar": "python -B -X utf8 pilot/compare.py",
     "test:perf": "npm run build && python -B -X utf8 test/browser/performance.py",
     "test:browser": "npm run build && python -B -X utf8 test/browser/workspace.py"
   },

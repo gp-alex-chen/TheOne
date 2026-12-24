@@ -1,5 +1,6 @@
 # Frontend dependencies and generated bundle
 frontend/node_modules/
+frontend/pilot/node_modules/
 frontend/dist/
 
 # Local Windows builds and test binaries
