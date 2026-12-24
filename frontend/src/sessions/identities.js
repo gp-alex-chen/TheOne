@@ -418,11 +418,15 @@ export function createSessionIdentities({
   function dropPendingAdoption(token) {pendingAdoptions.delete(token);}
   function refreshObservations() {handleAgentIdentities(latestAgentIdentities);}
   function start() {identitiesEnabled = true;}
-  function pause() {identitiesEnabled = false;latestAgentIdentities = [];}
-  function stop() {pause();adoptionGeneration++;pendingAdoptions.clear();}
+  function stop() {
+    identitiesEnabled = false;
+    latestAgentIdentities = [];
+    adoptionGeneration++;
+    pendingAdoptions.clear();
+  }
 
   return {pairNewSessions, handleTerminalExit, handleAgentIdentities, withAntigravityAlias,
     antigravityRenameKey, canSyncAntigravity, forgetDeletedReview, prepareProviderRows, syncHistory, nativeRows,
     rememberNative, setAlias, isDeleted, getGeneration, hasPendingAdoptions, dropPendingAdoption,
-    refreshObservations, start, pause, stop};
+    refreshObservations, start, stop};
 }

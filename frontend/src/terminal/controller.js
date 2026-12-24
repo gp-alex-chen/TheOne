@@ -49,6 +49,7 @@ export function createTerminalController(deps) {
   const deferredResizeTokens = new Set();
   const resizeHolds = new Set();
   const launching = new Map();
+  const closing = new Map();
   const earlyExits = new Map();
   const pathMenu = documentRef?.body && typeof backend.OpenTerminalPath === 'function'
     ? createPathMenu(documentRef, backend.OpenTerminalPath, setStatus, (text) => clipboardWriter(text), workspaceRoot)
@@ -841,7 +842,11 @@ export function createTerminalController(deps) {
     if (staged) abortLaunch(token, staged);
     onBeforeClose?.(token);
     const session = state.terminals.get(token);
-    if (backend.TermKill) Promise.resolve(backend.TermKill(token)).catch(() => {});
+    if (backend.TermKill && !closing.has(token)) {
+      // A token may be reopened immediately. Let its previous kill finish first.
+      const done = Promise.resolve(backend.TermKill(token)).catch(() => {}).finally(() => closing.delete(token));
+      closing.set(token, done);
+    }
     clearNewMapping(token);
     if (!session) return;
     disposeSession(token);
@@ -1036,6 +1041,7 @@ export function createTerminalController(deps) {
     mountSession,
     notifyCommittedExit,
     openTab,
+    pendingClose: token => closing.get(token),
     focusSession,
     refreshExitBanner,
     resizeActive,

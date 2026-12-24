@@ -262,7 +262,10 @@ function createHarness(options = {}) {
       if (options.StartNewAgent) return options.StartNewAgent(provider, dir);
       return `new-${provider}-${++nextNewSeq}`;
     },
-    TermKill: async (token) => { calls.termKill.push(token); },
+    TermKill: async (token) => {
+      calls.termKill.push(token);
+      return options.TermKill?.(token);
+    },
     TermWrite: (token, b64) => { calls.termWrite.push([token, b64]); },
     TermResize: () => {},
   };
@@ -703,4 +706,61 @@ test('abnormal exit shows red error indicator and stays visible when collapsed f
   const killedRow = rowOf('antigravity:manual-kill');
   assert.equal(killedRow.querySelector('.s-indicator').dataset.indicator, 'none');
   assert.equal(killedRow.classList.contains('fold-hidden'), true);
+});
+
+test('repeated session row clicks share one launch and a killed runtime can be reopened', async () => {
+  const row = {id: 'antigravity:one', provider: 'antigravity', dir: 'D:/work', name: 'One'};
+  let release;
+  const h = createHarness({history: [row], StartSession: () => new Promise(resolve => { release = resolve; })});
+  await h.init();
+  const item = h.listRoot.querySelector('.session-item');
+  item.click();
+  item.click();
+  assert.equal(h.calls.startSession.length, 1);
+  release(row.id);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(h.state.terminals.has(row.id));
+  assert.deepEqual(h.calls.termKill, []);
+  h.terminalController.handleExit(row.id, {killed: true});
+  const retry = h.sessionController.openFromList(row);
+  assert.equal(h.calls.startSession.length, 2);
+  release(row.id);
+  assert.equal(await retry, true);
+  assert.equal(h.state.terminals.get(row.id).exited, false);
+});
+
+test('late success after close cannot kill a replacement still starting under the same token', async () => {
+  const starts = [];
+  let closed;
+  const h = createHarness({
+    StartSession: () => new Promise(resolve => starts.push(resolve)),
+    TermKill: () => new Promise(resolve => { closed = resolve; }),
+  });
+  const row = {id: 'one', provider: 'claude', dir: 'D:/work', name: 'One'};
+  const first = h.sessionController.openFromList(row);
+  h.sessionController.closeRealSession(row.id);
+  const second = h.sessionController.openFromList(row);
+  assert.equal(starts.length, 1, 'reopen must wait for the previous TermKill');
+  closed();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(starts.length, 2);
+  starts[0](row.id);
+  assert.equal(await first, false);
+  assert.deepEqual(h.calls.termKill, [row.id]);
+  starts[1](row.id);
+  assert.equal(await second, true);
+  assert.equal(h.state.terminals.get(row.id).exited, false);
+});
+
+test('close during launch owns the only kill even when the launch succeeds late', async () => {
+  let release;
+  const h = createHarness({StartSession: () => new Promise(resolve => { release = resolve; })});
+  const row = {id: 'one', provider: 'claude', dir: 'D:/work', name: 'One'};
+  const first = h.sessionController.openFromList(row);
+  h.sessionController.closeRealSession(row.id);
+  assert.deepEqual(h.calls.termKill, [row.id]);
+  release(row.id);
+  assert.equal(await first, false);
+  assert.deepEqual(h.calls.termKill, [row.id]);
+  assert.equal(h.state.terminals.has(row.id), false);
 });

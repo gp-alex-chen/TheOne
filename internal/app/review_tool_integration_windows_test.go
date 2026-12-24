@@ -130,9 +130,10 @@ func TestAGReviewFeedbackCLIIntegration(t *testing.T) {
 	}
 	items, err := store.FileTasks()
 	if err != nil || len(items) != 1 || items[0].Stage != "accepted" || items[0].Target != rec.ParentID || items[0].Path != rec.ReportPath {
-		t.Fatal(items, err)
+		t.Fatalf("unexpected ledger: %v, err=%v, native response=%s", items, err, response)
 	}
 	if !strings.Contains(response, "accepted") || !strings.Contains(response, items[0].ID) {
 		t.Fatalf("missing native tool receipt: %s", response)
 	}
+	exitIsolatedAG(t, a, root, rec.RuntimeToken)
 }

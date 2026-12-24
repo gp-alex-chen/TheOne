@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
@@ -41,9 +42,7 @@ func TestSharedProviderShutdownPersistStartupRestore(t *testing.T) {
 	a.lookPath = func(name string) (string, error) { return name + ".exe", nil }
 	a.terms = terminal.NewManagerWithStart(terminal.Callbacks{}, store.SaveOpen, func(string, string, int, int, []string) (terminal.Pty, error) { return newShutdownPty(), nil })
 	key := "codex:01900000-0000-7000-8000-000000000001"
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	a.Startup(ctx)
+	startForRestoreTest(t, a)
 	if p.begin != 1 {
 		t.Fatalf("service lifecycle not begun: %d", p.begin)
 	}
@@ -62,7 +61,7 @@ func TestSharedProviderShutdownPersistStartupRestore(t *testing.T) {
 	if p.closed != 1 {
 		t.Fatalf("service not closed: %d", p.closed)
 	}
-	a.Startup(ctx)
+	startForRestoreTest(t, a)
 	if p.begin != 2 {
 		t.Fatal("service lifecycle not restarted")
 	}
@@ -260,4 +259,48 @@ func TestListAgentProvidersExposeProtocolCapabilities(t *testing.T) {
 			t.Errorf("unsupported capability on %s: %v", id, row)
 		}
 	}
+}
+
+type sealingCodex struct {
+	*lifecycleCodex
+	sealed chan struct{}
+}
+
+func (p *sealingCodex) SealRestoration() {
+	select {
+	case <-p.sealed:
+	default:
+		close(p.sealed)
+	}
+}
+
+func TestStartupWaitsForSealedProviderToClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, _, _, _ := testApp(t)
+		p := &sealingCodex{lifecycleCodex: &lifecycleCodex{Adapter: codexprovider.New(fakeCodexHistory{})}, sealed: make(chan struct{})}
+		if err := a.providers.Register(p); err != nil {
+			t.Fatal(err)
+		}
+		// Hold the final identity query after Seal and before Close.
+		s := a.identityState()
+		s.gate <- struct{}{}
+		stopped := make(chan struct{})
+		go func() { a.Shutdown(context.Background()); close(stopped) }()
+		<-p.sealed
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel() // keep native watchers inactive
+		restarted := make(chan struct{})
+		go func() { a.Startup(ctx); close(restarted) }()
+		synctest.Wait()
+		if p.begin != 0 {
+			t.Error("new service began while previous generation was sealed")
+		}
+		<-s.gate
+		<-stopped
+		<-restarted
+		if p.closed != 1 || p.begin != 1 {
+			t.Errorf("close=%d begin=%d", p.closed, p.begin)
+		}
+		a.Shutdown(context.Background())
+	})
 }

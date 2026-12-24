@@ -13,7 +13,6 @@ import (
 // StartProcess starts a hidden stdio transport. The caller supplies command,
 // context, environment, working directory and stderr policy.
 func StartProcess(cmd *exec.Cmd) (*ProcessConn, error) {
-	winproc.ConfigureHidden(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -23,18 +22,25 @@ func StartProcess(cmd *exec.Cmd) (*ProcessConn, error) {
 		stdin.Close()
 		return nil, err
 	}
-	if err = cmd.Start(); err != nil {
+	// os/exec copies a non-file writer through a pipe. When stderr is discarded
+	// the native null device needs no copier and cannot delay Wait.
+	if cmd.Stderr == io.Discard {
+		cmd.Stderr = nil
+	}
+	stop, err := winproc.StartSuspendedInJob(cmd)
+	if err != nil {
 		stdin.Close()
 		stdout.Close()
 		return nil, err
 	}
-	return &ProcessConn{reader: stdout, writer: stdin, cmd: cmd}, nil
+	return &ProcessConn{reader: stdout, writer: stdin, cmd: cmd, stop: stop}, nil
 }
 
 type ProcessConn struct {
 	reader io.ReadCloser
 	writer io.WriteCloser
 	cmd    *exec.Cmd
+	stop   func()
 	once   sync.Once
 }
 
@@ -48,9 +54,10 @@ func (p *ProcessConn) Close() error {
 		select {
 		case <-done:
 		case <-timer.C:
-			_ = p.cmd.Process.Kill()
-			<-done
 		}
+		// A descendant can keep the pipes open after the root exits.
+		p.stop()
+		<-done
 		p.reader.Close()
 	})
 	return nil
@@ -60,7 +67,7 @@ func (p *ProcessConn) Close() error {
 // still allows the native helper its bounded graceful shutdown interval.
 func (p *ProcessConn) Abort() error {
 	p.once.Do(func() {
-		_ = p.cmd.Process.Kill()
+		p.stop()
 		_ = p.writer.Close()
 		_ = p.reader.Close()
 		_ = p.cmd.Wait()

@@ -14,4 +14,5 @@ const app = createApplication({
   FitAddonCtor: FitAddon,
 });
 
-void app.start();
+// The application reports startup errors and rolls back before rejecting.
+void app.start().catch(error => console.error(error));

@@ -245,6 +245,28 @@ func TestReconcilePreservesConfirmedIDsWithCatalogErrorAndRetriesOnlyPending(t *
 		t.Fatal("shutdown lost confirmed identity accompanying an error", got)
 	}
 }
+func TestConfirmedCodexRuntimeConsumesStartupReferenceBeforeClose(t *testing.T) {
+	const id = "01900000-0000-7000-8000-000000000001"
+	f := newReconcileNativeFixture(t, nil)
+	installScriptedReconcile(f, func(context.Context, bool) ([]string, error) { return []string{id}, nil })
+	if err := f.a.store.SaveOpen([]string{"codex:" + id}); err != nil {
+		t.Fatal(err)
+	}
+	f.a.lifecycle.mu.Lock()
+	f.a.reloadStartupReferencesLocked()
+	f.a.lifecycle.mu.Unlock()
+	f.identity(id)
+	f.a.reconcileRestorableIdentities(context.Background(), false)
+	if !f.a.terms.IsSession(f.token, "codex:"+id) {
+		t.Fatal("native session was not bound to the temporary runtime")
+	}
+	f.a.TermKill(f.token)
+	f.a.Shutdown(context.Background())
+	if refs := NewAppWithStore(f.a.store).GetOpenSessionRefs(); len(refs) != 0 {
+		t.Fatal("closed native identity revived from startup list", refs)
+	}
+}
+
 func TestReconcileConflictSuppressesOldIdentityAndKeepsPending(t *testing.T) {
 	first := "01900000-0000-7000-8000-000000000001"
 	second := "01900000-0000-7000-8000-000000000002"

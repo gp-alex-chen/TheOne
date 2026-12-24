@@ -78,6 +78,8 @@ func (a *App) UpdateToLatest() error {
 		runtime.EventsEmit(runtimeCtx, "update:state", "下载失败")
 		return err
 	}
+	// Apply exits directly on success, bypassing the native window close hook.
+	waitForPreferences(runtimeCtx, "update", requestPreferenceFlush)
 	runtime.EventsEmit(runtimeCtx, "update:state", "正在替换程序")
 	runtime.EventsEmit(runtimeCtx, "update:progress", 100)
 
@@ -120,6 +122,11 @@ func (a *App) applyDownloadedUpdate(downloaded string, apply func(string, bool) 
 	// Apply normally exits. A failed replacement leaves this instance usable
 	// so opening a terminal can lazily start a fresh shared service.
 	if err != nil {
+		// The old startup set is obsolete. The next restore must use the
+		// snapshot committed immediately before the terminals were closed.
+		a.lifecycle.mu.Lock()
+		a.reloadStartupReferencesLocked()
+		a.lifecycle.mu.Unlock()
 		a.beginProviderServices()
 	}
 	return err

@@ -140,6 +140,7 @@ func (a *App) AdoptSession(runtimeToken, sessionID string) error {
 	if err := a.terms.BindIdentity(runtimeToken, sessionID, false); err != nil {
 		return err
 	}
+	a.noteStartupSessionStarted(sessionID)
 	if pending.cancelled.Load() {
 		// A user close may have raced with Adopt after Manager associated the
 		// real ID. Remove that association before returning success to Wails.

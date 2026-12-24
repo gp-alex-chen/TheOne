@@ -250,6 +250,12 @@ func TestAGFileInstructionNativeExistingTerminalIntegration(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(profile, ".gemini", "config", "plugins", "theone-review-completion")); !os.IsNotExist(err) {
 		t.Fatal("review launch installed a completion hook", err)
 	}
+	exitIsolatedAG(t, a, root, reviewer.RuntimeToken, token)
+	t.Log("two file tasks and independent native review identity; no observer plugin; loopback model only")
+}
+
+func exitIsolatedAG(t *testing.T, a *App, root string, tokens ...string) {
+	t.Helper()
 	// /exit closes AG itself; an ordinary launch can leave its host shell
 	// running. Wait on the exact isolated native process handles, not the
 	// shell's IsRunning flag, before cleaning up the temporary profile.
@@ -277,10 +283,10 @@ func TestAGFileInstructionNativeExistingTerminalIntegration(t *testing.T) {
 		}
 		nativeHandles = append(nativeHandles, h)
 	}
-	if len(nativeHandles) != 2 {
+	if len(nativeHandles) != len(tokens) {
 		t.Fatal("unexpected isolated native process count", len(nativeHandles))
 	}
-	for _, target := range []string{reviewer.RuntimeToken, token} {
+	for _, target := range tokens {
 		a.terms.Write(target, []byte("/exit\r"))
 	}
 	for _, h := range nativeHandles {
@@ -289,5 +295,4 @@ func TestAGFileInstructionNativeExistingTerminalIntegration(t *testing.T) {
 		}
 	}
 	a.terms.CloseAll()
-	t.Log("two file tasks and independent native review identity; no observer plugin; loopback model only")
 }

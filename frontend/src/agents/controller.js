@@ -35,6 +35,8 @@ export function createAgentController(deps) {
   let generation = 0, statusRevision = 0;
   let baselineReady = false;
   const completedNativeTurns = new Map();
+  const toasts = new Map();
+  const pulses = new Map();
 
   function classifyAgent(id) {
     const provider = state.sessionProviders?.get(id) || 'claude';
@@ -98,6 +100,7 @@ export function createAgentController(deps) {
     const dismiss = () => {
       if (removed) return;
       removed = true;
+      toasts.delete(item);
       if (timer !== null) clearTimeoutFn(timer);
       timer = null;
       item.classList?.remove('show');
@@ -116,7 +119,7 @@ export function createAgentController(deps) {
     if (action) {
       item.classList?.add('is-actionable');
       body.addEventListener?.('click', () => {
-        if (action() === false) return;
+        if (removed || action() === false) return;
         dismiss();
       });
     }
@@ -129,8 +132,12 @@ export function createAgentController(deps) {
     item.appendChild(body);
     item.appendChild(dismissButton);
     stack.appendChild(item);
+    toasts.set(item, dismiss);
     while ((stack.children?.length || 0) > 3) {
-      stack.children[0]?.remove?.();
+      const oldest = stack.children[0];
+      const remove = toasts.get(oldest);
+      if (remove) remove();
+      else oldest.remove();
     }
     item.classList?.add('show');
     arm();
@@ -236,10 +243,13 @@ export function createAgentController(deps) {
     const pulseTarget = item?.querySelector?.('.s-indicator') || null;
     if (pulseTarget && !pulseTarget.classList?.contains?.('ended-anim')) {
       pulseTarget.classList?.add?.('ended-anim');
-      setTimeoutFn(() => {
+      const timer = setTimeoutFn(() => {
+        if (pulses.get(pulseTarget) !== timer) return;
+        pulses.delete(pulseTarget);
         pulseTarget.classList?.remove?.('ended-anim');
         renderUnreadMarks();
       }, 900);
+      pulses.set(pulseTarget, timer);
     }
 
     const label = wasWorking ? '任务完成' : '会话结束';
@@ -341,6 +351,12 @@ export function createAgentController(deps) {
   }
 
   function stop() {
+    for (const dismiss of toasts.values()) dismiss();
+    for (const [target, timer] of pulses) {
+      clearTimeoutFn(timer);
+      target.classList?.remove?.('ended-anim');
+    }
+    pulses.clear();
     if (!started) return;
     started = false;
     generation += 1;

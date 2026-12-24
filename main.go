@@ -64,6 +64,7 @@ func main() {
 		BackgroundColour: &options.RGBA{R: 15, G: 15, B: 15, A: 255},
 		OnStartup:        a.Startup,
 		OnShutdown:       a.Shutdown,
+		OnBeforeClose:    app.WindowCloseHandler(),
 		Bind:             []interface{}{a},
 	}); err != nil {
 		log.Fatal(err)

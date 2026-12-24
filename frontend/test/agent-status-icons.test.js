@@ -284,3 +284,16 @@ test('applyAgents progression keeps badge aria-label, card tooltip, and sidebar 
   assert.match(f.item.title, /等待回答/);
   assert.doesNotMatch(f.item.title, /有未读动态/);
 });
+
+test('stopping clears completion pulses and a stale timer cannot clear a newer pulse', () => {
+  const f = fixture('claude');
+  f.controller.markEnded('session', 'Title', true);
+  const old = f.timeouts.at(-1);
+  f.controller.stop();
+  assert.equal(f.indicator.classList.contains('ended-anim'), false);
+  f.controller.markEnded('session', 'Title', true);
+  old();
+  assert.equal(f.indicator.classList.contains('ended-anim'), true);
+  f.timeouts.at(-1)();
+  assert.equal(f.indicator.classList.contains('ended-anim'), false);
+});

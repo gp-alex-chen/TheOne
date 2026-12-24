@@ -15,6 +15,26 @@ type FileInputTicket struct {
 	RootPID  int
 }
 
+// OnClose binds the confirmation to the exact PTY, even if its token is reused.
+// The callback must not reenter Manager. A nil release means the PTY already exited.
+func (ticket *FileInputTicket) OnClose(revoke func()) func() {
+	r := ticket.ref
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || r.exitRecorded {
+		return nil
+	}
+	if r.fileConfirmations == nil {
+		r.fileConfirmations = make(map[*FileInputTicket]func())
+	}
+	r.fileConfirmations[ticket] = revoke
+	return func() {
+		r.mu.Lock()
+		delete(r.fileConfirmations, ticket)
+		r.mu.Unlock()
+	}
+}
+
 func (m *Manager) FileInputUnchanged(token string, ticket *FileInputTicket) bool {
 	// Native send guards may already hold provider write gates. A close/update
 	// can own lifecycleMu while waiting on those gates, so this check must never

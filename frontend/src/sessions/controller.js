@@ -1,3 +1,4 @@
+import { createCleanup } from '../app/cleanup.js';
 import { focusMenuItem } from '../ui/keyboard.js';
 import { createSessionHistory } from './history.js';
 import { createSessionRestore } from './restore.js';
@@ -60,11 +61,12 @@ export function createSessionController(deps) {
   let newCounter = 0;
   let providers = [{ id: 'claude', name: 'Claude', hasStatus: true, hasUsage: true, newSessionRestorable: true }];
   let newLaunchInFlight = false;
+  const openings = new Map();
   let searchQuery = '';
   let openedOnly = false;
   let navigationEmpty = false;
   let emptySignature = '';
-  let listResizeObserver = null;
+  let controls = null;
   const syncingAntigravity = new Set();
   const identities = createSessionIdentities({
     state, backend, terminalController, paneController, setStatus, onPair, nowFn,
@@ -232,6 +234,7 @@ export function createSessionController(deps) {
   }
 
   async function openFromList(sessionInfo, options = {}) {
+    if (!controls) return false;
     if (identities.isDeleted(sessionInfo.id)) {setStatus('该审核会话已原生删除', 'warn');return false;}
     if (sessionInfo.deletionPending) {onDeleteReview?.(sessionInfo);return false;}
     sessionInfo = withAntigravityAlias(sessionInfo);
@@ -281,29 +284,48 @@ export function createSessionController(deps) {
       return true;
     }
     const launchLifecycle = identities.getGeneration();
+    const pending = openings.get(token);
+    if (pending && pending.generation === launchLifecycle && terminalController.isLaunchActive(token, pending.staged)) {
+      // A click during background restoration selects its result, without starting a second PTY.
+      if (!options.backgroundRestore) pending.display = showOptions;
+      return pending.promise;
+    }
     state.closedTokens.delete(token);
     state.closedTokens.delete(sessionInfo.id);
     const staged = terminalController.beginLaunch(token, sessionInfo.name, {
       dir: sessionInfo.dir,
       provider: sessionInfo.provider || 'claude',
     });
+    const opening = { generation: launchLifecycle, staged, display: showOptions };
+    openings.set(token, opening);
+    opening.promise = launchSession(token, sessionInfo, options, opening, ghostTokens);
     try {
+      return await opening.promise;
+    } finally {
+      if (openings.get(token) === opening) openings.delete(token);
+    }
+  }
+
+  async function launchSession(token, sessionInfo, options, opening, ghostTokens) {
+    const { staged, generation: launchLifecycle } = opening;
+    const active = () => launchLifecycle === identities.getGeneration()
+      && !state.closedTokens.has(token)
+      && terminalController.isLaunchActive(token, staged);
+    try {
+      const closing = terminalController.pendingClose?.(token);
+      if (closing) {
+        await closing;
+        if (!active()) return false;
+      }
       if (options.restoreToken && restore.supportsRestore()) {
         setStatus('正在恢复: ' + sessionInfo.name, 'ok');
         await restore.restoreSession(options.restoreToken, sessionInfo.id);
       } else await backend.StartSession(sessionInfo.id, sessionInfo.dir);
-      const launchStale = launchLifecycle !== identities.getGeneration()
-        || state.closedTokens.has(token)
-        || !terminalController.isLaunchActive?.(token, staged);
-      if (launchStale) {
-        terminalController.abortLaunch?.(token, staged);
-        if (!state.terminals.has(token)) {
-          await Promise.resolve(backend.TermKill?.(token)).catch(() => {});
-        }
-        return false;
-      }
+      // closeTab owns cancellation. A late token-only kill could close its successor.
+      if (!active()) return false;
       const opened = terminalController.commitLaunch(token, staged);
       if (!opened) return false;
+      const showOptions = opening.display;
       if (opened.exited) {
         showTerminal(token, showOptions);
         for (const ghostToken of ghostTokens) {
@@ -587,7 +609,7 @@ export function createSessionController(deps) {
   }
 
   async function startNew(dir, provider = 'claude', options = {}) {
-    if (newLaunchInFlight) return false;
+    if (!controls || newLaunchInFlight) return false;
     newLaunchInFlight = true;
     const lifecycle = identities.getGeneration();
     const targetPaneId = options.paneId || paneController?.getTargetPaneId?.();
@@ -1028,71 +1050,61 @@ export function createSessionController(deps) {
     setEyeIcon(state.eyeGlobalOff);
   }
 
-  let globalDismissBound = false;
-  function bindGlobalDismiss() {
-    if (globalDismissBound) return;
-    globalDismissBound = true;
-    windowRef.addEventListener('blur', onContextMenuWindowBlur);
-  }
-  function unbindGlobalDismiss() {
-    if (!globalDismissBound) return;
-    globalDismissBound = false;
-    windowRef.removeEventListener?.('blur', onContextMenuWindowBlur);
-  }
-
-  function bindListResizeObserver() {
-    if (listResizeObserver || !listRoot) return;
-    const ResizeObserverCtor = windowRef?.ResizeObserver;
-    if (typeof ResizeObserverCtor !== 'function') return;
-    listResizeObserver = new ResizeObserverCtor(() => syncTruncatedSessionNames(listRoot));
-    listResizeObserver.observe(listRoot);
-  }
-  function unbindListResizeObserver() {
-    listResizeObserver?.disconnect?.();
-    listResizeObserver = null;
+  function bindControls() {
+    if (controls) return;
+    controls = createCleanup();
+    controls.add(bindProjectButton());
+    controls.listen(windowRef, 'blur', onContextMenuWindowBlur);
+    controls.listen(searchInput, 'input', () => {
+      searchQuery = String(searchInput.value || '').trim().toLocaleLowerCase();
+      renderNavigation({ syncPicker: false });
+    });
+    controls.listen(openedButton, 'click', () => {
+      openedOnly = !openedOnly;
+      renderNavigation({ syncPicker: false });
+    });
+    controls.listen(eyeButton, 'click', () => {
+      state.eyeGlobalOff = !state.eyeGlobalOff;
+      paintEye();
+      refreshFoldState();
+    });
   }
 
   function start() {
-    bindGlobalDismiss();
-    bindListResizeObserver();
     if (history.isStarted()) return;
+    bindControls();
+    if (listRoot && typeof windowRef?.ResizeObserver === 'function') {
+      const observer = new windowRef.ResizeObserver(() => syncTruncatedSessionNames(listRoot));
+      controls.add(() => observer.disconnect());
+      observer.observe(listRoot);
+    }
     identities.start();
     archive.start();
     history.start();
   }
 
   function stop() {
-    unbindGlobalDismiss();
-    unbindListResizeObserver();
+    controls?.dispose();
+    controls = null;
     agentRing.stop();
     cancelOutsideClick?.();
     hideContextMenu();
     syncingAntigravity.clear();
     pendingArchives.clear();
-    identities.pause();
-    archive.closeView();
-    // Quiesce reads before releasing leases; invalidate epochs after detaching listeners.
+    for (const [token, {staged}] of openings) {
+      if (terminalController.isLaunchActive(token, staged)) terminalController.abortLaunch(token, staged);
+    }
+    openings.clear();
+    archive.stop();
+    // Pause reads before releasing leases. Each owner invalidates its own requests.
     history.pause();
     restore.stop();
     history.stop();
     identities.stop();
-    history.invalidateRequests();
-    archive.stop();
   }
 
-  searchInput?.addEventListener('input', () => {
-    searchQuery = String(searchInput.value || '').trim().toLocaleLowerCase();
-    renderNavigation({ syncPicker: false });
-  });
-  openedButton?.addEventListener('click', () => { openedOnly = !openedOnly; renderNavigation({ syncPicker: false }); });
-  eyeButton.addEventListener('click', () => {
-    state.eyeGlobalOff = !state.eyeGlobalOff;
-    paintEye();
-    refreshFoldState();
-  });
   paintEye();
-  bindProjectButton();
-  bindGlobalDismiss();
+  bindControls();
 
   async function reopenSession(session) {
     if (!session) return false;

@@ -372,9 +372,10 @@ export function createUsageController(deps) {
   function start() {
     if (started) return;
     started = true;
-    lifecycle += 1;
+    const epoch = ++lifecycle;
     view?.start?.();
     refreshTimer = setIntervalFn(() => {
+      if (!started || lifecycle !== epoch) return;
       const tokens = visibleTokens().filter(token => {
         const {provider} = identityForToken(token);
         return !providerCapabilities(state, provider).usagePush;

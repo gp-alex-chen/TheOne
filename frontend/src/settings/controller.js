@@ -1,3 +1,4 @@
+import { createCleanup } from '../app/cleanup.js';
 import { formatVersion } from '../utils.js';
 import { createNotificationSettings } from '../notifications/settings.js';
 import { createSkillSettings } from '../skills/settings.js';
@@ -35,7 +36,8 @@ export function createSettingsController(deps) {
   let started = false;
   let buildGeneration = 0;
   let activeCategory = 'appearance';
-  const categoryHandlers = new Map();
+  const bindings = createCleanup();
+  let versionRequest = 0;
   const notificationSettings = createNotificationSettings({ backend, el, onSaved: deps.onNotificationSaved });
   const skillSettings = createSkillSettings({ backend, el, setStatus, writeClipboard });
   let modal = null;
@@ -349,17 +351,15 @@ export function createSettingsController(deps) {
   function start() {
     if (started) return;
     started = true;
-    settingsButton.addEventListener('click', onSettingsClick);
-    themeButton?.addEventListener('click', toggleTheme);
-    settingsDialog.addEventListener('click', onDialogClick);
-    settingsClose?.addEventListener('click', close);
+    bindings.listen(settingsButton, 'click', onSettingsClick);
+    bindings.listen(themeButton, 'click', toggleTheme);
+    bindings.listen(settingsDialog, 'click', onDialogClick);
+    bindings.listen(settingsClose, 'click', close);
     for (const button of categoryButtons) {
-      const handler = (event) => {
+      bindings.listen(button, 'click', event => {
         event.stopPropagation?.();
         setCategory(button.dataset.category);
-      };
-      categoryHandlers.set(button, handler);
-      button.addEventListener('click', handler);
+      });
     }
     setCategory(activeCategory);
   }
@@ -367,14 +367,8 @@ export function createSettingsController(deps) {
   function stop() {
     if (!started) return;
     started = false;
-    settingsButton.removeEventListener?.('click', onSettingsClick);
-    themeButton?.removeEventListener?.('click', toggleTheme);
-    settingsDialog.removeEventListener?.('click', onDialogClick);
-    settingsClose?.removeEventListener?.('click', close);
-    for (const [button, handler] of categoryHandlers) {
-      button.removeEventListener?.('click', handler);
-    }
-    categoryHandlers.clear();
+    versionRequest++;
+    bindings.dispose();
     hide();
     modal?.destroy();
     modal = null;
@@ -387,13 +381,16 @@ export function createSettingsController(deps) {
     state.currentTheme = themes[savedTerminalTheme] ? savedTerminalTheme : 'claude';
     terminalController.applyTheme(state.currentTheme, false);
     terminalController.applyFontSize(readStorage('term-font-size'), false);
+    const request = ++versionRequest;
     try {
       const version = await backend.GetVersion();
+      if (request !== versionRequest) return;
       const formatted = formatVersion(version);
       settingsButton.title = '设置 · ' + formatted;
       if (settingsVersion) settingsVersion.textContent = formatted;
       updateController.setCurrentVersion?.(formatted);
     } catch (error) {
+      if (request !== versionRequest) return;
       settingsButton.title = '设置';
       if (settingsVersion) settingsVersion.textContent = '';
     }

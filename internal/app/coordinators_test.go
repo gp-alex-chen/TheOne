@@ -136,3 +136,52 @@ func TestPreparedLaunchFailuresReleaseSpecInBothLaunchPaths(t *testing.T) {
 		}
 	}
 }
+
+type pausedLaunchFixture struct {
+	coordinatorLaunchFixture
+	preparing, release chan struct{}
+}
+
+func (p *pausedLaunchFixture) PrepareLaunch(context.Context, provider.OpenRequest) (provider.LaunchSpec, error) {
+	close(p.preparing)
+	<-p.release // a provider may still return a spec after cancellation
+	return p.spec, nil
+}
+
+func TestCloseDuringOrdinaryLaunchDiscardsLatePreparation(t *testing.T) {
+	for _, id := range []provider.ID{provider.Claude, provider.Codex} {
+		t.Run(string(id), func(t *testing.T) {
+			a, store, _, dir := testApp(t)
+			a.lookPath = func(string) (string, error) { return "fixture.exe", nil }
+			key, err := provider.EncodeKey(provider.SessionRef{Provider: id, ID: "01900000-0000-7000-8000-000000000001"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			starts, releases := 0, 0
+			p := &pausedLaunchFixture{preparing: make(chan struct{}), release: make(chan struct{})}
+			p.id = id
+			p.spec = provider.LaunchSpec{Command: string(id), Close: func() { releases++ }}
+			a.providers = provider.NewRegistry()
+			if err := a.providers.Register(p); err != nil {
+				t.Fatal(err)
+			}
+			a.terms = terminal.NewManagerWithStart(terminal.Callbacks{}, store.SaveOpen, func(string, string, int, int, []string) (terminal.Pty, error) {
+				starts++
+				return newShutdownPty(), nil
+			})
+			defer a.terms.CloseAll()
+			done := make(chan error, 1)
+			go func() { _, err := a.StartSession(key, dir); done <- err }()
+			select {
+			case <-p.preparing:
+			case err := <-done:
+				t.Fatalf("launch ended before preparation: %v", err)
+			}
+			a.TermKill(key)
+			close(p.release)
+			if err := <-done; err == nil || starts != 0 || releases != 1 || a.terms.IsRunning(key) || len(a.launch.pending) != 0 {
+				t.Fatalf("launch survived close: %v, starts=%d releases=%d", err, starts, releases)
+			}
+		})
+	}
+}

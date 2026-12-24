@@ -1,3 +1,4 @@
+import {createCleanup} from '../app/cleanup.js';
 import {dirIdentity} from '../utils.js';
 import {attachModalBehavior} from '../ui/modal.js';
 import {mergeProviderRows} from './order.js';
@@ -128,17 +129,27 @@ export function createSessionArchive({
     }
   }
 
-  function start() {ensureArchiveModal();}
-  function closeView() {
+  let controls = null;
+  function bindControls() {
+    if (controls) return;
+    controls = createCleanup();
+    controls.listen(hiddenButton, 'click', () => setArchiveOpen(!hiddenOpen));
+    controls.listen(archiveClose, 'click', () => setArchiveOpen(false));
+    controls.listen(archiveSearch, 'input', renderArchive);
+  }
+  bindControls();
+  function start() {
+    bindControls();
+    ensureArchiveModal();
+  }
+  function stop() {
+    controls?.dispose();
+    controls = null;
     setArchiveOpen(false, false);
     archiveModal?.destroy();
     archiveModal = null;
+    invalidateRequests();
   }
-  function stop() {closeView();invalidateRequests();}
-
-  hiddenButton.addEventListener('click', () => setArchiveOpen(!hiddenOpen));
-  archiveClose?.addEventListener('click', () => setArchiveOpen(false));
-  archiveSearch?.addEventListener('input', renderArchive);
   return {refreshAfterChange, beginRequest, isCurrent, invalidateRequests, replaceRows, removeSession,
-    refreshHidden, syncArchiveView, open: (options) => setArchiveOpen(true, options), start, closeView, stop};
+    refreshHidden, syncArchiveView, open: (options) => setArchiveOpen(true, options), start, stop};
 }

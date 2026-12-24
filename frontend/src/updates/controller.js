@@ -43,6 +43,7 @@ export function createUpdateController(deps) {
   let dailyCheckTask = null;
   let dailyCheckStarted = false;
   let dailyCheckGeneration = 0;
+  let beforeOperation = null;
 
   function messageFor(error) {
     return String((error && error.message) || error);
@@ -180,8 +181,9 @@ export function createUpdateController(deps) {
   async function check(options = {}) {
     if (state.busy) return null;
     const silent = options.silent === true;
-    const isCurrent = typeof options.isCurrent === 'function' ? options.isCurrent : () => true;
-    const previousSnapshot = getSnapshot();
+    const generation = dailyCheckGeneration;
+    const isCurrent = () => generation === dailyCheckGeneration;
+    const previousSnapshot = beforeOperation = getSnapshot();
     state.mode = 'checking';
     state.busy = true;
     state.phase = '检查中';
@@ -248,12 +250,10 @@ export function createUpdateController(deps) {
     const task = {
       date: today,
       generation: dailyCheckGeneration,
-      previousSnapshot: getSnapshot(),
       promise: null,
     };
     task.promise = check({
       silent: true,
-      isCurrent: () => task.generation === dailyCheckGeneration,
     })
       .then((info) => {
         if (info && task.generation === dailyCheckGeneration) writeLastCheckDate(task.date);
@@ -308,7 +308,8 @@ export function createUpdateController(deps) {
     dailyCheckStarted = false;
     dailyCheckGeneration += 1;
     if (noticeNode && onNoticeClick) noticeNode.removeEventListener?.('click', handleNoticeClick);
-    if (dailyCheckTask && state.busy) restoreSnapshot(dailyCheckTask.previousSnapshot);
+    if (state.busy && beforeOperation) restoreSnapshot(beforeOperation);
+    beforeOperation = null;
     dailyCheckTask = null;
     if (dailyCheckTimer !== null) clearTimeoutFn(dailyCheckTimer);
     dailyCheckTimer = null;
@@ -316,6 +317,8 @@ export function createUpdateController(deps) {
 
   async function apply() {
     if (state.busy || state.mode !== 'ready') return;
+    const generation = dailyCheckGeneration;
+    beforeOperation = getSnapshot();
     state.mode = 'applying';
     state.busy = true;
     state.pct = 0;
@@ -324,9 +327,11 @@ export function createUpdateController(deps) {
     render();
     try {
       await backend.UpdateToLatest();
+      if (generation !== dailyCheckGeneration) return;
       setStatus('✅ 更新完成', 'ok');
       reset();
     } catch (error) {
+      if (generation !== dailyCheckGeneration) return;
       const keepReady = Boolean(state.info && state.info.hasUpdate);
       state.mode = keepReady ? 'ready' : 'idle';
       state.busy = false;
@@ -352,8 +357,8 @@ export function createUpdateController(deps) {
     } else if (phase === '重启中') {
       state.mode = 'applying';
       state.busy = true;
-      state.statusText = '更新完成，正在重启…';
-      showToast('✅ 更新完成，正在重启…');
+      state.statusText = '正在替换程序并准备重启…';
+      showToast(state.statusText);
     }
     render();
   }

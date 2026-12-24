@@ -1,3 +1,4 @@
+import {createCleanup} from '../app/cleanup.js';
 import { leafOf } from '../utils.js';
 import { terminalForSession } from '../sessions/pairing.js';
 
@@ -21,11 +22,7 @@ export function createWorkspaceController({ state, nodes, storage, documentRef, 
   let windowQuery = 0;
   let suspendedResize = null;
   let windowMaximized = false;
-  const bindings = [];
-  const bind = (node, event, callback) => {
-    node.addEventListener?.(event, callback);
-    bindings.push([node, event, callback]);
-  };
+  const {listen: bind, dispose: unbind} = createCleanup();
 
   function render() {
     nodes.app.style.setProperty?.('--sidebar-width', width + 'px');
@@ -278,7 +275,7 @@ export function createWorkspaceController({ state, nodes, storage, documentRef, 
     if (resizeTimer !== null) clearTimeoutFn(resizeTimer);
     resizeTimer = null;
     suspendWindowEdges(false);
-    for (const [node, event, callback] of bindings.splice(0)) node.removeEventListener?.(event, callback);
+    unbind();
     if (statusTimer !== null) clearTimeoutFn(statusTimer);
     statusTimer = null;
   }

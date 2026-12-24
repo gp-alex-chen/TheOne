@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/gp-alex-chen/claude-session-manager/internal/agent"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
@@ -335,4 +337,70 @@ func TestManualReviewFeedbackFileSendEmitsReturnFlowEvent(t *testing.T) {
 	if len(reports) != 0 || len(feedbacks) != 1 || feedbacks[0].ReviewID != rec.ID || feedbacks[0].ReportID != report.ID || feedbacks[0].TaskID != sent.ID || feedbacks[0].Source != "manual" {
 		t.Fatalf("manual feedback send did not emit review_feedback_sent: reports=%+v feedbacks=%+v", reports, feedbacks)
 	}
+}
+
+func TestAbandonedFileInstructionFollowsTerminalLifetime(t *testing.T) {
+	for _, mode := range []string{"kill", "replacement", "shutdown"} {
+		t.Run(mode, func(t *testing.T) {
+			a, p, path := fileTaskApp(t, provider.Codex)
+			item, err := a.PrepareFileInstruction(FileInstructionRequest{Target: "codex:" + p.id, Path: path, Instruction: "check"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "kill":
+				a.TermKill(p.token)
+			case "replacement":
+				if err := a.terms.Start(p.token, "fixture", p.dir); err != nil {
+					t.Fatal(err)
+				}
+			case "shutdown":
+				a.Shutdown(context.Background())
+			}
+			a.fileTasks.mu.Lock()
+			retained := len(a.fileTasks.targets)
+			a.fileTasks.mu.Unlock()
+			if retained != 0 {
+				t.Error("retained input tickets", retained)
+			}
+			result, err := a.SendFileInstruction(item.ID, false)
+			if err != nil || result.Stage != "canceled" || p.sent != 0 {
+				t.Fatal(result, err, p.sent)
+			}
+		})
+	}
+}
+
+func TestAbandonedFileConfirmationCancelAndTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, p, path := fileTaskApp(t, provider.Codex)
+		req := FileInstructionRequest{Target: "codex:" + p.id, Path: path, Instruction: "check"}
+		canceled, err := a.PrepareFileInstruction(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expired, err := a.PrepareFileInstruction(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if err := a.CancelFileInstruction(canceled.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := a.fileTask(canceled.ID); err != nil || got.Stage != "canceled" {
+			t.Fatal(got, err)
+		}
+		// Virtual time advances only inside the synctest bubble.
+		time.Sleep(fileConfirmationTTL)
+		synctest.Wait()
+		if len(a.fileTasks.targets) != 0 {
+			t.Fatal("confirmation survived timeout")
+		}
+		result, err := a.SendFileInstruction(expired.ID, false)
+		if err != nil || result.Stage != "canceled" || p.sent != 0 {
+			t.Fatal(result, err, p.sent)
+		}
+		a.Shutdown(context.Background())
+	})
 }

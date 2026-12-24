@@ -70,22 +70,18 @@ func (a *App) startAgentPTY(token string, id provider.ID, ref *provider.SessionR
 }
 
 func (a *App) startAgentPTYWithReview(token string, id provider.ID, ref *provider.SessionRef, dir string, review *reviewLaunchOptions) error {
-	// Capture startup intent before any newly opened terminal can persist a
-	// different live set, including a manually created temporary session.
-	a.lifecycle.mu.Lock()
-	_, startupErr := a.captureStartupRestoreReferencesLocked()
-	a.lifecycle.mu.Unlock()
-	if startupErr != nil {
-		a.log("读取启动恢复清单失败: " + startupErr.Error())
-	}
 	if id == provider.Antigravity {
 		return a.startAntigravityPTYWithReview(token, ref, dir, nil, nil, review)
 	}
-	runtimeCtx := a.runtimeContext()
+	pending, runtimeCtx, err := a.reserveAgentLaunch(token, ref, nil)
+	if err != nil {
+		return err
+	}
 	var earlyIdentity *identityReconcileState
 	a.launch.mu.Lock()
 	defer func() {
 		a.launch.mu.Unlock()
+		a.finishAgentLaunch(token, pending)
 		// A native identity already observed during PTY startup gets the same
 		// initial confirmation opportunity as before. Neither other launches
 		// nor the state projection wait behind its external history query.
@@ -93,17 +89,17 @@ func (a *App) startAgentPTYWithReview(token string, id provider.ID, ref *provide
 			a.reconcileIdentities(runtimeCtx, earlyIdentity, false)
 		}
 	}()
-	_, _, closed := a.lifecycle.launchSnapshot()
-	if closed {
-		return errors.New("应用已关闭，无法启动终端")
+	if !a.lifecycle.launchCurrent(pending.generation, pending.ctx) {
+		return errors.New("终端启动已取消")
 	}
 	if err := a.checkLaunchDeletion(ref); err != nil {
 		return err
 	}
 	if ref != nil && a.terms.IsRunning(token) {
 		if !a.agentRuntimeMatches(token, *ref) {
-			return errors.New("此终端已切换会话，请先关闭再恢复原会话")
+			return errors.New("此终端已切换会话或身份不明确，请先关闭该终端再恢复原会话")
 		}
+		a.noteStartupSessionStarted(token)
 		return nil
 	}
 	req := provider.OpenRequest{Ref: ref, Dir: dir, RuntimeToken: token, RuntimeContext: runtimeCtx}
@@ -126,7 +122,7 @@ func (a *App) startAgentPTYWithReview(token string, id provider.ID, ref *provide
 	} else if id == provider.Claude {
 		reviewRequest = a.reviewRequestForLaunch(id, token, ref, dir, review)
 	}
-	spec, err := a.providers.PrepareLaunch(runtimeCtx, id, req)
+	spec, err := a.providers.PrepareLaunch(pending.ctx, id, req)
 	if err != nil {
 		if codexRequestCancel != nil {
 			codexRequestCancel()
@@ -151,7 +147,9 @@ func (a *App) startAgentPTYWithReview(token string, id provider.ID, ref *provide
 	}
 	command, err := a.prepareAgentLaunchCommand(id, &spec, review)
 	if err == nil {
-		err = a.startPreparedAgentPTY(token, id, command, dir, spec, review != nil)
+		err = a.commitAgentLaunch(token, pending, func() error {
+			return a.startPreparedAgentPTY(token, id, command, dir, spec, review != nil)
+		})
 	}
 	if err != nil && spec.Close != nil {
 		spec.Close()

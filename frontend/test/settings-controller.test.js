@@ -661,3 +661,23 @@ test('settings dialog locks workspace inert via shared modal behavior and shows 
   assert.equal(workspaceRoot.inert, false);
   fixtureData.controller.stop();
 });
+
+test('late version results cannot overwrite a newer settings lifecycle', async () => {
+  for (const fail of [false, true]) {
+    const old = Promise.withResolvers();
+    const versions = [];
+    const f = fixture({GetVersion: () => old.promise, updateController: {setCurrentVersion: value => versions.push(value)}});
+    f.controller.start();
+    const pending = f.controller.initialize();
+    f.controller.stop();
+    f.backend.GetVersion = async () => '2.0';
+    f.controller.start();
+    await f.controller.initialize();
+    if (fail) old.reject(new Error('retired'));
+    else old.resolve('1.0');
+    await pending;
+    assert.equal(f.settingsButton.title, '设置 · v2.0');
+    assert.deepEqual(versions, ['v2.0']);
+    f.controller.stop();
+  }
+});

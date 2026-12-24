@@ -14,6 +14,7 @@ export function createPreferenceStorage({ backend, onError }) {
   let initialized = false;
   let writable = false;
   let loading = null;
+  let frozen = false;
   let pending = Promise.resolve();
   const persisted = new Map();
 
@@ -56,12 +57,14 @@ export function createPreferenceStorage({ backend, onError }) {
     initialize,
     getItem: (key) => values.get(key) ?? null,
     setItem(key, value) {
-      if (!supported.has(key) || !initialized || !writable) return;
+      if (frozen || !supported.has(key) || !initialized || !writable) return;
       value = String(value);
       if (values.get(key) === value && persisted.get(key) === value) return;
       values.set(key, value);
       queue(key, value);
     },
     flush: () => pending,
+    freeze() { frozen = true; return pending; },
+    resume() { frozen = false; },
   };
 }

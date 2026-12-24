@@ -96,6 +96,21 @@ class Workspace(unittest.TestCase):
         self.loc(FIRST).hover()
         expect(circuit).to_have_css("opacity", "0")
 
+    def test_window_close_waits_for_theme_write_and_releases_listeners(self):
+        self.start()
+        self.page.evaluate("""() => {
+            methods.SetPreference = (key) => key === 'ui-theme'
+                ? new Promise(resolve => { window.finishTheme = resolve; }) : undefined;
+        }""")
+        self.loc("#btn-theme-toggle").click()
+        self.page.wait_for_function("() => !!window.finishTheme")
+        self.page.evaluate("() => { events['app:prepare-exit']('window', 'test-close') }")
+        self.assertNotIn(["app:exit-ready:test-close"], self.calls("EventsEmit"))
+        self.page.evaluate("() => finishTheme()")
+        self.page.wait_for_function("() => calls.some(c => c[0] === 'EventsEmit' && c[1] === 'app:exit-ready:test-close')")
+        self.assertEqual(self.page.evaluate("Object.keys(events)"), [])
+        self.assertEqual(self.calls("TermKill"), [])
+
     def test_settings(self):
         self.start()
         self.page.set_viewport_size({"width": 800, "height": 560})

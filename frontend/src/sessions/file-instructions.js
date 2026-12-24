@@ -138,7 +138,10 @@ export function createFileInstructionController({state, backend, documentRef, el
       const request = {target:selected.id, path:file.path, instruction:instruction.value.trim(), expectedHash:file.hash || ''};
       if (continuation) request.reviewId = continuation.reviewId;
       const prepared = await backend.PrepareFileInstruction(request);
-      if (target !== selected || current !== generation) return;
+      if (target !== selected || current !== generation) {
+        await backend.CancelFileInstruction(prepared.id);
+        return;
+      }
       activeTaskID = prepared.id;
       const result = await backend.SendFileInstruction(prepared.id, providerCapabilities(state, selected.provider).fileSendMode === 'terminal_guarded');
       if (target !== selected || current !== generation) return;

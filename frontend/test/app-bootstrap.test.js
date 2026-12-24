@@ -59,6 +59,7 @@ function makeFixture(options = {}) {
   const eventsOff = [];
   const runtime = {
     EventsOn: (name, callback) => {
+      options.beforeSubscribe?.(name);
       runtimeListeners.set(name, callback);
       if (options.cancelEvents) {
         return () => runtimeListeners.delete(name);
@@ -74,6 +75,7 @@ function makeFixture(options = {}) {
       calls.clipboardReads += 1;
       return 'runtime clipboard';
     },
+    EventsEmit: options.EventsEmit,
     ...(options.Quit ? { Quit: options.Quit } : {}),
   };
   const calls = {
@@ -251,7 +253,7 @@ test('start is idempotent and initializes session/settings once', async () => {
   const first = fixture.app.start();
   const second = fixture.app.start();
   assert.equal(first, second);
-  assert.equal(fixture.runtimeListeners.size, 12);
+  assert.equal(fixture.runtimeListeners.size, 13);
   assert.equal(fixture.windowListeners.size, 1);
   assert.deepEqual(fixture.calls.starts, { agent: 0, terminal: 0, session: 0, settings: 0, usage: 0 });
   await first;
@@ -375,7 +377,7 @@ test('stop falls back to EventsOff when EventsOn returns no cancel function', ()
   fixture.app.start();
   fixture.app.stop();
   assert.deepEqual(fixture.eventsOff, [
-    'dev:reload', 'dev:css-updated', 'update:progress', 'update:state', 'term:exit', 'term:data', 'sessions:history-changed', 'review:draft', 'delivery:changed', 'usage:changed', 'quota:changed', 'agents:update',
+    'dev:reload', 'dev:css-updated', 'app:prepare-exit', 'update:progress', 'update:state', 'term:exit', 'term:data', 'sessions:history-changed', 'review:draft', 'delivery:changed', 'usage:changed', 'quota:changed', 'agents:update',
   ]);
 });
 
@@ -387,7 +389,7 @@ test('stop permits a clean second start and fresh initialization', async () => {
   await ready;
   assert.deepEqual(fixture.calls.starts, { agent: 2, terminal: 0, session: 2, settings: 2, usage: 2 });
   assert.deepEqual(fixture.calls.initializes, { agent: 0, terminal: 0, session: 2, settings: 2, usage: 0 });
-  assert.equal(fixture.runtimeListeners.size, 12);
+  assert.equal(fixture.runtimeListeners.size, 13);
 });
 
 test('initializer failure is contained while the other initializer still runs', async () => {
@@ -679,7 +681,7 @@ test('all retired Wails handlers stay inactive after stop and restart', async ()
     ['agents:update', [[]]], ['quota:changed', [{provider: 'codex', revision: 9}]],
     ['usage:changed', [[{provider: 'claude'}]]], ['delivery:changed', [{kind: 'file_instruction', targetId: 'one'}]],
     ['sessions:history-changed', [['claude']]], ['review:draft', [{parentId: 'codex:one', dir: 'C:/work', requirement: '核对'}]], ['term:data', ['one', 'data']], ['term:exit', ['one']],
-    ['update:state', ['late']], ['update:progress', [77]], ['dev:css-updated', [{file: 'main.css', updatedAt: 1}]], ['dev:reload', [{files: ['main.js'], updatedAt: 1}]],
+    ['app:prepare-exit', ['window', 'old']], ['update:state', ['late']], ['update:progress', [77]], ['dev:css-updated', [{file: 'main.css', updatedAt: 1}]], ['dev:reload', [{files: ['main.js'], updatedAt: 1}]],
   ]);
   f.app.stop();const stopped = f.calls.routed.length;
   for (const [name, handler] of retired) await handler(...payloads.get(name));
@@ -1882,5 +1884,87 @@ test('usage rendering also refreshes project labels in the session list', async 
   f.app.controllers.session.refreshUsageLabels = () => { refreshes++; };
   f.calls.factories.usage.render(f.app.state);
   assert.equal(refreshes, 1);
+  f.app.stop();
+});
+
+test('startup failure rolls back subscriptions and controllers and permits a fresh attempt', async () => {
+  for (const phase of ['subscribe', 'controller']) {
+    let fail = true;
+    const f = makeFixture({beforeSubscribe(name) {
+      if (phase === 'subscribe' && name === 'term:exit' && fail) throw new Error('setup');
+    }});
+    const agent = f.app.controllers.agent;
+    const start = agent.start;
+    agent.start = () => {
+      if (phase === 'controller' && fail) throw new Error('setup');
+      start();
+    };
+    await assert.rejects(f.app.start(), /setup/);
+    assert.equal(f.app.ready, null);
+    assert.equal(f.windowListeners.size, 0);
+    assert.equal(f.runtimeListeners.size, 0);
+    assert.equal(f.elements.get('terminal').inert, false);
+    fail = false;
+    await f.app.start();
+    assert.equal(f.calls.starts.agent, 1);
+    assert.equal(f.calls.initializes.session, 1);
+    f.app.stop();
+  }
+});
+
+test('a failing disposer is reported once without skipping other cleanup or poisoning restart', async () => {
+  const errors = [];
+  const f = makeFixture({onError: e => errors.push(e.message)});
+  await f.app.start();
+  const settings = f.app.controllers.settings;
+  const stop = settings.stop;
+  settings.stop = () => { throw new Error('cleanup'); };
+  f.app.stop();
+  f.app.stop();
+  assert.deepEqual(errors, ['cleanup']);
+  assert.equal(f.calls.stops.agent, 1);
+  assert.equal(f.calls.stops.session, 1);
+  assert.equal(f.runtimeListeners.size, 0);
+  settings.stop = stop;
+  await f.app.start();
+  f.app.stop();
+  assert.equal(f.calls.stops.agent, 2);
+});
+
+test('native quit waits for queued settings, seals writes and acknowledges after stopping', async () => {
+  const first = Promise.withResolvers();
+  const trace = [];
+  let close;
+  const f = makeFixture({
+    SetPreference: async key => { trace.push(key); if (key === 'ui-theme') await first.promise; },
+    Quit: () => { close = f.runtimeListeners.get('app:prepare-exit')('window', 'close-1'); },
+    EventsEmit: name => trace.push([name, f.runtimeListeners.size]),
+  });
+  await f.app.start();
+  const storage = f.calls.factories.settings.storage;
+  storage.setItem('ui-theme', 'dark');
+  storage.setItem('term-theme', 'nord');
+  f.elements.get('btn-window-close').click();
+  storage.setItem('sidebar-width', '240');
+  await settleAsync();
+  assert.deepEqual(trace, ['ui-theme']);
+  first.resolve();
+  await close;
+  assert.deepEqual(trace, ['ui-theme', 'term-theme', ['app:exit-ready:close-1', 0]]);
+});
+
+test('update preparation flushes preferences and resumes writes on failure without stopping controllers', async () => {
+  const trace = [];
+  const f = makeFixture({SetPreference: async key => trace.push(key), EventsEmit: name => trace.push(name)});
+  await f.app.start();
+  const storage = f.calls.factories.settings.storage;
+  storage.setItem('ui-theme', 'light');
+  await f.runtimeListeners.get('app:prepare-exit')('update', 'update-1');
+  storage.setItem('sidebar-width', '280');
+  f.runtimeListeners.get('update:state')('更新失败');
+  storage.setItem('sidebar-width', '290');
+  await storage.flush();
+  assert.deepEqual(trace, ['ui-theme', 'app:exit-ready:update-1', 'sidebar-width']);
+  assert.equal(f.calls.stops.session, 0);
   f.app.stop();
 });

@@ -31,6 +31,7 @@ function makeFixture(options = {}) {
   const searchInput = new FakeNode();
   const openedButton = new FakeNode();
   const archiveOverlay = new FakeNode();
+  archiveOverlay.hidden = true;
   const archiveDialog = new FakeNode();
   const archiveSearch = new FakeNode();
   const archiveClose = new FakeNode();
@@ -101,6 +102,7 @@ function makeFixture(options = {}) {
       state.closedTokens.add(token);
       stagedLaunches.delete(token);
       terminalController.closeChecks?.(token);
+      options.TermKill?.(token);
       terminals.delete(token);
       state.terminals.delete(token);
       terminalController.closed.push(token);
@@ -1701,6 +1703,7 @@ test('closing Antigravity while native preflight is pending cannot revive the ta
   const f = makeFixture({ StartSession: () => new Promise(resolve => { resolveStart = resolve; }), TermKill: token => killed.push(token) });
   const opening = f.controller.openFromList(native);
   f.controller.closeRealSession(native.id);
+  assert.deepEqual(killed, [native.id]);
   resolveStart();
   assert.equal(await opening, false);
   assert.equal(f.state.terminals.has(native.id), false);
@@ -3549,4 +3552,39 @@ test('archive only closes review children that were live at confirmation', async
   await pending;
   assert.deepEqual(f.terminalController.closed, [filterClaude.id, 'old']);
   assert.ok(f.state.terminals.has('new'));
+});
+
+test('manual open joins background restore while other tokens can start independently', async () => {
+  const item = {id: 'antigravity:one', provider: 'antigravity', name: 'AG', dir: 'D:/work'};
+  const starts = [];
+  let release;
+  const f = makeFixture({
+    RestoreSession: (lease, id) => new Promise(resolve => { starts.push([lease, id]); release = resolve; }),
+    StartSession: async id => { starts.push(id); },
+  });
+  const restoring = f.controller.openFromList(item, {backgroundRestore: true, restoreToken: 'lease', show: false});
+  const manual = f.controller.openFromList(item);
+  assert.equal(await f.controller.openFromList({...item, id: 'antigravity:other'}), true);
+  release();
+  assert.deepEqual(await Promise.all([restoring, manual]), [true, true]);
+  assert.deepEqual(starts, [['lease', item.id], 'antigravity:other']);
+  assert.equal(f.terminalController.activations.at(-1), item.id);
+});
+
+test('session buttons are inactive after stop and rebind once after restart', async () => {
+  const f = makeFixture({chosenDir:'D:/work'});
+  f.controller.start();
+  await f.controller.initialize();
+  f.controller.stop();
+  await f.addProjectButton.click();
+  await f.hiddenButton.click();
+  assert.deepEqual(f.chooserCalls, []);
+  assert.deepEqual(f.projectAddCalls, []);
+  assert.equal(f.archiveOverlay.hidden, true);
+  f.controller.start();
+  f.controller.start();
+  await f.addProjectButton.click();
+  assert.equal(f.chooserCalls.length, 1);
+  assert.deepEqual(f.projectAddCalls, ['D:/work']);
+  f.controller.stop();
 });

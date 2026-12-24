@@ -1,7 +1,7 @@
 // Single boundary for Wails-generated bindings. Keeping this import isolated
 // lets the rest of the UI remain usable with a mock backend in tests.
 export {
-  ChooseInstructionFile, PrepareFileInstruction, SendFileInstruction, ListFileInstructions,
+  ChooseInstructionFile, PrepareFileInstruction, CancelFileInstruction, SendFileInstruction, ListFileInstructions,
   SaveReviewFeedbackFile,
   LoadReviewState, ListReviewModels, SaveReviewRule, DeleteReviewRule, StartReviewSession, SaveReviewContinuationFile,
   GetReviewHandoff, ChooseReviewArtifact, GetReviewFeedbackView, CaptureReviewReport,

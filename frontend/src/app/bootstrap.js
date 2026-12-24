@@ -1,3 +1,4 @@
+import {createCleanup} from './cleanup.js';
 import {createEventBus} from './events.js';
 import { buildWorkspaceCommands } from './commands.js';
 import { createDevCssReloader } from './dev-css-reload.js';
@@ -387,11 +388,8 @@ export function createApplication(deps) {
     settings: settingsController, update: updateController, usage: usageController, workspace: workspaceController, quota: quotaController,
     completion: completionController, review: reviewController, reviewDeletion: reviewDeletionController, reviewFeedback: reviewFeedbackController,
     fileInstruction: fileInstructionController, gitDiff: gitDiffController, commandPalette };
-  const subscriptions = [];
-  let resizeHandler = null;
-  let keydownHandler = null;
-  let unregisterModalDismissal = null;
-  let unregisterModalIdle = null;
+  const cleanup = createCleanup(reportError);
+  let quitting = false;
   const pendingReviewDrafts = [];
   let nextReviewDraftId = 0;
   const seenReportReceipts = new Set();
@@ -804,33 +802,56 @@ export function createApplication(deps) {
     const cancel = runtime.EventsOn(name, (...args) => {
       if (started && generation === epoch) return handler(...args);
     });
-    subscriptions.push({ name, cancel });
+    cleanup.add(typeof cancel === 'function' ? cancel : () => runtime.EventsOff?.(name));
   }
 
   function start() {
     if (started) return readyPromise;
     started = true;
     const startupGeneration = ++generation;
-    registerBusSubscriptions();
     const current = () => started && generation === startupGeneration;
+    preferences.resume();
+    quitting = false;
+    readyPromise = startControllers(current).catch(error => {
+      if (current()) {
+        stop();
+        reportError(error);
+        throw error;
+      }
+    });
+    return readyPromise;
+  }
+
+  async function startControllers(current) {
+    // Keep the dependency order explicit. All controllers support partial startup.
+    cleanup.add(clearAllReportToasts);
+    cleanup.add(() => disposeReviewConnections(nodes['session-list']));
+    for (const controller of [agentController, usageController, paneController, sessionController]) {
+      cleanup.add(() => controller.stop());
+    }
+    cleanup.add(() => terminalController.cancelPendingResize?.());
+    cleanup.add(() => terminalController.closePathMenu?.());
+    for (const controller of [updateController, workspaceController, quotaController, completionController,
+      fileInstructionController, reviewFeedbackController, reviewDeletionController, reviewController,
+      settingsController, devCssReloader, gitDiffController, commandPalette]) {
+      cleanup.add(() => controller.stop?.());
+    }
+    registerBusSubscriptions();
     nodes.terminal.inert = true;
     workspaceController.start();
-    resizeHandler = () => {
+    cleanup.listen(windowRef, 'resize', () => {
       if (!current()) return;
       workspaceController.onWindowResize();
       if (typeof paneController.resizeVisible === 'function') paneController.resizeVisible({ debounce: true });
       else terminalController.resizeActive({ debounce: true });
-    };
-    windowRef.addEventListener('resize', resizeHandler);
-    unregisterModalDismissal = registerModalDismissal(nodes.app, dismissTransientMenus);
-    unregisterModalIdle = registerModalIdle(nodes.app, () => {
-      Promise.resolve().then(() => flushPendingReviewDraft());
     });
-    keydownHandler = (event) => {
-      if (!current()) return;
-      handleWorkspaceShortcut(event);
-    };
-    documentRef.addEventListener?.('keydown', keydownHandler);
+    cleanup.add(registerModalDismissal(nodes.app, dismissTransientMenus));
+    cleanup.add(registerModalIdle(nodes.app, () => {
+      Promise.resolve().then(() => { if (current()) flushPendingReviewDraft(); });
+    }));
+    cleanup.listen(documentRef, 'keydown', event => {
+      if (current()) handleWorkspaceShortcut(event);
+    });
     subscribe('agents:update', list => agentController.applyAgents(list));
     subscribe('quota:changed', event => emitChange('quota:changed', event));
     subscribe('usage:changed', events => {
@@ -847,38 +868,48 @@ export function createApplication(deps) {
     });
     subscribe('term:data', (token, b64) => terminalController.handleData(token, b64));
     subscribe('term:exit', (...args) => terminalController.handleExit(...args));
-    subscribe('update:state', (phase) => updateController.handleState(phase));
+    subscribe('update:state', phase => {
+      if (phase === '更新失败' && !quitting) preferences.resume();
+      updateController.handleState(phase);
+    });
     subscribe('update:progress', (progress) => updateController.handleProgress(progress));
+    subscribe('app:prepare-exit', async (reason, request) => {
+      if (reason !== 'window' && reason !== 'update') return;
+      if (reason === 'window') quitting = true;
+      try {
+        await preferences.freeze();
+        if (current() && reason === 'window') stop();
+      } finally {
+        runtime.EventsEmit('app:exit-ready:' + request);
+      }
+    });
     subscribe('dev:css-updated', (payload) => {
       if (!devReloading) devCssReloader.reload(payload);
     });
     subscribe('dev:reload', () => {
       void handleDevReload();
     });
-    readyPromise = preferences.initialize().then(async () => {
-      if (!current()) return;
-      workspaceController.initialize();
-      gitDiffController.initialize();
-      completionController.start();
-      agentController.start();
-      paneController.start();
-      usageController.start();
-      quotaController.start();
-      sessionController.start();
-      settingsController.start();
-      updateController.start?.();
-      gitDiffController.start();
-      await initialize(paneController, current);
-      if (!current()) return;
-      lastPaneLayoutMode = state.layoutMode;
-      await initialize(settingsController, current);
-      if (!current()) return;
-      // Local layout and themes are ready. Native history may take seconds;
-      // keep the workspace usable while restoration continues in background.
-      nodes.terminal.inert = false;
-      await initialize(sessionController, current);
-    });
-    return readyPromise;
+    await preferences.initialize();
+    if (!current()) return;
+    workspaceController.initialize();
+    gitDiffController.initialize();
+    completionController.start();
+    agentController.start();
+    paneController.start();
+    usageController.start();
+    quotaController.start();
+    sessionController.start();
+    settingsController.start();
+    updateController.start?.();
+    gitDiffController.start();
+    await initialize(paneController, current);
+    if (!current()) return;
+    lastPaneLayoutMode = state.layoutMode;
+    await initialize(settingsController, current);
+    if (!current()) return;
+    // Local layout and themes are ready. Keep the workspace usable during restoration.
+    nodes.terminal.inert = false;
+    await initialize(sessionController, current);
   }
 
   function stop() {
@@ -892,40 +923,8 @@ export function createApplication(deps) {
     devReloading = false;
     generation += 1;
     nodes.terminal.inert = false;
-    if (resizeHandler) windowRef.removeEventListener?.('resize', resizeHandler);
-    resizeHandler = null;
-    if (keydownHandler) documentRef.removeEventListener?.('keydown', keydownHandler);
-    keydownHandler = null;
-    unregisterModalDismissal?.();
-    unregisterModalDismissal = null;
-    unregisterModalIdle?.();
-    unregisterModalIdle = null;
     pendingReviewDrafts.length = 0;
-    while (subscriptions.length) {
-      const { name, cancel } = subscriptions.pop();
-      if (typeof cancel === 'function') cancel();
-      else runtime.EventsOff?.(name);
-    }
-    commandPalette.stop();
-    gitDiffController.stop();
-    devCssReloader.stop();
-    settingsController.stop();
-    reviewController.stop();
-    reviewDeletionController.stop();
-    reviewFeedbackController.stop();
-    fileInstructionController.stop();
-    completionController.stop();
-    quotaController.stop();
-    workspaceController.stop();
-    updateController.stop?.();
-    terminalController.closePathMenu?.();
-    terminalController.cancelPendingResize?.();
-    sessionController.stop();
-    paneController.stop();
-    usageController.stop();
-    agentController.stop();
-    disposeReviewConnections(nodes['session-list']);
-    clearAllReportToasts();
+    cleanup.dispose();
     seenReportReceipts.clear();
     seenFeedbackReceipts.clear();
     state.handledReviewReports?.clear();

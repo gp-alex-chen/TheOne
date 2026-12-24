@@ -1,3 +1,4 @@
+import {createCleanup} from '../app/cleanup.js';
 import {listSig} from './pairing.js';
 import {providerForSession} from './identity.js';
 import {mergeProviderRows} from './order.js';
@@ -28,8 +29,8 @@ export function createSessionHistory({
   let sessionsLoaded = false;
   let filterReady = false;
   let filterMenuOpen = false;
-  let started = false;
-  let refreshTimer = null;
+  let started = false, bound = false;
+  const resources = createCleanup();
 
   function isFilterMenuOpen() {
     return Boolean(filterPopover && filterMenuOpen && !filterPopover.hidden);
@@ -79,11 +80,11 @@ export function createSessionHistory({
     }
   }
 
-  filterTrigger?.addEventListener?.('click', (event) => {
+  function toggleFilterMenu(event) {
     event?.stopPropagation?.();
     if (isFilterMenuOpen()) closeFilterMenu();
     else openFilterMenu();
-  });
+  }
 
   function updateFilterTriggerSummary() {
     if (!filterTrigger) return;
@@ -111,14 +112,23 @@ export function createSessionHistory({
     historyMessage.setAttribute('role', 'status');
     historyRetry.type = 'button';
     historyNotice.append(historyMessage, historyRetry);
-    historyRetry.addEventListener('click', async () => {
-      if (historyLoading) return;
-      try {
-        const providerIDs = historyProviders().filter(id => historyWarningsByProvider.has(id));
-        if (providerIDs.length && await loadSessions({ quiet: true, fresh: true, providerIDs }) === true) setStatus('历史已刷新', 'ok');
-      } catch { /* The local notice retains the failure. */ }
-    });
   }
+
+  async function retryHistory() {
+    if (historyLoading || !filterReady) return;
+    try {
+      const providerIDs = historyProviders().filter(id => historyWarningsByProvider.has(id));
+      if (providerIDs.length && await loadSessions({ quiet: true, fresh: true, providerIDs }) === true) setStatus('历史已刷新', 'ok');
+    } catch { /* The local notice retains the failure. */ }
+  }
+
+  function bindControls() {
+    if (bound) return;
+    bound = true;
+    resources.listen(filterTrigger, 'click', toggleFilterMenu);
+    resources.listen(historyRetry, 'click', retryHistory);
+  }
+  bindControls();
 
   function historyWarnings() {
     if (!historyWarningsByProvider.size) return [];
@@ -191,7 +201,7 @@ export function createSessionHistory({
   }
 
   async function toggleProvider(id) {
-    if (!getProviders().some((provider) => provider.id === id)) return;
+    if (!filterReady || !getProviders().some((provider) => provider.id === id)) return;
     if (state.selectedProviders.has(id)) {
       if (state.selectedProviders.size === 1) return;
       state.selectedProviders.delete(id);
@@ -440,9 +450,11 @@ export function createSessionHistory({
   function start() {
     if (started) return;
     started = true;
-    documentRef.addEventListener('visibilitychange', refreshHistoryOnFocus);
-    windowRef.addEventListener('focus', refreshHistoryOnFocus);
-    refreshTimer = setIntervalFn(() => {reconcileHistory().catch(() => {});}, HISTORY_CHECK_MS);
+    bindControls();
+    resources.listen(documentRef, 'visibilitychange', refreshHistoryOnFocus);
+    resources.listen(windowRef, 'focus', refreshHistoryOnFocus);
+    const timer = setIntervalFn(() => {reconcileHistory().catch(() => {});}, HISTORY_CHECK_MS);
+    resources.add(() => clearIntervalFn(timer));
   }
   function pause() {
     filterReady = false;
@@ -453,15 +465,12 @@ export function createSessionHistory({
   }
   function stop() {
     closeFilterMenu();
-    if (!started) return;
-    started = false;
-    clearIntervalFn(refreshTimer);
-    refreshTimer = null;
-    documentRef.removeEventListener?.('visibilitychange', refreshHistoryOnFocus);
-    windowRef.removeEventListener?.('focus', refreshHistoryOnFocus);
+    started = bound = false;
+    resources.dispose();
+    invalidateRequests();
   }
   return {historyResponse, loadSessions, loadHistorySnapshot, requestHistoryRefresh,
     flushPendingHistory, renderSessions, renderCurrent, getRows, getClaudeHistory, updateHistoryName, removeSession,
     initializeFilter, closeFilterMenu, getFilterGeneration, hasLoadedSessions, hasWarnings, isLoading, isStarted,
-    preflightClaude, invalidateHistory, invalidateRequests, start, pause, stop};
+    preflightClaude, invalidateHistory, start, pause, stop};
 }

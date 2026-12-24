@@ -68,6 +68,8 @@ func (c *lifecycleCoordinator) completeStop(generation uint64, done chan struct{
 	defer c.mu.Unlock()
 	if reopen && c.id == generation && c.stoppingDone == done {
 		c.stopping = false
+	}
+	if c.stoppingDone == done {
 		c.stoppingDone = nil
 	}
 	close(done)

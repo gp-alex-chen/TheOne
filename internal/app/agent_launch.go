@@ -20,10 +20,12 @@ func (a *App) startAntigravityPTYWithHistory(token string, ref *provider.Session
 	return a.startAntigravityPTYWithReview(token, ref, dir, history, preparation, nil)
 }
 
-func (a *App) startAntigravityPTYWithReview(token string, ref *provider.SessionRef, dir string, history provider.StartupHistory, preparation context.Context, review *reviewLaunchOptions) error {
+// Reserve the token before any slow work. All providers use the same close
+// and replacement ordering, including cancellation during preparation.
+func (a *App) reserveAgentLaunch(token string, ref *provider.SessionRef, preparation context.Context) (*pendingAgentLaunch, context.Context, error) {
 	generation, runtimeCtx, closed := a.lifecycle.launchSnapshot()
 	if closed {
-		return errors.New("应用已关闭，无法启动终端")
+		return nil, nil, errors.New("应用已关闭，无法启动终端")
 	}
 	if runtimeCtx == nil {
 		runtimeCtx = context.Background()
@@ -38,18 +40,29 @@ func (a *App) startAntigravityPTYWithReview(token string, ref *provider.SessionR
 	}
 	pending, err := a.beginAgentLaunchForSession(token, launchCtx, generation, targetID)
 	if err != nil {
+		return nil, nil, err
+	}
+	if pending.predecessor != nil {
+		<-pending.predecessor
+	}
+	// Capture startup intent before a new PTY can persist a different live set.
+	a.lifecycle.mu.Lock()
+	_, startupErr := a.captureStartupRestoreReferencesLocked()
+	a.lifecycle.mu.Unlock()
+	if startupErr != nil {
+		a.log("读取启动恢复清单失败: " + startupErr.Error())
+	}
+	return pending, runtimeCtx, nil
+}
+
+func (a *App) startAntigravityPTYWithReview(token string, ref *provider.SessionRef, dir string, history provider.StartupHistory, preparation context.Context, review *reviewLaunchOptions) error {
+	pending, runtimeCtx, err := a.reserveAgentLaunch(token, ref, preparation)
+	if err != nil {
 		return err
 	}
 	defer a.finishAgentLaunch(token, pending)
-	if pending.predecessor != nil {
-		select {
-		case <-pending.predecessor:
-		case <-pending.ctx.Done():
-			return pending.ctx.Err()
-		}
-	}
 	current := func() bool {
-		return a.lifecycle.launchCurrent(generation, pending.ctx)
+		return a.lifecycle.launchCurrent(pending.generation, pending.ctx)
 	}
 	// Reopening an already confirmed runtime requires no metadata query.
 	a.launch.mu.Lock()
@@ -65,8 +78,9 @@ func (a *App) startAntigravityPTYWithReview(token string, ref *provider.SessionR
 		matches := a.agentRuntimeMatches(token, *ref)
 		a.launch.mu.Unlock()
 		if !matches {
-			return errors.New("此终端已切换会话，请先关闭再恢复原会话")
+			return errors.New("此终端已切换会话或身份不明确，请先关闭该终端再恢复原会话")
 		}
+		a.noteStartupSessionStarted(token)
 		return nil
 	}
 	a.launch.mu.Unlock()

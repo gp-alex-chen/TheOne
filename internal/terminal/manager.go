@@ -7,6 +7,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -62,6 +63,8 @@ type ptyRef struct {
 	exitInfo        ExitInfo
 	batcher         *outputBatcher
 	outputDiscarded bool
+
+	fileConfirmations map[*FileInputTicket]func()
 }
 
 func (r *ptyRef) attachBatcher(b *outputBatcher) *outputBatcher {
@@ -112,7 +115,12 @@ func (r *ptyRef) closeWithError() error {
 	r.closed = true
 	p := r.pty
 	cleanup := r.resourceClose
+	confirmations := r.fileConfirmations
+	r.fileConfirmations = nil
 	r.mu.Unlock()
+	for _, revoke := range confirmations {
+		revoke()
+	}
 	err := p.Close()
 	if cleanup != nil {
 		cleanup()
@@ -227,7 +235,8 @@ type Manager struct {
 	persistErr            func(error)
 	persistDirty          bool // protected by mu; a failed snapshot needs a retry.
 	persistRetryIDs       []string
-	exitSnapshot          bool // an empty manager must not replace a previously captured exit snapshot.
+	pendingReopen         []string // lifecycleMu: saved before replacement, consumed on reopen or dismissal.
+	exitSnapshot          bool     // an empty manager must not replace a previously captured exit snapshot.
 	drainQuiet            time.Duration
 	drainMax              time.Duration
 	outputBatchWindow     time.Duration
@@ -283,6 +292,9 @@ func (m *Manager) reportPersist(err error) {
 func (m *Manager) persistSnapshot(ids []string) error {
 	if m.persist == nil {
 		return nil
+	}
+	if len(m.pendingReopen) > 0 {
+		return m.persist(mergeIDs(ids, m.pendingReopen))
 	}
 	return m.persist(append([]string(nil), ids...))
 }
@@ -542,6 +554,7 @@ func (m *Manager) bindIdentityLocked(token, sessionID string, replace bool) erro
 	if m.persistIDByToken == nil {
 		m.persistIDByToken = make(map[string]string)
 	}
+	m.consumeReopen(sessionID)
 	m.persistIDByToken[token] = sessionID
 	ids := m.openIDsLocked()
 	m.mu.Unlock()
@@ -567,6 +580,23 @@ func (m *Manager) Resize(token string, cols, rows int) {
 	m.mu.Unlock()
 	if r != nil {
 		_ = r.Resize(cols, rows)
+	}
+}
+
+func (m *Manager) consumeReopen(id string) bool {
+	if i := slices.Index(m.pendingReopen, id); i >= 0 {
+		m.pendingReopen = slices.Delete(m.pendingReopen, i, i+1)
+		return true
+	}
+	return false
+}
+
+// ForgetPendingReopen also handles an explicit close or deletion before relaunch.
+func (m *Manager) ForgetPendingReopen(id string) {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	if m.consumeReopen(id) {
+		m.persistWithRetry(m.OpenIDs())
 	}
 }
 
@@ -665,10 +695,18 @@ func (m *Manager) CloseAllWithOptions(options CloseAllOptions) error {
 	m.persistIDByToken = make(map[string]string)
 	m.exitSnapshot = true
 	m.mu.Unlock()
-	for _, r := range terms {
+	if options.SaveFirst {
+		m.pendingReopen = mergeIDs(ids, m.pendingReopen)
+	}
+	for token, r := range terms {
 		if r != nil {
 			r.discardOutput()
 			r.Close()
+			// An update may return to the same WebView. Retire each tab before
+			// another launch can reuse its token. Normal shutdown stays silent.
+			if cb := m.callbacks(); options.SaveFirst && cb.Exit != nil {
+				cb.Exit(token, ExitInfo{Killed: true})
+			}
 		}
 	}
 	if options.SaveFirst {
@@ -762,6 +800,7 @@ func (m *Manager) startWithOptions(token, cmdLine, dir string, overrides []strin
 	}
 	m.mu.Lock()
 	m.terms[token] = r
+	m.consumeReopen(token)
 	m.exitSnapshot = false
 	if unbound {
 		m.persistIDByToken[token] = ""

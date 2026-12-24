@@ -68,6 +68,12 @@ func (a *App) BeginSessionRestore(id string) (SessionRestoreResult, error) {
 	ctx, cancel := context.WithCancel(parent)
 	batch := &sessionRestoreBatch{token: hex.EncodeToString(nonce), provider: provider.ID(id), generation: generation, ctx: ctx, cancel: cancel, consumed: allowed, sessions: map[string]SessionInfo{}}
 	a.restore.mu.Lock()
+	// Check before replacing any lease. Validation above can outlive a restart.
+	if !a.lifecycle.launchCurrent(generation, ctx) {
+		a.restore.mu.Unlock()
+		cancel()
+		return SessionRestoreResult{}, errors.New("启动恢复已取消")
+	}
 	if a.restore.batches == nil {
 		a.restore.batches = map[string]*sessionRestoreBatch{}
 	}
@@ -195,6 +201,9 @@ func (a *App) revokeSessionRestore(id string) {
 	a.restore.closedIDs[id] = true
 	a.lifecycle.mu.Unlock()
 	a.restore.revoke(id)
+	if a.terms != nil {
+		a.terms.ForgetPendingReopen(id)
+	}
 }
 
 func (c *restoreCoordinator) revoke(id string) {
@@ -210,6 +219,14 @@ func (c *restoreCoordinator) revoke(id string) {
 	}
 }
 
+func (a *App) reloadStartupReferencesLocked() {
+	a.restore.savedIDs, a.restore.savedError = a.store.LoadOpen()
+	a.restore.savedReady = true
+	a.restore.savedGeneration = a.lifecycle.id
+	a.restore.closedIDs = map[string]bool{}
+	a.restore.startedIDs = map[string]bool{}
+}
+
 // lifecycle.mu guards the original startup set. Live Manager persistence may
 // change the file while slower providers are still obtaining their history.
 func (a *App) captureStartupRestoreReferencesLocked() ([]string, error) {
@@ -219,11 +236,7 @@ func (a *App) captureStartupRestoreReferencesLocked() ([]string, error) {
 		return nil, nil
 	}
 	if !a.restore.savedReady || (!a.lifecycle.stopping && a.restore.savedGeneration != a.lifecycle.id) {
-		a.restore.savedIDs, a.restore.savedError = a.store.LoadOpen()
-		a.restore.savedReady = true
-		a.restore.savedGeneration = a.lifecycle.id
-		a.restore.closedIDs = map[string]bool{}
-		a.restore.startedIDs = map[string]bool{}
+		a.reloadStartupReferencesLocked()
 	}
 	ids := make([]string, 0, len(a.restore.savedIDs))
 	for _, id := range a.restore.savedIDs {

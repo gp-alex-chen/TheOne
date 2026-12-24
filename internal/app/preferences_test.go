@@ -51,9 +51,7 @@ func TestLocalAppDataShutdownPersistStartupRestore(t *testing.T) {
 		started = append(started, token)
 		return nil
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	restarted.startup(ctx)
+	startForRestoreTest(t, restarted)
 	defer restarted.shutdown(context.Background())
 	values, err := restarted.LoadPreferences()
 	if err != nil || values["ui-theme"] != "dark" || values["term-theme"] != "dracula" || values["term-font-size"] != "19" || values["terminal-layout-mode"] != "grid-2x2" {

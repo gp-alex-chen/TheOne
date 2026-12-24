@@ -41,6 +41,34 @@ func testApp(t *testing.T) (*App, *state.Store, *[]string, string) {
 	return a, store, &logs, dir
 }
 
+// Keep native background watchers and Wails events inactive. The subsequent
+// restore calls need a live context, separate from the canceled worker context.
+func startForRestoreTest(t *testing.T, a *App) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	a.Startup(ctx)
+	a.lifecycle.mu.Lock()
+	a.lifecycle.cancel()
+	a.lifecycle.ctx, a.lifecycle.cancel = context.WithCancel(t.Context())
+	a.lifecycle.mu.Unlock()
+}
+
+func TestCanceledRuntimeDoesNotStartTerminal(t *testing.T) {
+	a, _, _, dir := testApp(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	a.Startup(ctx)
+	defer a.Shutdown(context.Background())
+	a.launch.startPTYFn = func(_, _, _ string) error {
+		t.Fatal("started a terminal after runtime cancellation")
+		return nil
+	}
+	if _, err := a.StartSession("canceled", dir); err == nil || len(a.launch.pending) != 0 {
+		t.Fatalf("canceled launch: %v, pending=%d", err, len(a.launch.pending))
+	}
+}
+
 func TestSessionMutationsTrimAndUseTransactions(t *testing.T) {
 	a, store, _, _ := testApp(t)
 	id := "01900000-0000-7000-8000-000000000001"
@@ -610,9 +638,7 @@ func TestUpdateShutdownPersistStartupRestore(t *testing.T) {
 		started = append(started, token)
 		return nil
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	restored.startup(ctx)
+	startForRestoreTest(t, restored)
 	for _, id := range restored.testOpenSessions() {
 		if _, err := restored.StartSession(id, dir); err != nil {
 			t.Fatal(err)
@@ -1007,4 +1033,71 @@ func (p *shutdownPty) Resize(int, int) error          { return nil }
 func (p *shutdownPty) Close() error {
 	p.once.Do(func() { close(p.done) })
 	return nil
+}
+
+func TestFailedReplacementKeepsUnreopenedSessionsUntilExplicitClose(t *testing.T) {
+	a, store, _, dir := testApp(t)
+	a.lookPath = func(name string) (string, error) { return name + ".exe", nil }
+	exits := make(chan string, 4)
+	a.terms = terminal.NewManagerWithStart(terminal.Callbacks{Exit: func(token string, info terminal.ExitInfo) {
+		if info.Killed {
+			exits <- token
+		}
+	}}, store.SaveOpen, func(string, string, int, int, []string) (terminal.Pty, error) { return newShutdownPty(), nil })
+	defer a.Shutdown(context.Background())
+	start := func(key string) {
+		t.Helper()
+		if _, err := a.StartSession(key, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start("first")
+	failed := errors.New("replacement failed")
+	if err := a.applyDownloadedUpdate("fixture", func(string, bool) error { return failed }, nil); !errors.Is(err, failed) {
+		t.Fatal(err)
+	}
+	if a.terms.IsRunning("first") || len(exits) != 1 || <-exits != "first" {
+		t.Fatal("closed terminal was not retired in the UI")
+	}
+	if refs := a.GetOpenSessionRefs(); len(refs) != 1 || refs[0].ID != "first" {
+		t.Fatalf("recovery %v", refs)
+	}
+	start("other")
+	if got := a.testOpenSessions(); !reflect.DeepEqual(got, []string{"first", "other"}) {
+		t.Fatalf("after new launch: %v", got)
+	}
+	a.Shutdown(context.Background())
+	restored := NewAppWithStore(store)
+	if got := restored.GetOpenSessionRefs(); len(got) != 2 {
+		t.Fatalf("restart %v", got)
+	}
+}
+
+func TestFailedReplacementDoesNotReviveReopenedOrDismissedSessions(t *testing.T) {
+	a, store, _, dir := testApp(t)
+	a.terms = terminal.NewManagerWithStart(terminal.Callbacks{}, store.SaveOpen, func(string, string, int, int, []string) (terminal.Pty, error) { return newShutdownPty(), nil })
+	for _, key := range []string{"first", "second", "third", "adopted"} {
+		if _, err := a.StartSession(key, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.applyDownloadedUpdate("fixture", func(string, bool) error { return errors.New("replacement failed") }, nil); err == nil {
+		t.Fatal("expected failure")
+	}
+	a.TermKill("second")
+	if _, err := a.StartSession("first", dir); err != nil {
+		t.Fatal(err)
+	}
+	a.TermKill("first")
+	if err := a.terms.Start("new-runtime", "fixture", dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.AdoptSession("new-runtime", "adopted"); err != nil {
+		t.Fatal(err)
+	}
+	a.TermKill("new-runtime")
+	a.Shutdown(context.Background())
+	if got := a.testOpenSessions(); !reflect.DeepEqual(got, []string{"third"}) {
+		t.Fatalf("after shutdown: %v", got)
+	}
 }

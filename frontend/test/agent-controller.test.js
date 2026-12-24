@@ -405,6 +405,7 @@ test('toast stack queues up to 3 concurrent notices, jumps to session on click, 
     getElementById: (id) => created.get(id) || null,
   };
   const jumped = [];
+  const timers = new Set();
   const controller = createAgentController({
     state: createAppState(),
     GetAgents: async () => [],
@@ -414,8 +415,8 @@ test('toast stack queues up to 3 concurrent notices, jumps to session on click, 
     listRoot: null,
     documentRef,
     onToastSelect: (id) => jumped.push(id),
-    setTimeoutFn: () => 1,
-    clearTimeoutFn: () => {},
+    setTimeoutFn: callback => { timers.add(callback); return callback; },
+    clearTimeoutFn: callback => timers.delete(callback),
   });
   controller.showToast('完成 1', { sessionId: 's-1' });
   controller.showToast('完成 2', { sessionId: 's-2' });
@@ -424,6 +425,7 @@ test('toast stack queues up to 3 concurrent notices, jumps to session on click, 
   const stack = created.get('toast-stack');
   assert.ok(stack);
   assert.equal(stack.children.length, 3);
+  assert.equal(timers.size, 3, 'evicting the oldest notification cancels its timer');
   assert.deepEqual(stack.children.map((item) => item.children[0].textContent), ['完成 2', '完成 3', '完成 4']);
 
   // Clicking actionable toast jumps to that session and dismisses the item.
@@ -484,4 +486,11 @@ test('toast stack queues up to 3 concurrent notices, jumps to session on click, 
   dismissToast();
   assert.equal(stack.children.length, countBefore);
   assert.equal(clearedTimer, 42);
+
+  const lastAction = stack.children[0].children[0];
+  controller.stop();
+  assert.equal(timers.size, 0);
+  assert.equal(stack.children.length, 0);
+  lastAction.emit('click');
+  assert.deepEqual(jumped, ['s-2']);
 });

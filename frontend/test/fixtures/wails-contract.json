@@ -14,6 +14,7 @@
   "DeleteProject": ["D:/fixture/project"],
   "DeleteReviewRule": ["rule-fixture"],
   "DeleteSession": ["codex:fixture"],
+  "CancelFileInstruction": ["instruction-fixture"],
   "EndSessionRestore": ["restore:opaque"],
   "ExportSessionReference": ["live-runtime", "antigravity:01900000-0000-7000-8000-000000000001", "D:/fixture/source", "音频排错"],
   "FetchReviewSkillFromGitHub": [],

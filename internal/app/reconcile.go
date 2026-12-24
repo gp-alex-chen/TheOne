@@ -427,6 +427,7 @@ func (a *App) reconcileIdentities(ctx context.Context, s *identityReconcileState
 		}
 		s.mu.Unlock()
 		if applied && err == nil && key != "" && newlyBound {
+			a.noteStartupSessionStarted(key)
 			a.signalHistoryChanged(provider.Codex)
 			a.signalProviderUpdate()
 		}

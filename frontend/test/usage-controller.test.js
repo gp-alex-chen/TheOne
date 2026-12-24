@@ -200,6 +200,15 @@ test('start and stop are idempotent with one independent five-second timer', () 
   fixture.controller.stop();
   fixture.controller.stop();
   assert.equal(fixture.cleared.length, 1);
+  realTerminal(fixture.state, 'A', 'dir-a');
+  fixture.controller.start();
+  fixture.state.activeToken = 'A';
+  const before = fixture.calls.length;
+  fixture.intervals[0].callback();
+  assert.equal(fixture.calls.length, before, 'retired timer must not poll the new workspace');
+  fixture.intervals[1].callback();
+  assert.equal(fixture.calls.length, before + 1);
+  fixture.controller.stop();
 });
 
 for (const active of [true, false]) {

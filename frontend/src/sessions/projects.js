@@ -79,6 +79,10 @@ export function createSessionProjects({
     if (addProjectBound || !addProjectButton || typeof addProjectButton.addEventListener !== 'function') return;
     addProjectBound = true;
     addProjectButton.addEventListener('click', addProjectFromChooser);
+    return () => {
+      addProjectButton.removeEventListener('click', addProjectFromChooser);
+      addProjectBound = false;
+    };
   }
 
   async function removeProject(target) {

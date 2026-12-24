@@ -169,23 +169,35 @@ func (c *fileTaskCoordinator) choose(ctx context.Context, options runtime.OpenDi
 	return choose(ctx, options)
 }
 
-func (c *fileTaskCoordinator) put(id string, target *fileTaskTarget) {
+// The UI normally sends immediately after preparation. Bound abandoned
+// confirmations even if the WebView disappears without canceling.
+const fileConfirmationTTL = 2 * time.Minute
+
+func (c *fileTaskCoordinator) put(id string, target *fileTaskTarget) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	revoke := func() { c.take(id) }
+	target.detach = target.ticket.OnClose(revoke)
+	if target.detach == nil {
+		return false
+	}
+	target.expiry = time.AfterFunc(fileConfirmationTTL, revoke)
 	if c.targets == nil {
 		c.targets = map[string]*fileTaskTarget{}
 	}
 	c.targets[id] = target
+	return true
 }
 
-func (c *fileTaskCoordinator) get(id string) *fileTaskTarget {
+// A send, cancellation, timeout or PTY close can claim the ticket only once.
+func (c *fileTaskCoordinator) take(id string) *fileTaskTarget {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.targets[id]
-}
-
-func (c *fileTaskCoordinator) forget(id string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	target := c.targets[id]
 	delete(c.targets, id)
+	c.mu.Unlock()
+	if target != nil {
+		target.expiry.Stop()
+		target.detach()
+	}
+	return target
 }

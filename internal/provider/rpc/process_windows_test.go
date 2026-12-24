@@ -98,3 +98,74 @@ func TestRPCConsoleProbeHelper(t *testing.T) {
 	fmt.Print(string(out))
 	os.Exit(0)
 }
+
+func TestRPCInheritedStderrFixture(t *testing.T) {
+	switch os.Args[len(os.Args)-1] {
+	case "--rpc-pipe-holder":
+		fmt.Println(os.Getpid())
+		// Remain alive until our job is closed, with a watchdog for test failures.
+		_, _ = windows.WaitForSingleObject(windows.CurrentProcess(), 15000)
+		os.Exit(1)
+	case "--rpc-pipe-parent":
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		child := exec.Command(exe, "-test.run=^TestRPCInheritedStderrFixture$", "--", "--rpc-pipe-holder")
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		child.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
+	}
+}
+
+func TestProcessConnRetiresDescendantHoldingStderr(t *testing.T) {
+	for _, mode := range []string{"close", "abort"} {
+		t.Run(mode, func(t *testing.T) {
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, exe, "-test.run=^TestRPCInheritedStderrFixture$", "--", "--rpc-pipe-parent")
+			var stderr strings.Builder
+			cmd.Stderr = &stderr
+			p, err := StartProcess(cmd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Abort()
+			var pid uint32
+			if _, err := fmt.Fscan(p, &pid); err != nil {
+				t.Fatal("missing descendant readiness", err)
+			}
+			h, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_TERMINATE, false, pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer windows.CloseHandle(h)
+			done := make(chan struct{})
+			go func() {
+				if mode == "close" {
+					_ = p.Close()
+				} else {
+					_ = p.Abort()
+				}
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				_ = windows.TerminateProcess(h, 1)
+				t.Fatal("RPC shutdown blocked by descendant holding stderr")
+			}
+			if status, err := windows.WaitForSingleObject(h, 2000); err != nil || status != windows.WAIT_OBJECT_0 {
+				t.Fatalf("descendant survived RPC %s: %v %v", mode, status, err)
+			}
+		})
+	}
+}

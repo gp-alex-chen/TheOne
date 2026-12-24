@@ -150,8 +150,19 @@ func (a *App) startup(ctx context.Context) {
 	})
 	// Register the candidate before stopping the old watcher. Stop may wait on
 	// its fetch loop, so it must never run while lifecycle.mu is held.
-	a.launch.mu.Lock()
-	a.lifecycle.mu.Lock()
+	// A stop owner may release launch.mu while querying sealed providers.
+	// Let it finish closing them before publishing another generation.
+	for {
+		a.launch.mu.Lock()
+		a.lifecycle.mu.Lock()
+		done := a.lifecycle.stoppingDone
+		if done == nil {
+			break
+		}
+		a.lifecycle.mu.Unlock()
+		a.launch.mu.Unlock()
+		<-done
+	}
 	old := a.lifecycle.watcher
 	oldCancel := a.lifecycle.cancel
 	oldNotifications := a.notificationProgram
@@ -190,7 +201,7 @@ func (a *App) startup(ctx context.Context) {
 	}
 	a.lifecycle.mu.Lock()
 	var oldWindowIcon *notify.WindowIcon
-	current := a.lifecycle.id == lifecycleID && a.lifecycle.watcher == watcher
+	current := a.lifecycle.id == lifecycleID && a.lifecycle.watcher == watcher && !a.lifecycle.stopping
 	if current {
 		a.beginProviderServices()
 		a.notificationProgram = notify.NewProgramService(ctx, notificationConfig)
@@ -412,19 +423,9 @@ func (a *App) sessionSnapshotDetailed() ([]*session.Session, error) {
 	return snapshot, nil
 }
 func (a *App) StartSession(id, dir string) (string, error) {
-	if err := a.reviewDeletionError(id); err != nil {
-		return "", err
-	}
 	ref, err := provider.DecodeKey(id)
 	if err != nil {
 		return "", err
-	}
-	if a.terms.IsRunning(id) {
-		if !a.agentRuntimeMatches(id, ref) {
-			return "", errors.New("此终端已切换会话或身份不明确，请先关闭该终端再恢复原会话")
-		}
-		a.noteStartupSessionStarted(id)
-		return id, nil
 	}
 	if err := a.startAgentPTY(id, ref.Provider, &ref, dir); err != nil {
 		return "", err

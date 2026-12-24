@@ -38,6 +38,8 @@ type FileInstructionRequest struct {
 type fileTaskTarget struct {
 	token  string
 	ticket *terminal.FileInputTicket
+	detach func()
+	expiry *time.Timer
 	ag     *antigravity.FileTerminalTarget
 }
 type fileTerminalProvider interface {
@@ -179,7 +181,13 @@ func (a *App) PrepareFileInstruction(req FileInstructionRequest) (state.FileTask
 	if err = a.store.PutFileTask(item); err != nil {
 		return state.FileTask{}, err
 	}
-	a.fileTasks.put(id, target)
+	if !a.fileTasks.put(id, target) {
+		_, err = a.transitionFileTask(item, "prepared", "canceled", "目标终端已关闭，请重新准备", "", "")
+		if err != nil {
+			return state.FileTask{}, err
+		}
+		return state.FileTask{}, errors.New("目标终端已关闭，请重新准备")
+	}
 	a.signalFileDelivery(item)
 	return item, nil
 }
@@ -209,6 +217,19 @@ func (a *App) fileTask(id string) (state.FileTask, error) {
 	return state.FileTask{}, errors.New("文件任务不存在")
 }
 
+// CancelFileInstruction only releases an unclaimed confirmation in this process.
+func (a *App) CancelFileInstruction(id string) error {
+	if a.fileTasks.take(id) == nil {
+		return nil
+	}
+	item, err := a.fileTask(id)
+	if err != nil {
+		return err
+	}
+	_, err = a.transitionFileTask(item, "prepared", "canceled", "已取消本次发送", "", "")
+	return err
+}
+
 func (a *App) SendFileInstruction(id string, inputReady bool) (state.FileTask, error) {
 	return a.sendFileInstruction(id, inputReady, nil)
 }
@@ -231,7 +252,7 @@ func (a *App) sendFileInstruction(id string, inputReady bool, review *reviewDisp
 		if item.Stage != "prepared" {
 			return nil
 		}
-		target := a.fileTasks.get(id)
+		target := a.fileTasks.take(id)
 		reject := func(cause error) error {
 			_, err := a.transitionFileTask(item, "prepared", "canceled", cause.Error(), "", "")
 			result, _ = a.fileTask(id)
@@ -243,7 +264,6 @@ func (a *App) sendFileInstruction(id string, inputReady bool, review *reviewDisp
 		if target == nil {
 			return reject(errors.New("发送确认已过期，请重新选择文件并发送"))
 		}
-		defer a.fileTasks.forget(id)
 		a.lifecycle.mu.Lock()
 		stopping := a.lifecycle.stopping
 		a.lifecycle.mu.Unlock()

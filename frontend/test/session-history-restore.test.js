@@ -47,13 +47,13 @@ test('history stop and restart own one timer and reject a late read from the old
   const f = historyFixture({ListSessionsForProviders: () => pending.promise});
   f.history.initializeFilter();f.history.start();f.history.start();assert.equal(f.timers.size, 1);
   const read = f.history.loadSessions();
-  f.history.pause();f.history.stop();f.advanceGeneration();f.history.invalidateRequests();
+  f.history.pause();f.history.stop();f.advanceGeneration();
   assert.equal(f.timers.size, 0);assert.equal(f.documentRef.handlers.has('visibilitychange'), false);
   pending.resolve([]);assert.equal(await read, null);assert.deepEqual(f.rendered, []);
   f.history.start();f.history.initializeFilter();assert.equal(f.timers.size, 1);
   assert.equal(f.windowRef.handlers.has('focus'), true);
   assert.equal(await f.history.requestHistoryRefresh(['claude', 'codex']), true, 'a late old load must not leave the restarted history busy');
-  f.history.pause();f.history.stop();f.advanceGeneration();f.history.invalidateRequests();
+  f.history.pause();f.history.stop();f.advanceGeneration();
 });
 
 test('history keeps the old default for untyped runtimes and switches only on structured provider metadata', async () => {

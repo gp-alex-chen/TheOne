@@ -330,3 +330,20 @@ test('locked file feedback hides chooser, focuses send, supports Back onDismiss 
   await f.q('#file-instruction-close').click();
   assert.deepEqual(dismissals, [true, false]);
 });
+
+test('stopping during preparation releases the returned confirmation without sending', async () => {
+  const canceled = [];
+  let release;
+  const f = fixture({
+    PrepareFileInstruction: () => new Promise(resolve => { release = resolve; }),
+    CancelFileInstruction: async id => canceled.push(id),
+  });
+  await f.controller.open({id: 'codex:one', provider: 'codex'});
+  await f.q('#file-instruction-choose').click();
+  const sending = f.q('#file-instruction-send').click();
+  f.controller.stop();
+  release({id: 'abandoned'});
+  await sending;
+  assert.deepEqual(canceled, ['abandoned']);
+  assert.deepEqual(f.sent, []);
+});

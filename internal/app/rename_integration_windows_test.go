@@ -73,9 +73,7 @@ func TestClaudeNativeRenameShutdownPersistStartupRestoreIntegration(t *testing.T
 		started = token
 		return nil
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	restarted.startup(ctx)
+	startForRestoreTest(t, restarted)
 	defer restarted.shutdown(context.Background())
 	for _, ref := range restarted.GetOpenSessionRefs() {
 		if _, err := restarted.StartSession(ref.ID, project); err != nil {

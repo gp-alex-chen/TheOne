@@ -63,6 +63,7 @@ export function GetCodexResetCredits() { return window['go']['app']['App']['GetC
 export function ConsumeCodexResetCredit(offerToken, creditId) { return window['go']['app']['App']['ConsumeCodexResetCredit'](offerToken, creditId); }
 export function ChooseInstructionFile() { return window['go']['app']['App']['ChooseInstructionFile'](); }
 export function PrepareFileInstruction(request) { return window['go']['app']['App']['PrepareFileInstruction'](request); }
+export function CancelFileInstruction(id) { return window['go']['app']['App']['CancelFileInstruction'](id); }
 export function SendFileInstruction(id, inputReady) { return window['go']['app']['App']['SendFileInstruction'](id, inputReady); }
 export function ListFileInstructions(key) { return window['go']['app']['App']['ListFileInstructions'](key); }
 export function SaveReviewFeedbackFile(request) { return window['go']['app']['App']['SaveReviewFeedbackFile'](request); }

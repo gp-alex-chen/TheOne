@@ -423,3 +423,66 @@ func TestStartupRestoreLateCloseDuringFinalShutdownKeepsOtherPendingReference(t 
 		t.Fatal("late stop-phase access reloaded or revived startup intent", refs)
 	}
 }
+
+type blockingRestoreValidation struct {
+	*antigravity.Adapter
+	entered, resume chan struct{}
+	once            atomic.Bool
+}
+
+func (p *blockingRestoreValidation) ValidateSessionID(id string) error {
+	if p.once.CompareAndSwap(false, true) {
+		close(p.entered)
+		<-p.resume
+	}
+	return p.Adapter.ValidateSessionID(id)
+}
+func TestDelayedRestoreRegistrationCannotCancelNewGeneration(t *testing.T) {
+	a, store, _, root := testApp(t)
+	bin := filepath.Join(root, "agy.exe")
+	if err := os.WriteFile(bin, []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	id := "01900000-0000-7000-8000-000000000001"
+	key := "antigravity:" + id
+	p := &blockingRestoreValidation{Adapter: antigravity.New(antigravity.Config{Lookup: func(string) (string, error) { return bin, nil }, HelperExecutable: bin, TempRoot: root, History: appAntigravityHistory{sessions: []provider.Session{{Ref: provider.SessionRef{Provider: provider.Antigravity, ID: id}, Dir: root}}}}), entered: make(chan struct{}), resume: make(chan struct{})}
+	if err := a.providers.Register(p); err != nil {
+		t.Fatal(err)
+	}
+	a.terms = terminal.NewManagerWithStart(terminal.Callbacks{}, store.SaveOpen, func(string, string, int, int, []string) (terminal.Pty, error) { return newShutdownPty(), nil })
+	if err := store.SaveOpen([]string{key}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.lifecycle.ctx = ctx
+	a.lifecycle.id = 1
+	res := make(chan error, 1)
+	go func() { _, err := a.BeginSessionRestore("antigravity"); res <- err }()
+	<-p.entered
+	a.launch.mu.Lock()
+	a.lifecycle.mu.Lock()
+	a.lifecycle.id = 2
+	a.lifecycle.ctx = context.Background()
+	a.lifecycle.stopping = false
+	_, err := a.captureStartupRestoreReferencesLocked()
+	a.lifecycle.mu.Unlock()
+	a.launch.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.invalidateSessionRestoreGenerations(2, true, false)
+	cancel()
+	fresh, err := a.BeginSessionRestore("antigravity")
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(p.resume)
+	if err := <-res; err == nil {
+		t.Error("old generation issued a restore token")
+	}
+	if _, err := a.RestoreSession(fresh.Token, key); err != nil {
+		t.Errorf("fresh token revoked by delayed request: %v", err)
+	}
+	a.EndSessionRestore(fresh.Token)
+	a.Shutdown(context.Background())
+}

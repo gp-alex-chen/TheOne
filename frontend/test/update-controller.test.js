@@ -412,7 +412,7 @@ test('failure preserves release info for direct retry and restart reports a toas
   assert.equal(fixtureData.actionButton.textContent, '重试更新');
   assert.match(fixtureData.statusNode.textContent, /下载失败/);
   fixtureData.controller.handleState('重启中');
-  assert.deepEqual(fixtureData.toasts, ['✅ 更新完成，正在重启…']);
+  assert.deepEqual(fixtureData.toasts, ['正在替换程序并准备重启…']);
 });
 
 test('restart phase stays applying and disabled until the process exits', async () => {
@@ -428,8 +428,8 @@ test('restart phase stays applying and disabled until the process exits', async 
   assert.equal(fixtureData.controller.getSnapshot().busy, true);
   assert.equal(fixtureData.actionButton.disabled, true);
   assert.equal(fixtureData.actionButton.textContent, '正在重启…');
-  assert.equal(fixtureData.statusNode.textContent, '更新完成，正在重启…');
-  assert.deepEqual(fixtureData.toasts, ['✅ 更新完成，正在重启…']);
+  assert.equal(fixtureData.statusNode.textContent, '正在替换程序并准备重启…');
+  assert.deepEqual(fixtureData.toasts, ['正在替换程序并准备重启…']);
   resolveApply();
   await applying;
 });
@@ -488,4 +488,28 @@ test('checking and applying suppress duplicate requests', async () => {
   assert.equal(applying.calls.apply, 1);
   resolveApply();
   await firstApply;
+});
+
+test('retired manual check and apply results leave a restarted update panel untouched', async () => {
+  for (const action of ['check', 'apply']) {
+    const gate = Promise.withResolvers();
+    const f = fixture({setTimeoutFn: () => 1, clearTimeoutFn() {},
+      nowFn: () => new Date(2026, 11, 15), storage: {getItem: () => '2026-12-15'},
+      check: async () => ({hasUpdate:true, latest:'2'}), apply: () => gate.promise});
+    f.controller.start();
+    if (action === 'apply') await f.controller.check();
+    else f.backend.CheckForUpdate = () => gate.promise;
+    const result = f.controller[action]();
+    f.controller.stop();
+    f.controller.start();
+    assert.equal(f.controller.getSnapshot().busy, false);
+    const before = f.controller.getSnapshot();
+    const statuses = f.statuses.slice();
+    if (action === 'check') gate.resolve({hasUpdate:true, latest:'retired'});
+    else gate.reject(new Error('retired'));
+    await result;
+    assert.deepEqual(f.controller.getSnapshot(), before);
+    assert.deepEqual(f.statuses, statuses);
+    f.controller.stop();
+  }
 });
