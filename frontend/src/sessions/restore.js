@@ -12,6 +12,10 @@ export function createSessionRestore({
   function providerForID(id) {
     return providerForSession(state, id, {inferLegacyKey: false});
   }
+  async function release(token) {
+    if (activeRestoreTokens.delete(token)) await backend.EndSessionRestore?.(token);
+  }
+
   async function initialize() {
     const run = {};
     const restoreBatches = new Map();
@@ -36,7 +40,7 @@ export function createSessionRestore({
       initializeFilter();
       await loadProjects(isCurrent);
       if (!isCurrent()) return;
-      await loadProjectFavorites();
+      await loadProjectFavorites(isCurrent);
       if (!isCurrent()) return;
       await refreshAgents();
       if (!isCurrent()) return;
@@ -111,10 +115,7 @@ export function createSessionRestore({
       restoringIDs.clear();
       renderHistory();
     } finally {
-      await Promise.allSettled([...restoreBatches.values()].map(token => {
-        activeRestoreTokens.delete(token);
-        return backend.EndSessionRestore?.(token);
-      }));
+      await Promise.allSettled([...restoreBatches.values()].map(release));
       if (initializationRun === run) {
         restoringIDs.clear();
         initializationRun = null;
@@ -130,8 +131,7 @@ export function createSessionRestore({
   function restoreSession(token, id) {return backend.RestoreSession(token, id);}
   function stop() {
     initializationRun = null;
-    for (const token of activeRestoreTokens) Promise.resolve(backend.EndSessionRestore?.(token)).catch(() => {});
-    activeRestoreTokens.clear();
+    for (const token of activeRestoreTokens) void release(token).catch(() => {});
     restoringIDs.clear();
   }
   return {initialize, isInitializing, isRestoring, getRestoringIDs, supportsRestore, restoreSession, stop};

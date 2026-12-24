@@ -48,34 +48,13 @@ export function computeInlineDiff(oldText = '', newText = '') {
   const prefixText = a.slice(0, prefix).join('');
   const suffixText = suffix > 0 ? a.slice(a.length - suffix).join('') : '';
 
-  if (!midA.length || !midB.length) {
-    return {
-      left: mergeSegments([
-        { text: prefixText, changed: false },
-        { text: midA.join(''), changed: true },
-        { text: suffixText, changed: false },
-      ]),
-      right: mergeSegments([
-        { text: prefixText, changed: false },
-        { text: midB.join(''), changed: true },
-        { text: suffixText, changed: false },
-      ]),
-    };
-  }
-
-  if (midA.length > MAX_INLINE_DP_TOKENS || midB.length > MAX_INLINE_DP_TOKENS) {
-    return {
-      left: mergeSegments([
-        { text: prefixText, changed: false },
-        { text: midA.join(''), changed: true },
-        { text: suffixText, changed: false },
-      ]),
-      right: mergeSegments([
-        { text: prefixText, changed: false },
-        { text: midB.join(''), changed: true },
-        { text: suffixText, changed: false },
-      ]),
-    };
+  if (!midA.length || !midB.length || midA.length > MAX_INLINE_DP_TOKENS || midB.length > MAX_INLINE_DP_TOKENS) {
+    const segments = middle => mergeSegments([
+      { text: prefixText, changed: false },
+      { text: middle.join(''), changed: true },
+      { text: suffixText, changed: false },
+    ]);
+    return { left: segments(midA), right: segments(midB) };
   }
 
   const m = midA.length;

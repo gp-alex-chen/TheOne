@@ -38,8 +38,10 @@ export function createSettingsController(deps) {
   const categoryHandlers = new Map();
   const notificationSettings = createNotificationSettings({ backend, el, onSaved: deps.onNotificationSaved });
   const skillSettings = createSkillSettings({ backend, el, setStatus, writeClipboard });
-  const modal = workspaceRoot
-    ? attachModalBehavior({
+  let modal = null;
+
+  function ensureModal() {
+    modal ??= attachModalBehavior({
       overlay: settingsMenu,
       dialog: settingsDialog,
       documentRef,
@@ -47,8 +49,9 @@ export function createSettingsController(deps) {
       focusableSelector: 'button, input, textarea, select',
       onRequestClose: () => close(),
       keyboardTarget: documentRef,
-    })
-    : null;
+    });
+    return modal;
+  }
 
   function isOpen() {
     return !settingsMenu.hidden;
@@ -101,14 +104,8 @@ export function createSettingsController(deps) {
     notificationSettings.stop();
     skillSettings.stop();
     buildGeneration += 1;
-    if (modal) {
-      modal.close({ restoreFocus });
-      settingsMenu.setAttribute('aria-hidden', 'true');
-      return;
-    }
-    settingsMenu.hidden = true;
+    modal?.close({ restoreFocus });
     settingsMenu.setAttribute('aria-hidden', 'true');
-    if (restoreFocus) settingsButton.focus?.();
   }
 
   function close(event) {
@@ -118,14 +115,9 @@ export function createSettingsController(deps) {
 
   function show(category) {
     if (category && panels[category]) activeCategory = category;
-    if (modal) {
-      const activeButton = categoryButtons.find((button) => button.dataset.category === activeCategory) || settingsClose;
-      modal.open(activeButton);
-      settingsMenu.setAttribute('aria-hidden', 'false');
-    } else {
-      settingsMenu.hidden = false;
-      settingsMenu.setAttribute('aria-hidden', 'false');
-    }
+    const activeButton = categoryButtons.find(button => button.dataset.category === activeCategory) || settingsClose;
+    ensureModal().open(activeButton);
+    settingsMenu.setAttribute('aria-hidden', 'false');
     setCategory(activeCategory);
     void build();
   }
@@ -137,20 +129,11 @@ export function createSettingsController(deps) {
 
   function onSettingsClick(event) {
     event.stopPropagation();
-    if (isOpen()) close();
-    else show();
-  }
-
-  function onOverlayClick(event) {
-    if (event.target === settingsMenu) close(event);
+    toggle();
   }
 
   function onDialogClick(event) {
     event.stopPropagation();
-  }
-
-  function onEscape(event) {
-    if (event.key === 'Escape' && isOpen()) close(event);
   }
 
   function setPressed(button, selected) {
@@ -368,7 +351,6 @@ export function createSettingsController(deps) {
     started = true;
     settingsButton.addEventListener('click', onSettingsClick);
     themeButton?.addEventListener('click', toggleTheme);
-    if (!modal) settingsMenu.addEventListener('click', onOverlayClick);
     settingsDialog.addEventListener('click', onDialogClick);
     settingsClose?.addEventListener('click', close);
     for (const button of categoryButtons) {
@@ -379,7 +361,6 @@ export function createSettingsController(deps) {
       categoryHandlers.set(button, handler);
       button.addEventListener('click', handler);
     }
-    if (!modal) documentRef.addEventListener('keydown', onEscape);
     setCategory(activeCategory);
   }
 
@@ -388,15 +369,15 @@ export function createSettingsController(deps) {
     started = false;
     settingsButton.removeEventListener?.('click', onSettingsClick);
     themeButton?.removeEventListener?.('click', toggleTheme);
-    if (!modal) settingsMenu.removeEventListener?.('click', onOverlayClick);
     settingsDialog.removeEventListener?.('click', onDialogClick);
     settingsClose?.removeEventListener?.('click', close);
     for (const [button, handler] of categoryHandlers) {
       button.removeEventListener?.('click', handler);
     }
     categoryHandlers.clear();
-    if (!modal) documentRef.removeEventListener?.('keydown', onEscape);
     hide();
+    modal?.destroy();
+    modal = null;
   }
 
   async function initialize() {

@@ -8,69 +8,7 @@ import { createSettingsController } from '../src/settings/controller.js';
 import { createUpdateController } from '../src/updates/controller.js';
 import { createPreferenceStorage } from '../src/settings/storage.js';
 
-class FakeClassList {
-  constructor() { this.values = new Set(); }
-  add(...names) { names.forEach((name) => this.values.add(name)); }
-  remove(...names) { names.forEach((name) => this.values.delete(name)); }
-  contains(name) { return this.values.has(name); }
-  toggle(name, force) {
-    const next = force === undefined ? !this.values.has(name) : force;
-    if (next) this.values.add(name); else this.values.delete(name);
-  }
-}
-
-class FakeNode {
-  constructor() {
-    this.children = [];
-    this.dataset = {};
-    this.attributes = new Map();
-    const styleValues = new Map();
-    this.style = {
-      setProperty(name, value) { styleValues.set(name, value); },
-      getPropertyValue(name) { return styleValues.get(name) || ''; },
-    };
-    this.classList = new FakeClassList();
-    this.listeners = new Map();
-    this.listenerAdds = new Map();
-    this._innerHTML = '';
-    this.textContent = '';
-    this.value = '';
-    this.disabled = false;
-    this.hidden = false;
-    this.focused = false;
-  }
-  append(...children) { children.forEach((child) => this.appendChild(child)); }
-  appendChild(child) { child.parentNode = this; this.children.push(child); return child; }
-  addEventListener(name, callback) {
-    this.listeners.set(name, callback);
-    this.listenerAdds.set(name, (this.listenerAdds.get(name) || 0) + 1);
-  }
-  removeEventListener(name, callback) {
-    if (!callback || this.listeners.get(name) === callback) this.listeners.delete(name);
-  }
-  querySelectorAll(selector) {
-    const found = [];
-    const matches = selector.startsWith('.') ? selector.slice(1) : '';
-    const visit = (node) => {
-      if (matches && node.className?.split(' ').includes(matches)) found.push(node);
-      for (const child of node.children || []) visit(child);
-    };
-    visit(this);
-    return found;
-  }
-  setAttribute(name, value) { this.attributes.set(name, String(value)); }
-  getAttribute(name) { return this.attributes.get(name) || null; }
-  contains(node) {
-    if (node === this) return true;
-    return this.children.some((child) => child.contains?.(node));
-  }
-  focus() { this.focused = true; }
-  set innerHTML(value) {
-    this._innerHTML = value;
-    if (value === '') this.children = [];
-  }
-  get innerHTML() { return this._innerHTML; }
-}
+import { FakeNode } from './fixtures/dom.js';
 
 function fixture(options = {}) {
   const state = createAppState();
@@ -78,8 +16,9 @@ function fixture(options = {}) {
   const themeButton = new FakeNode();
   settingsButton.getBoundingClientRect = () => ({ left: 10, top: 700 });
   const settingsMenu = new FakeNode();
-  settingsMenu.style.display = 'none';
+  const workspaceRoot = options.workspaceRoot || new FakeNode();
   const documentRef = {
+    activeElement: settingsButton,
     documentElement: { dataset: {} },
     listeners: new Map(),
     addEventListener(name, callback) { this.listeners.set(name, callback); },
@@ -104,6 +43,8 @@ function fixture(options = {}) {
   const appliedFontSizes = [];
   const getFontSize = options.GetFontSize || (() => state.terminalFontSize);
   const backend = {
+    GetNotificationConfig: async () => { throw new Error('offline'); },
+    GetReviewSkillState: async () => ({installed: false}),
     GetShell: options.GetShell || (async () => 'cmd'),
     ShellInstalled: options.ShellInstalled || (async () => true),
     SetShell: options.SetShell || (async () => {}),
@@ -117,7 +58,7 @@ function fixture(options = {}) {
       menu.appendChild(label);
     },
   };
-  const dialogDeps = makeDialogDeps(settingsMenu, documentRef);
+  const dialogDeps = makeDialogDeps(settingsMenu);
   const controller = createSettingsController({
     state,
     backend,
@@ -134,7 +75,7 @@ function fixture(options = {}) {
     settingsButton,
     themeButton,
     settingsMenu,
-    workspaceRoot: options.workspaceRoot,
+    workspaceRoot,
     documentRef,
     windowRef,
     storage,
@@ -155,7 +96,7 @@ function fixture(options = {}) {
     settingsButton,
     themeButton,
     settingsMenu,
-    workspaceRoot: options.workspaceRoot,
+    workspaceRoot,
     documentRef,
     windowRef,
     storage,
@@ -178,7 +119,7 @@ test('toolbar theme toggle persists UI mode without changing the saved terminal 
   assert.equal(f.storage.getItem('term-theme'), 'dracula');
   assert.equal(f.applied.length, terminalCalls);
   assert.equal(f.themeButton.getAttribute('aria-pressed'), 'true');
-  assert.equal(f.themeButton.listenerAdds.get('click'), 1);
+  assert.equal(f.themeButton.listenerCounts.get('click'), 1);
   f.controller.stop();
   assert.equal(f.themeButton.listeners.has('click'), false);
 });
@@ -233,30 +174,25 @@ test('animation switch applies immediately and restores through fresh controller
   }
 });
 
-function makeDialogDeps(settingsMenu, documentRef) {
+function makeDialogDeps(settingsMenu) {
   const settingsDialog = new FakeNode();
   const settingsClose = new FakeNode();
   const settingsNav = new FakeNode();
   const settingsContent = new FakeNode();
   const settingsVersion = new FakeNode();
-  const categories = ['appearance', 'terminal', 'update'].map((name) => {
+  const names = ['appearance', 'terminal', 'notifications', 'skills', 'update'];
+  const categories = names.map((name) => {
     const button = new FakeNode();
     button.dataset.category = name;
-    button.textContent = { appearance: '外观', terminal: '终端', update: '更新' }[name];
-    button.setAttribute('role', 'tab');
-    button.setAttribute('aria-controls', `settings-panel-${name}`);
     settingsNav.appendChild(button);
     return button;
   });
-  const panels = Object.fromEntries(['appearance', 'terminal', 'update'].map((name) => {
+  const panels = Object.fromEntries(names.map((name) => {
     const panel = new FakeNode();
     panel.dataset.panel = name;
     settingsContent.appendChild(panel);
     return [name, panel];
   }));
-  settingsMenu.setAttribute('role', 'dialog');
-  settingsMenu.setAttribute('aria-modal', 'true');
-  settingsNav.setAttribute('role', 'tablist');
   settingsClose.textContent = '关闭';
   settingsDialog.append(settingsClose, settingsVersion, settingsNav, settingsContent);
   settingsMenu.appendChild(settingsDialog);
@@ -572,7 +508,9 @@ test('stale shell builds cannot append after a newer menu build', async () => {
   const labels = allNodes(fixtureData.settingsMenu)
     .filter((child) => child.className === 'settings-section-title' || child.className === 'settings-group-label')
     .map((child) => child.textContent);
-  assert.deepEqual(labels, ['界面模式', '终端配色', '终端字号', '底层 Shell', '更新']);
+  assert.deepEqual(labels, [
+    '界面模式', '终端配色', '终端字号', '底层 Shell', '自定义通知程序', '触发事件', '主会话审核 Skill', '本机 Agent 全局目录', '更新',
+  ]);
   assert.equal(
     allNodes(fixtureData.panels.terminal)
       .filter((node) => node.className === 'settings-font-size-control').length,
@@ -594,19 +532,18 @@ test('settings uses a modal dialog with semantic categories and close paths', as
 
   assert.equal(buttonStopped, true);
   assert.equal(fixtureData.settingsMenu.hidden, false);
-  assert.equal(fixtureData.settingsMenu.getAttribute('role'), 'dialog');
   assert.equal(fixtureData.settingsMenu.getAttribute('aria-hidden'), 'false');
-  assert.equal(fixtureData.settingsNav.getAttribute('role'), 'tablist');
-  assert.deepEqual(fixtureData.categoryButtons.map((button) => button.textContent), ['外观', '终端', '更新']);
-  assert.ok(fixtureData.categoryButtons.every((button) => button.getAttribute('role') === 'tab'));
-  assert.deepEqual(
-    fixtureData.categoryButtons.map((button) => button.getAttribute('aria-controls')),
-    ['settings-panel-appearance', 'settings-panel-terminal', 'settings-panel-update'],
-  );
-  assert.deepEqual(
-    fixtureData.categoryButtons.map((button) => button.getAttribute('aria-selected')),
-    ['true', 'false', 'false'],
-  );
+  assert.equal(fixtureData.workspaceRoot.inert, true);
+  assert.equal(fixtureData.panels.appearance.hidden, false);
+  for (const button of fixtureData.categoryButtons) {
+    button.listeners.get('click')({stopPropagation() {}});
+    for (const tab of fixtureData.categoryButtons) {
+      assert.equal(tab.getAttribute('aria-selected'), String(tab === button));
+      assert.equal(fixtureData.panels[tab.dataset.category].hidden, tab !== button);
+    }
+  }
+  assert.ok(fixtureData.panels.notifications.children.length > 0);
+  assert.ok(fixtureData.panels.skills.children.length > 0);
   assert.equal(typeof fixtureData.settingsClose.listeners.get('click'), 'function');
 
   let dialogStopped = false;
@@ -679,18 +616,26 @@ test('settings start and stop do not accumulate listeners', () => {
   const fixtureData = fixture();
   fixtureData.controller.start();
   fixtureData.controller.start();
-  assert.equal(fixtureData.settingsButton.listenerAdds.get('click'), 1);
-  assert.equal(fixtureData.categoryButtons[0].listenerAdds.get('click'), 1);
+  assert.equal(fixtureData.settingsButton.listenerCounts.get('click'), 1);
+  assert.equal(fixtureData.categoryButtons[0].listenerCounts.get('click'), 1);
+  fixtureData.controller.open('notifications');
+  assert.equal(fixtureData.settingsMenu.listeners.has('click'), true);
+  assert.equal(fixtureData.documentRef.listeners.has('keydown'), true);
 
   fixtureData.controller.stop();
   fixtureData.controller.stop();
   assert.equal(fixtureData.settingsButton.listeners.size, 0);
   assert.equal(fixtureData.categoryButtons[0].listeners.size, 0);
+  assert.equal(fixtureData.settingsMenu.listeners.has('click'), false);
+  assert.equal(fixtureData.documentRef.listeners.has('keydown'), false);
 
   fixtureData.controller.start();
-  assert.equal(fixtureData.settingsButton.listenerAdds.get('click'), 2);
-  assert.equal(fixtureData.categoryButtons[0].listenerAdds.get('click'), 2);
+  assert.equal(fixtureData.settingsButton.listenerCounts.get('click'), 2);
+  assert.equal(fixtureData.categoryButtons[0].listenerCounts.get('click'), 2);
   assert.equal(fixtureData.categoryButtons[0].listeners.size, 1);
+  fixtureData.controller.open('skills');
+  fixtureData.documentRef.listeners.get('keydown')({key: 'Escape'});
+  assert.equal(fixtureData.settingsMenu.hidden, true);
   fixtureData.controller.stop();
 });
 

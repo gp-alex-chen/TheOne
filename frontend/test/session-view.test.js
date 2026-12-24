@@ -206,70 +206,22 @@ test('collapsed group renders the closed folder variant', () => {
   assert.match(group.children[0].children[0].innerHTML, /folder-closed/);
 });
 
-test('a saved project with no sessions renders one empty group', () => {
-  const dir = 'C:\\work\\empty';
-  const listRoot = renderProjectGroups([dir], []);
-
-  assert.equal(listRoot.children.filter((node) => node.className === 'group').length, 1);
-  assert.equal(listRoot.children[0].children[1].children.length, 0);
-});
-
-test('a project and a session with the same directory render one group', () => {
-  const projectDir = 'C:\\Work\\Alpha';
-  const sessionDir = 'c:/work/alpha/';
-  const listRoot = renderProjectGroups([projectDir], [session('one', sessionDir)]);
-
-  assert.equal(listRoot.children.filter((node) => node.className === 'group').length, 1);
-  assert.equal(listRoot.children[0].children[1].children.length, 1);
-});
-
-test('case, slash, and non-root trailing-slash differences do not duplicate a group', () => {
-  const listRoot = renderProjectGroups([
-    'C:\\Work\\Alpha',
-    'c:/work/alpha/',
-  ], []);
-
-  assert.equal(listRoot.children.filter((node) => node.className === 'group').length, 1);
-});
-
-test('an empty project group plus starts a session with the saved directory', () => {
-  const dir = 'C:\\work\\empty';
-  const started = [];
-  const listRoot = renderProjectGroups([dir], [], (projectDir) => started.push(projectDir));
-
-  const plus = listRoot.children[0].children[0].children.find((child) => child.className === 'plus');
-  plus.click();
-  assert.deepEqual(started, [dir]);
-});
-
-test('group plus does not toggle its group header', () => {
-  let toggled = 0;
-  const listRoot = renderProjectGroups(
-    ['C:\\work\\empty'],
-    [],
-    () => {},
-    () => { toggled += 1; },
-  );
-
-  const plus = listRoot.children[0].children[0].children.find((child) => child.className === 'plus');
-  plus.click();
-
-  assert.equal(toggled, 0);
-});
-
-test('a normalized project/session group plus passes the saved project directory', () => {
-  const projectDir = 'C:\\Work\\Alpha';
-  const sessionDir = 'c:/work/alpha/';
-  const started = [];
-  const listRoot = renderProjectGroups(
-    [projectDir],
-    [session('one', sessionDir)],
-    (dir) => started.push(dir),
-  );
-
-  listRoot.children[0].children[0].children.find((child) => child.className === 'plus').click();
-  assert.deepEqual(started, [projectDir]);
-});
+for (const [name, projects, rows] of [
+  ['empty project', ['C:\\work\\empty'], []],
+  ['normalized session', ['C:\\Work\\Alpha'], [session('one', 'c:/work/alpha/')]],
+  ['duplicate project', ['C:\\Work\\Alpha', 'c:/work/alpha/'], []],
+]) {
+  test(name + ' renders one group and plus launches the saved directory without toggling', () => {
+    const started = [], toggled = [];
+    const root = renderProjectGroups(projects, rows, dir => started.push(dir), id => toggled.push(id));
+    const groups = root.children.filter(node => node.className === 'group');
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].children[1].children.length, rows.length);
+    groups[0].children[0].children.find(child => child.className === 'plus').click();
+    assert.deepEqual(started, [projects[0]]);
+    assert.deepEqual(toggled, []);
+  });
+}
 
 test('directories with the same leaf name remain separate groups', () => {
   const listRoot = renderProjectGroups([
@@ -467,7 +419,7 @@ test('temporary Claude and Codex review sessions still open their context menu',
 
 test('more action button and Shift+F10 open session context menu while review-context rows stay non-interactive', () => {
   const listRoot = new FakeNode();
-  const opened = [];
+  const opened = [], toggled = [];
   renderSessionList({
     listRoot,
     list: [
@@ -477,7 +429,7 @@ test('more action button and Shift+F10 open session context menu while review-co
     state: createAppState(),
     agentController: { classifyAgent: () => 'idle' },
     el: iconTestElement,
-    onStartNew() {}, onToggleGroup() {}, onOpen() {}, onClose() {},
+    onStartNew() {}, onToggleGroup: id => toggled.push(id), onOpen() {}, onClose() {},
     onContextMenu: (x, y, target) => opened.push({ x, y, target }),
   });
   const [normalRow, ctxRow] = listRoot.children[0].children[1].children;
@@ -489,6 +441,16 @@ test('more action button and Shift+F10 open session context menu while review-co
   assert.equal(opened.length, 2);
   assert.equal(opened[0].target.id, 'normal-1');
   assert.equal(opened[1].target.id, 'normal-1');
+
+  const head = listRoot.children[0].children[0];
+  const key = (target, key) => head.listeners.get('keydown')({target, key, preventDefault() {}});
+  key(head.children[0], 'Enter');
+  assert.deepEqual(toggled, []);
+  key(head, 'Enter');
+  key(head, ' ');
+  assert.equal(toggled.length, 2);
+  key(head, 'ContextMenu');
+  assert.equal(opened.at(-1).target.type, 'directory');
 
   assert.equal(ctxRow.tabIndex, -1);
   assert.equal(ctxRow.attributes.get('role'), undefined);

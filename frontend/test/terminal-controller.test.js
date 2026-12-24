@@ -249,7 +249,7 @@ function pathMenuFixture(openTerminalPath) {
   return { ...createFixture({ documentRef, openTerminalPath }), documentRef };
 }
 
-test('plain left click shows only the two path actions and opens only after a choice', async () => {
+test('plain left click shows all three path actions and opens only after a choice', async () => {
   const calls = [];
   const fixture = pathMenuFixture(async (...args) => calls.push(args));
   const session = openAndActivate(fixture);

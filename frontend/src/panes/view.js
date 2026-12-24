@@ -1,3 +1,4 @@
+import { focusMenuItem } from '../ui/keyboard.js';
 import {
   allPresets,
   dividerVisibility,
@@ -169,8 +170,7 @@ export function createPaneView(deps) {
     item.addEventListener?.('click', (event) => {
       event.stopPropagation?.();
       onLayout?.(preset.mode);
-      setHidden(layoutMenu, true);
-      layoutButton.setAttribute?.('aria-expanded', 'false');
+      closeLayoutMenu();
     });
     layoutButtons.set(preset.mode, item);
     layoutMenu.appendChild(item);
@@ -181,13 +181,20 @@ export function createPaneView(deps) {
   let documentClickBound = false;
   const onDocumentClick = (event) => {
     if (event.target === layoutButton || layoutControl.contains?.(event.target)) return;
-    setHidden(layoutMenu, true);
-    layoutButton.setAttribute?.('aria-expanded', 'false');
+    closeLayoutMenu();
   };
   const onDocumentKeydown = (event) => {
-    if (event.key !== 'Escape') return;
-    setHidden(layoutMenu, true);
-    layoutButton.setAttribute?.('aria-expanded', 'false');
+    if (layoutMenu.hidden) return;
+    if (event.key !== 'Escape') {
+      const active = documentRef.activeElement;
+      if (active === layoutButton || layoutMenu.contains?.(active)) {
+        focusMenuItem(event, [...layoutButtons.values()], active);
+      }
+      return;
+    }
+    event.preventDefault?.();
+    closeLayoutMenu();
+    layoutButton.focus?.({ preventScroll: true });
   };
   const toggleMenu = (event) => {
     event.stopPropagation?.();

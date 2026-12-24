@@ -1,3 +1,4 @@
+import { menuIndex } from '../ui/keyboard.js';
 import { renderProviderBadge } from './provider-icons.js';
 
 const SIZE = 160;
@@ -47,9 +48,7 @@ export function createAgentRing({ documentRef, windowRef, el, onSelect }) {
     }
     if (event.key === 'Tab') { close();return; }
     const current = Math.max(0, items.indexOf(documentRef.activeElement));
-    const index = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
-      : ['ArrowRight', 'ArrowDown'].includes(event.key) ? (current + 1) % items.length
-        : ['ArrowLeft', 'ArrowUp'].includes(event.key) ? (current + items.length - 1) % items.length : -1;
+    const index = menuIndex(event.key, current, items.length, true);
     if (index >= 0) { event.preventDefault();event.stopPropagation();activate(index, true); }
   }
 

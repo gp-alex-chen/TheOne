@@ -7,7 +7,8 @@
     "build": "npm run build:claude-helper && esbuild src/main.js --bundle --outfile=dist/main.js --loader:.png=dataurl --minify && node -e \"const fs=require('fs');for(const f of ['dist/main.js.map','dist/main.css.map'])fs.rmSync(f,{force:true});fs.copyFileSync('src/index.html','dist/index.html')\"",
     "build:claude-helper": "node scripts/build-claude-helper.js",
     "watch": "node scripts/watch-frontend.js",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "test:browser": "npm run build && python -B -X utf8 test/browser/workspace.py"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",

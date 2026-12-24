@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import { listSig, pairPendingSessions } from '../src/sessions/pairing.js';
 import { session } from './fixtures/session-ui.js';
 
-test('listSig tracks time as well as id, directory, and name', () => {
-  const first = [session('a', 'work', 'A', 'one')];
-  assert.notEqual(listSig(first), listSig([session('a', 'work', 'A', 'two')]));
-  assert.notEqual(listSig(first), listSig([session('b', 'work', 'A')]));
-  assert.notEqual(listSig(first), listSig([session('a', 'other', 'A')]));
-  assert.notEqual(listSig(first), listSig([session('a', 'work', 'B')]));
+test('listSig changes for each displayed field independently', () => {
+  const row = {...session('a', 'work', 'A', 'one'), provider: 'claude', updatedAtMs: 1000};
+  const baseline = listSig([row]);
+  assert.equal(listSig([{...row}]), baseline);
+  const changes = {id: 'b', dir: 'other', name: 'B', time: 'two', updatedAtMs: 1001, provider: 'codex'};
+  for (const [key, value] of Object.entries(changes)) {
+    assert.notEqual(listSig([{...row, [key]: value}]), baseline, key);
+  }
 });
 
 test('Claude pending sessions never pair with Codex history in the same directory', () => {

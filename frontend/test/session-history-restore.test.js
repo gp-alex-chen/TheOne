@@ -5,11 +5,6 @@ import {createSessionHistory} from '../src/sessions/history.js';
 import {createSessionRestore} from '../src/sessions/restore.js';
 import {FakeNode, fixtureElement, clickProvider} from './fixtures/session-ui.js';
 
-const deferred = () => {
-  let resolve;
-  const promise = new Promise(finish => {resolve = finish;});
-  return {promise, resolve};
-};
 const events = () => {
   const handlers = new Map();
   return {handlers, addEventListener: (type, fn) => handlers.set(type, fn),
@@ -32,7 +27,7 @@ function historyFixture(backend) {
 }
 
 test('history supersedes UI commits while retaining every startup partial callback', async () => {
-  const codex = deferred(), claudeReady = deferred();let claudeReads = 0;
+  const codex = Promise.withResolvers(), claudeReady = Promise.withResolvers();let claudeReads = 0;
   const f = historyFixture({BeginSessionRestore() {}, ListSessionsForProviders: async ([id]) => id === 'codex' ? codex.promise
     : {sessions: [{id: 'claude', provider: 'claude', name: ++claudeReads === 1 ? 'First' : 'Latest'}], succeededProviders: [id], archivedSessions: []}});
   f.history.initializeFilter();
@@ -48,7 +43,7 @@ test('history supersedes UI commits while retaining every startup partial callba
 });
 
 test('history stop and restart own one timer and reject a late read from the old request generation', async () => {
-  const pending = deferred();
+  const pending = Promise.withResolvers();
   const f = historyFixture({ListSessionsForProviders: () => pending.promise});
   f.history.initializeFilter();f.history.start();f.history.start();assert.equal(f.timers.size, 1);
   const read = f.history.loadSessions();
@@ -90,7 +85,7 @@ function restoreFixture(backend, options = {}) {
 }
 
 test('a late startup lease is owned and released by restore after stop without opening a terminal', async () => {
-  const begin = deferred(), entered = deferred(), ended = [];
+  const begin = Promise.withResolvers(), entered = Promise.withResolvers(), ended = [];
   const row = {id: 'antigravity:saved', provider: 'antigravity'};
   const f = restoreFixture({GetOpenSessionRefs: async () => [{id: row.id, provider: row.provider}],
     BeginSessionRestore: () => {entered.resolve();return begin.promise;}, EndSessionRestore: async token => ended.push(token)}, {
@@ -113,4 +108,24 @@ test('restore reserves separate panes and auto-focuses only the first successful
     loadHistorySnapshot: async options => {assert.equal(options.readStartupHistory, null);await options.onHistory({sessions: rows, succeededProviders: ['claude']});}});
   await f.restore.initialize();assert.deepEqual(f.opened.map(([id, options]) => [id, options.paneId, options.focus]), [['one', 'pane-0', false], ['two', 'pane-1', false]]);
   assert.deepEqual(f.focused, ['focus']);assert.equal(f.restore.isInitializing(), false);assert.deepEqual(f.restore.getRestoringIDs(), []);
+});
+
+test('stop releases an acquired startup lease exactly once while history is still loading', async () => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers(), ended = [];
+  const f = restoreFixture({
+    GetOpenSessionRefs: async () => [{id: 'antigravity:saved', provider: 'antigravity'}],
+    BeginSessionRestore: async () => ({token: 'lease', history: {}}),
+    EndSessionRestore: async token => ended.push(token),
+  }, {loadHistorySnapshot: async options => {
+    await options.readStartupHistory('antigravity');
+    entered.resolve();
+    await release.promise;
+  }});
+  const startup = f.restore.initialize();
+  await entered.promise;
+  f.restore.stop();
+  assert.deepEqual(ended, ['lease']);
+  release.resolve();
+  await startup;
+  assert.deepEqual(ended, ['lease']);
 });

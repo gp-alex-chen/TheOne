@@ -28,13 +28,13 @@ import { createReviewFeedbackController } from '../reviews/feedback.js';
 import { createFileInstructionController } from '../sessions/file-instructions.js';
 import { createGitDiffController } from '../gitdiff/controller.js';
 
+const SETTINGS_CATEGORIES = ['appearance', 'terminal', 'notifications', 'skills', 'update'];
 const REQUIRED_IDS = [
   'terminal', 'status-bar', 'status-message', 'project-bar', 'btn-add-project',
   'session-list', 'hidden-panel', 'hidden-count', 'provider-filters',
   'btn-hidden', 'btn-eye', 'btn-settings', 'update-notice', 'settings-menu', 'settings-dialog',
-  'settings-close', 'settings-nav', 'settings-tab-appearance',
-  'settings-tab-terminal', 'settings-tab-notifications', 'settings-tab-skills', 'settings-tab-update', 'settings-content',
-  'settings-panel-appearance', 'settings-panel-terminal', 'settings-panel-notifications', 'settings-panel-skills', 'settings-panel-update',
+  'settings-close', 'settings-nav', 'settings-content',
+  ...SETTINGS_CATEGORIES.flatMap(name => ['settings-tab-' + name, 'settings-panel-' + name]),
   'settings-version',
   'app', 'sidebar', 'sidebar-divider', 'workspace-toolbar', 'workspace-project',
   'workspace-directory', 'workspace-summary', 'btn-sidebar-toggle', 'account-quota',
@@ -313,20 +313,8 @@ export function createApplication(deps) {
     settingsClose: nodes['settings-close'],
     settingsVersion: nodes['settings-version'],
     workspaceRoot: nodes.app,
-    categoryButtons: [
-      nodes['settings-tab-appearance'],
-      nodes['settings-tab-terminal'],
-      nodes['settings-tab-notifications'],
-      nodes['settings-tab-skills'],
-      nodes['settings-tab-update'],
-    ],
-    panels: {
-      appearance: nodes['settings-panel-appearance'],
-      terminal: nodes['settings-panel-terminal'],
-      notifications: nodes['settings-panel-notifications'],
-      skills: nodes['settings-panel-skills'],
-      update: nodes['settings-panel-update'],
-    },
+    categoryButtons: SETTINGS_CATEGORIES.map(name => nodes['settings-tab-' + name]),
+    panels: Object.fromEntries(SETTINGS_CATEGORIES.map(name => [name, nodes['settings-panel-' + name]])),
     documentRef,
     storage: preferences,
     el,
@@ -459,6 +447,7 @@ export function createApplication(deps) {
       if (nodes.app.inert && !settingsController.isOpen?.()) return false;
       event.preventDefault?.();
       event.stopPropagation?.();
+      if (event.repeat) return true;
       if (!settingsController.isOpen?.()) dismissTransientMenus();
       settingsController.toggle?.();
       return true;
@@ -475,6 +464,7 @@ export function createApplication(deps) {
     if (mod && event.shiftKey && !event.altKey && key === 'b') {
       event.preventDefault?.();
       event.stopPropagation?.();
+      if (event.repeat) return true;
       workspaceController.toggleSidebar?.();
       return true;
     }

@@ -55,12 +55,6 @@ class Node {
   }
 }
 
-function deferred() {
-  let resolve;
-  const promise = new Promise((res) => { resolve = res; });
-  return { promise, resolve };
-}
-
 async function settle() {
   await Promise.resolve();
   await Promise.resolve();
@@ -80,8 +74,8 @@ test('pane assignment, usage requests, and per-pane rendering use the production
   const storage = new Map([['terminal-layout-mode', 'split-cols-2']]);
   const requests = [];
   const responses = new Map([
-    ['A', deferred()],
-    ['B', deferred()],
+    ['A', Promise.withResolvers()],
+    ['B', Promise.withResolvers()],
   ]);
   let usageView;
   let usageController;

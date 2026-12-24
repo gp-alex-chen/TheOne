@@ -52,10 +52,13 @@
 
 #gitdiff-view {
   --gitdiff-tree-width: 248px;
+  container: git-review / inline-size;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   flex: 1;
   min-width: 0;
   min-height: 0;
-  display: flex;
+  display: grid;
   background: var(--bg);
   color: var(--text);
   overflow: hidden;
@@ -63,10 +66,10 @@
 #gitdiff-view[hidden] { display: none; }
 
 .gitdiff-sidebar {
-  flex: 0 0 var(--gitdiff-tree-width);
+  grid-area: 2 / 1;
   width: var(--gitdiff-tree-width);
   min-width: 170px;
-  max-width: 440px;
+  max-width: min(440px, 100cqw - 450px);
   display: flex;
   flex-direction: column;
   background: var(--panel);
@@ -76,6 +79,8 @@
 .gitdiff-sidebar[hidden] { display: none; }
 
 .gitdiff-resizer {
+  grid-area: 2 / 2;
+  touch-action: none;
   flex: 0 0 5px;
   width: 5px;
   cursor: col-resize;
@@ -326,7 +331,8 @@
 
 /* Right pane */
 .gitdiff-main {
-  flex: 1;
+  grid-area: 2 / 3;
+  container: git-file / inline-size;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -581,6 +587,7 @@
 }
 
 .gitdiff-ln {
+  touch-action: none;
   position: relative;
   display: flex;
   align-items: flex-start;
@@ -967,4 +974,32 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* The workspace sidebar and the file tree can both be resized. */
+@container git-review (max-width: 640px) {
+  .gitdiff-sidebar {
+    grid-area: 1 / 1 / 2 / -1;
+    width: auto;
+    max-width: none;
+    height: 128px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .gitdiff-resizer { display: none; }
+  .gitdiff-main { grid-column: 1 / -1; }
+}
+
+@container git-file (max-width: 680px) {
+  .gitdiff-sendbar {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 5px 8px;
+  }
+  .gitdiff-sendbar-input { grid-column: 2 / -1; min-width: 0; }
+  .gitdiff-sendbar-target { grid-column: 1 / 3; min-width: 0; max-width: none; }
+  .gitdiff-sendbar .primary { white-space: nowrap; }
+  .gitdiff-tab-sub { display: none; }
+  .gitdiff-tab-chip { overflow: hidden; }
+  .gitdiff-composer-footer { flex-wrap: wrap; }
 }

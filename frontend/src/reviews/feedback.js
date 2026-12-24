@@ -1,3 +1,4 @@
+import { submitShortcut } from '../ui/keyboard.js';
 import {providerCapabilities} from '../agents/capabilities.js';
 import {providerForSession, resolveLiveSessionToken} from '../sessions/identity.js';
 import {createDeliveryRecord, createReceiptPoller} from '../ui/delivery.js';
@@ -132,21 +133,7 @@ export function createReviewFeedbackController({
     intentField.append(el('div', 'review-field-label', '回传方式（默认仅核对，按需授权修复）'), intentOptions);
     body = el('textarea', 'review-requirement review-feedback-opinion');body.id = 'review-feedback-body';body.rows = 4;body.maxLength = 65536;
     body.placeholder = '留空时，只让原会话读取审核报告并反馈核对结果。可补充你的意见或特别要求。（Ctrl+Enter 快速回传）';body.addEventListener('input', update);
-    body.addEventListener('keydown', (event) => {
-      if (event?.isComposing || event?.keyCode === 229) return;
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key === 'Enter') {
-        if (event.repeat) {
-          event.preventDefault?.();
-          event.stopPropagation?.();
-          return;
-        }
-        if (!send.disabled) {
-          event.preventDefault?.();
-          event.stopPropagation?.();
-          void submit();
-        }
-      }
-    });
+    body.addEventListener('keydown', event => submitShortcut(event, send, submit));
     message = el('p', 'review-note');message.setAttribute('role', 'status');
     history = el('div', 'review-feedback-history');history.setAttribute('aria-label', '反馈投递记录');
     const footer = el('div', 'review-footer');

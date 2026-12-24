@@ -1,3 +1,4 @@
+import { setImmediate as settleAsync } from 'node:timers/promises';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -195,6 +196,21 @@ test('inline word diff highlights changed English tokens and individual Chinese 
   assert.deepEqual(cnDiff.right.filter((s) => s.changed).map((s) => s.text), ['查看']);
 });
 
+test('inline diff handles insertion, deletion and the long-line and token limits', () => {
+  const same = text => ({text, changed: false});
+  const changed = text => ({text, changed: true});
+  const before = [same('前后')], after = [same('前'), changed('中'), same('后')];
+  assert.deepEqual(computeInlineDiff('前后', '前中后'), {left: before, right: after});
+  assert.deepEqual(computeInlineDiff('前中后', '前后'), {left: after, right: before});
+  const long = '甲'.repeat(1200);
+  assert.deepEqual(computeInlineDiff('前' + long, '前乙'), {left: [changed('前' + long)], right: [changed('前乙')]});
+  const many = '甲'.repeat(259) + '中甲';
+  assert.deepEqual(computeInlineDiff('前' + many + '后', '前乙中乙后'), {
+    left: [same('前'), changed(many), same('后')],
+    right: [same('前'), changed('乙中乙'), same('后')],
+  });
+});
+
 test('diff model folds long unchanged sections, expands blocks, and derives unified rows', () => {
   const oldLines = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
   const newLines = [...oldLines];
@@ -375,7 +391,7 @@ test('controller manages annotations in memory and dispatches across Codex RPC, 
   const sendBtn = codex.root.querySelectorAll('.gitdiff-action-btn').find((b) => b.textContent.includes('发给 Codex'));
   assert.ok(sendBtn, 'dispatch button should target Codex');
   sendBtn.dispatch('click');
-  await new Promise((r) => setTimeout(r, 10));
+  await settleAsync();
 
   assert.equal(codex.savedNotes.length, 1);
   assert.match(codex.savedNotes[0].body, /把 updated 改名为 handleUpdate/);
@@ -397,7 +413,7 @@ test('controller manages annotations in memory and dispatches across Codex RPC, 
   ag.root.querySelector('textarea').value = '补一个边界检查';
   ag.root.querySelectorAll('.gitdiff-action-btn').find((b) => b.textContent === '保存标注').dispatch('click');
   ag.root.querySelectorAll('.gitdiff-action-btn').find((b) => b.textContent.includes('发给 Antigravity')).dispatch('click');
-  await new Promise((r) => setTimeout(r, 10));
+  await settleAsync();
 
   assert.equal(ag.openedFileInstructions.length, 1);
   assert.equal(ag.openedFileInstructions[0].preset.lockFile, true, 'AG file-instruction dialog must lock Diff note file');
@@ -425,7 +441,7 @@ test('controller manages annotations in memory and dispatches across Codex RPC, 
   claude.root.querySelector('textarea').value = '请顺手补个注释';
   claude.root.querySelectorAll('.gitdiff-action-btn').find((b) => b.textContent === '保存标注').dispatch('click');
   claude.root.querySelectorAll('.gitdiff-action-btn').find((b) => b.textContent.includes('复制指令给 Claude')).dispatch('click');
-  await new Promise((r) => setTimeout(r, 10));
+  await settleAsync();
 
   assert.equal(claude.clipboard.length, 1);
   assert.match(claude.clipboard[0], /D:\\repo\\\.theone\\diff-notes\\note-1\.md/);
@@ -550,7 +566,7 @@ test('toggling tree folders and expanding diff folds preserve scroll positions, 
 
   // Clicking next at last hunk of first.go advances to second.go hunk 1/1 (and re-expands collapsed dirB!).
   nextBtn().dispatch('click');
-  await new Promise((r) => setTimeout(r, 15));
+  await settleAsync();
   assert.equal(tabTitle(), 'dirB/second.go');
   assert.equal(hunkCounter(), '1/1 处差异');
   assert.equal(nextBtn().disabled, true, 'last hunk of last file disables next instead of looping');
@@ -558,13 +574,13 @@ test('toggling tree folders and expanding diff folds preserve scroll positions, 
 
   // Pressing F7 again at last hunk of last file must NOT wrap around.
   doc.dispatch('keydown', { key: 'F7', preventDefault() {}, stopPropagation() {} });
-  await new Promise((r) => setTimeout(r, 15));
+  await settleAsync();
   assert.equal(tabTitle(), 'dirB/second.go');
   assert.equal(hunkCounter(), '1/1 处差异');
 
   // Clicking prev at first hunk of second.go jumps back to first.go's LAST hunk (2/2).
   prevBtn().dispatch('click');
-  await new Promise((r) => setTimeout(r, 15));
+  await settleAsync();
   assert.equal(tabTitle(), 'dirA/first.go');
   assert.equal(hunkCounter(), '2/2 处差异');
 
@@ -652,7 +668,7 @@ test('in-flight dispatch snapshots isolate cross-repo switching, mid-flight addi
   generalInput.dispatch('input');
 
   root.querySelectorAll('.gitdiff-action-btn').find((b) => b.textContent.includes('发给 Codex')).dispatch('click');
-  await new Promise((r) => setTimeout(r, 10));
+  await settleAsync();
 
   // Verify instruction sent to PrepareFileInstruction stays well under 1024 UTF-8 bytes while Markdown holds full note.
   assert.equal(preparedReqs.length, 1);
@@ -667,7 +683,7 @@ test('in-flight dispatch snapshots isolate cross-repo switching, mid-flight addi
 
   // Now resolve Repo A's send!
   resolveSend({ id: 'ft-1', stage: 'accepted' });
-  await new Promise((r) => setTimeout(r, 10));
+  await settleAsync();
 
   assert.equal(controller.isOpen(), true, 'Repo B view must remain open when Repo A finishes');
   assert.equal(root.querySelectorAll('.gitdiff-note-card').length, 1, 'Repo B annotation must stay intact');
@@ -682,7 +698,7 @@ test('in-flight dispatch snapshots isolate cross-repo switching, mid-flight addi
   root.querySelector('textarea').value = '原第一条';
   root.querySelectorAll('.gitdiff-action-btn').find((b) => b.textContent === '保存标注').dispatch('click');
   root.querySelectorAll('.gitdiff-action-btn').find((b) => b.textContent.includes('发给 Codex')).dispatch('click');
-  await new Promise((r) => setTimeout(r, 10));
+  await settleAsync();
 
   // Add second note while first send is still in flight.
   root.querySelectorAll('.gitdiff-action-btn').find((b) => b.textContent.includes('标注文件')).dispatch('click');
@@ -690,7 +706,7 @@ test('in-flight dispatch snapshots isolate cross-repo switching, mid-flight addi
   root.querySelectorAll('.gitdiff-action-btn').find((b) => b.textContent === '保存标注').dispatch('click');
 
   resolveSend({ id: 'ft-2', stage: 'accepted' });
-  await new Promise((r) => setTimeout(r, 10));
+  await settleAsync();
 
   assert.match(statuses.at(-1).msg, /已发送 1 条/, 'must report actual sent count (1), not mutated length (2)');
   assert.equal(controller.isOpen(), true, 'stays open because unsent note #2 remains');
@@ -830,7 +846,7 @@ test('switching to clean repo invalidates slow old diff, composer survives toggl
   root.querySelectorAll('.gitdiff-file-row').find((b) => b.dataset.path === 'slow.ts').dispatch('click');
   await controller.open('D:\\repoClean');
   releaseSlowA();
-  await new Promise((r) => setTimeout(r, 10));
+  await settleAsync();
   assert.equal(root.querySelector('.gitdiff-tab-title').textContent, 'repoClean', 'late slow.ts must not pollute clean repo');
   assert.doesNotMatch(root.querySelector('.gitdiff-body').textContent, /正在加载/);
 
@@ -888,21 +904,12 @@ test('file instruction dialog locks file choice when opened with lockFile for Di
 
   const sendBtn = doc.body.querySelectorAll('button').find((b) => b.id === 'file-instruction-send');
   sendBtn.dispatch('click');
-  await new Promise((r) => setTimeout(r, 15));
+  await settleAsync();
   assert.deepEqual(sentPayload?.file, { path: 'D:\\repo\\.theone\\diff-notes\\note-1.md', hash: 'good-hash' });
   ctrl.stop();
 });
 
 test('R1/R2/R6: unsaved composer input survives receipts, late AG save does not hijack switched repo, and default target follows active session', async () => {
-  const flushMicrotasks = async () => {
-    for (let i = 0; i < 6; i++) await Promise.resolve();
-  };
-  const deferred = () => {
-    let resolve;
-    const promise = new Promise((r) => { resolve = r; });
-    return { promise, resolve };
-  };
-
   const doc = makeFakeDoc();
   const root = makeFakeElement('section');
   root.hidden = true;
@@ -1039,10 +1046,10 @@ test('R1/R2/R6: unsaved composer input survives receipts, late AG save does not 
   assert.equal(root.querySelector('.gitdiff-sendbar-target').value, 'codex:second', 'R6: unpicked default must follow newly active session');
 
   // R1 (Case A): Send via Codex, hold SendFileInstruction, open NEW unsaved composer and type before accepted arrives.
-  sendGate = deferred();
+  sendGate = Promise.withResolvers();
   const gateA = sendGate;
   root.querySelectorAll('.gitdiff-sendbar .gitdiff-action-btn.primary')[0].dispatch('click');
-  await flushMicrotasks();
+  await settleAsync();
   assert.equal(preparedReqs.at(-1).target, 'codex:second', 'R6: PrepareFileInstruction must target codex:second');
 
   root.querySelectorAll('.gitdiff-action-btn').find((b) => b.textContent.includes('标注文件')).dispatch('click');
@@ -1051,7 +1058,7 @@ test('R1/R2/R6: unsaved composer input survives receipts, late AG save does not 
   unsavedNewTa.dispatch('input');
 
   gateA.resolve({ id: 'ft-1', stage: 'accepted' });
-  await flushMicrotasks();
+  await settleAsync();
 
   assert.equal(controller.isOpen(), true, 'R1: Diff must stay open while new composer has unsaved text');
   assert.equal(root.querySelector('.gitdiff-composer textarea')?.value, '还没来得及点保存的新增内容');
@@ -1061,10 +1068,10 @@ test('R1/R2/R6: unsaved composer input survives receipts, late AG save does not 
   assert.equal(root.querySelectorAll('.gitdiff-note-card').length, 1);
 
   // R1 (Case B): Send that note, hold SendFileInstruction, click Edit on that sent note and type unsaved edits before accepted arrives.
-  sendGate = deferred();
+  sendGate = Promise.withResolvers();
   const gateB = sendGate;
   root.querySelectorAll('.gitdiff-sendbar .gitdiff-action-btn.primary')[0].dispatch('click');
-  await flushMicrotasks();
+  await settleAsync();
 
   root.querySelectorAll('.gitdiff-note-actions .gitdiff-icon-btn').find((b) => b.textContent === '编辑').dispatch('click');
   const editTa = root.querySelector('.gitdiff-composer textarea');
@@ -1072,7 +1079,7 @@ test('R1/R2/R6: unsaved composer input survives receipts, late AG save does not 
   editTa.dispatch('input');
 
   gateB.resolve({ id: 'ft-2', stage: 'accepted' });
-  await flushMicrotasks();
+  await settleAsync();
 
   assert.equal(controller.isOpen(), true, 'R1: Diff must stay open when editing sent note with unsaved changes');
   assert.equal(root.querySelector('.gitdiff-composer textarea')?.value, '修改后的未保存内容');
@@ -1084,16 +1091,16 @@ test('R1/R2/R6: unsaved composer input survives receipts, late AG save does not 
   const targetSel = root.querySelector('.gitdiff-sendbar-target');
   targetSel.value = 'claude:a';
   targetSel.dispatch('change');
-  copyGate = deferred();
+  copyGate = Promise.withResolvers();
   const gateCopy = copyGate;
   root.querySelectorAll('.gitdiff-sendbar .gitdiff-action-btn.primary')[0].dispatch('click');
-  await flushMicrotasks();
+  await settleAsync();
   root.querySelectorAll('.gitdiff-action-btn').find((b) => b.textContent.includes('标注文件')).dispatch('click');
   const copyTa = root.querySelector('.gitdiff-composer textarea');
   copyTa.value = '复制回执前的新草稿';
   copyTa.dispatch('input');
   gateCopy.resolve();
-  await flushMicrotasks();
+  await settleAsync();
   assert.equal(controller.isOpen(), true, 'R1: copy branch must stay open while composer is active');
   assert.equal(root.querySelector('.gitdiff-composer textarea')?.value, '复制回执前的新草稿');
   root.querySelectorAll('.gitdiff-action-btn').find((b) => b.textContent === '保存标注').dispatch('click');
@@ -1102,11 +1109,11 @@ test('R1/R2/R6: unsaved composer input survives receipts, late AG save does not 
   const targetSelAg = root.querySelector('.gitdiff-sendbar-target');
   targetSelAg.value = 'ag:a';
   targetSelAg.dispatch('change');
-  saveGate = deferred();
+  saveGate = Promise.withResolvers();
   const gateAgSave = saveGate;
   const focusedBefore = focusedTokens.length;
   root.querySelectorAll('.gitdiff-sendbar .gitdiff-action-btn.primary')[0].dispatch('click');
-  await flushMicrotasks();
+  await settleAsync();
 
   // Switch to Repo B while A's save is still pending!
   state.activeToken = 'codex:b';
@@ -1118,7 +1125,7 @@ test('R1/R2/R6: unsaved composer input survives receipts, late AG save does not 
 
   // Release Repo A's delayed SaveGitDiffNote!
   gateAgSave.resolve();
-  await flushMicrotasks();
+  await settleAsync();
 
   assert.equal(agModalCalls.length, 0, 'R2: late AG save must NOT open file-instruction modal after user switched away');
   assert.equal(focusedTokens.length, focusedBefore, 'R2: late AG save must NOT steal terminal focus');
@@ -1129,5 +1136,58 @@ test('R1/R2/R6: unsaved composer input survives receipts, late AG save does not 
   await controller.open('D:\\repoA');
   assert.equal(root.querySelectorAll('.gitdiff-note-card').length, 1);
 
+  await controller.open('D:\\repoB');
+  assert.equal(root.querySelector('.gitdiff-composer textarea')?.value, '仓库B正在输入的文字');
+  controller.close();
+  await controller.open('D:\\repoB');
+  assert.equal(root.querySelector('.gitdiff-composer textarea')?.value, '仓库B正在输入的文字');
+
+  controller.stop();
+});
+
+test('passive badge reads coalesce per directory and cannot overwrite newer status or a restart', async () => {
+  let dir = 'D:/work';
+  const reads = [];
+  const toolbarBadge = makeFakeElement('span');
+  const controller = createGitDiffController({
+    state: {terminals: new Map()}, toolbarBadge, documentRef: makeFakeDoc(), windowRef: makeFakeDoc(),
+    getActiveDir: () => dir,
+    backend: {GetGitStatus: () => {
+      const gate = Promise.withResolvers();
+      reads.push(gate);
+      return gate.promise;
+    }},
+  });
+  controller.start();
+  dir = 'd:/Work/';
+  controller.onContextChanged();
+  controller.onContextChanged();
+  assert.equal(reads.length, 1);
+  const opening = controller.open();
+  assert.equal(reads.length, 2);
+  reads[1].resolve({isRepo: true, totalCount: 2});
+  await opening;
+  reads[0].resolve({isRepo: true, totalCount: 17});
+  await settleAsync();
+  assert.equal(toolbarBadge.textContent, '2');
+  controller.close();
+  controller.onContextChanged();
+  dir = 'D:/second';
+  controller.onContextChanged();
+  reads[3].resolve({isRepo: true, totalCount: 4});
+  reads[2].reject(new Error('old failure'));
+  await settleAsync();
+  assert.equal(toolbarBadge.textContent, '4');
+  controller.onContextChanged();
+  controller.stop();
+  controller.start();
+  reads[5].reject(new Error('offline'));
+  reads[4].resolve({isRepo: true, totalCount: 8});
+  await settleAsync();
+  assert.equal(toolbarBadge.hidden, true);
+  controller.onContextChanged();
+  reads[6].resolve({isRepo: true, totalCount: 1});
+  await settleAsync();
+  assert.equal(toolbarBadge.textContent, '1');
   controller.stop();
 });

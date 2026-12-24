@@ -342,7 +342,7 @@ test('buildWorkspaceCommands adapts to regular, review child, exited, temporary 
     paneController: {
       getVisiblePaneIds: () => ['pane-0', 'pane-1'],
       setLayout: (mode) => calls.push(['layout', mode]),
-      focusPane: (id) => calls.push(['focus-pane', id]),
+      focusPane: (id, options) => calls.push(['focus-pane', id, options]),
       clearPane: (id) => calls.push(['clear-pane', id]),
     },
     workspaceController: {
@@ -359,6 +359,7 @@ test('buildWorkspaceCommands adapts to regular, review child, exited, temporary 
     },
     updateController: { check: () => calls.push(['update.check']) },
     quotaController: { refresh: (force) => calls.push(['quota.refresh', force]) },
+    gitDiffController: { toggle: dir => calls.push(['diff', dir]) },
     searchInput: { focus: () => calls.push(['search.focus']), select: () => calls.push(['search.select']) },
   };
 
@@ -388,6 +389,9 @@ test('buildWorkspaceCommands adapts to regular, review child, exited, temporary 
       renameSession: (s) => calls.push(['rename', s.id]),
       closeRealSession: (id) => calls.push(['close', id]),
       archiveSession: (s) => calls.push(['archive', s.id]),
+      loadSessions: opts => calls.push(['load', opts]),
+      openArchive: opts => calls.push(['open-archive', opts]),
+      addProject: () => calls.push(['add']),
     },
   });
 
@@ -404,16 +408,39 @@ test('buildWorkspaceCommands adapts to regular, review child, exited, temporary 
   assert.ok(byId(regularCommands, 'pane.focus.2'));
   assert.ok(byId(regularCommands, 'pane.clear'));
 
-  reviewCmd.run();
-  byId(regularCommands, 'session.review-continue').run();
-  byId(regularCommands, 'quota.refresh').run();
-  byId(regularCommands, 'app.check-update').run();
-  assert.deepEqual(calls, [
-    ['review.open', 'sess-1', null],
-    ['review.open', 'sess-1', { mode: 'reuse' }],
-    ['quota.refresh', true],
-    ['settings.open', 'update'],
-    ['update.check'],
+  const dir = 'D:\\plug\\fyne-sidebar';
+  const checkActions = (list, cases) => {
+    for (const [id, ...expected] of cases) {
+      byId(list, id).run();
+      assert.deepEqual(calls.splice(0), expected, id);
+    }
+  };
+  checkActions(regularCommands, [
+    ['session.review', ['review.open', 'sess-1', null]],
+    ['session.review-continue', ['review.open', 'sess-1', { mode: 'reuse' }]],
+    ['session.rename', ['rename', 'sess-1']],
+    ['session.close', ['close', 'sess-1']],
+    ['session.archive', ['archive', 'sess-1']],
+    ['project.new.claude', ['startNew', dir, 'claude']],
+    ['project.new.codex', ['startNew', dir, 'codex']],
+    ['project.open-folder', ['openFolder', dir]],
+    ['project.git-diff', ['diff', dir]],
+    ['project.add', ['add']],
+    ['nav.refresh', ['load', { fresh: true }]],
+    ['nav.archive', ['open-archive', { returnFocus: true }]],
+    ['nav.search', ['sidebar.collapsed', false], ['search.focus'], ['search.select']],
+    ['view.toggle-sidebar', ['sidebar.toggle']],
+    ...['single', 'split-cols-2', 'split-rows-2', 'split-main-left-3', 'grid-2x2']
+      .map(mode => ['layout.' + mode, ['layout', mode]]),
+    ['pane.focus.2', ['focus-pane', 'pane-1', { focus: true }]],
+    ['pane.clear', ['clear-pane', 'pane-0']],
+    ['terminal.font-increase', ['font', 15]],
+    ['terminal.font-decrease', ['font', 13]],
+    ['terminal.font-reset', ['font', 14]],
+    ['ui.toggle-theme', ['theme.toggle']],
+    ['quota.refresh', ['quota.refresh', true]],
+    ['app.settings', ['settings.open', null]],
+    ['app.check-update', ['settings.open', 'update'], ['update.check']],
   ]);
 
   // 2. Review child session: hides Start Review, exposes Feedback, Parent jump, and Native Delete.
@@ -433,6 +460,8 @@ test('buildWorkspaceCommands adapts to regular, review child, exited, temporary 
         canArchive: true,
         parentSession: { id: 'sess-1', name: '实现命令面板', dir: 'D:\\plug\\fyne-sidebar' },
       }),
+      openFromList: row => calls.push(['open', row.id]),
+      reopenSession: terminal => calls.push(['reopen', terminal]),
       getProviders: () => [],
     },
   });
@@ -442,6 +471,19 @@ test('buildWorkspaceCommands adapts to regular, review child, exited, temporary 
   assert.ok(byId(reviewChildCommands, 'session.delete-review'));
   assert.ok(byId(reviewChildCommands, 'session.reopen'));
   assert.equal(byId(reviewChildCommands, 'session.close'), undefined);
+
+  checkActions(reviewChildCommands, [
+    ['session.review-feedback', ['feedback.open', 'codex:rev-child']],
+    ['session.review-parent', ['open', 'sess-1']],
+    ['session.delete-review', ['delete.open', 'codex:rev-child']],
+    ['session.reopen', ['reopen', { exited: true }]],
+  ]);
+
+  const temporary = {id: 'temp', provider: 'antigravity', temporary: true};
+  checkActions(buildWorkspaceCommands({...baseDeps, sessionController: {
+    getActiveSessionContext: () => ({session: temporary, canSyncAntigravity: true}),
+    syncAntigravitySession: row => calls.push(['sync', row]),
+  }}), [['session.sync-ag', ['sync', temporary]]]);
 
   // 3. No active session: omits session & project commands, keeps global commands.
   const emptyCommands = buildWorkspaceCommands({

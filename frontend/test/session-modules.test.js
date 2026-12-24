@@ -6,12 +6,6 @@ import {createSessionArchive} from '../src/sessions/archive.js';
 import {createSessionIdentities} from '../src/sessions/identities.js';
 import {session} from './fixtures/session-ui.js';
 
-const deferred = () => {
-  let resolve;
-  const promise = new Promise(finish => {resolve = finish;});
-  return {promise, resolve};
-};
-
 function dom() {
   const documentRef = {};
   function el(tag = 'div', className = '', textContent = '') {
@@ -33,7 +27,7 @@ function dom() {
 }
 
 test('projects bind import once and reject chooser and load results from an older lifecycle', async () => {
-  const {el} = dom(), state = createAppState(), button = el('button'), choose = deferred(), load = deferred();
+  const {el} = dom(), state = createAppState(), button = el('button'), choose = Promise.withResolvers(), load = Promise.withResolvers();
   let generation = 0, added = 0, renders = 0;
   const projects = createSessionProjects({state, addProjectButton: button,
     backend: {ChooseProjectDir: () => choose.promise, AddProject: async () => added++, ListProjects: () => load.promise},
@@ -61,7 +55,7 @@ test('project removal updates normalized import and favorite lists and retains l
 });
 
 test('archive owns request invalidation and removes modal listeners across stop and restart', async () => {
-  const {el, documentRef} = dom(), state = createAppState(), pending = deferred();
+  const {el, documentRef} = dom(), state = createAppState(), pending = Promise.withResolvers();
   state.projects = ['work'];state.selectedProviders = new Set(['claude']);
   const hiddenPanel = el(), hiddenCount = el(), hiddenButton = el('button'), archiveOverlay = el(), workspaceRoot = {};
   const archive = createSessionArchive({state, backend: {ListHiddenSessionsForProviders: () => pending.promise},
@@ -99,7 +93,7 @@ function identityFixture(backend = {}, extra = {}) {
 }
 
 test('identity pairing keeps Claude FIFO and serializes backend adoption', async () => {
-  const first = deferred(), calls = [];
+  const first = Promise.withResolvers(), calls = [];
   const f = identityFixture({AdoptSession: (token, id) => {calls.push([token, id]);return calls.length === 1 ? first.promise : Promise.resolve();}});
   f.state.pendingNew.push({token: 'new-1', dir: 'work'}, {token: 'new-2', dir: 'work'});
   f.state.terminals.set('new-1', {});f.state.terminals.set('new-2', {});
@@ -150,7 +144,7 @@ test('terminal exit drops a failed adoption rather than retrying a dead runtime'
 });
 
 test('identity stop invalidates in-flight adoption and observes only after restart', async () => {
-  const pending = deferred(), calls = [];
+  const pending = Promise.withResolvers(), calls = [];
   const f = identityFixture({AdoptSession: (token, id) => {calls.push([token, id]);return pending.promise;}});
   f.state.pendingNew.push({token: 'new-1', dir: 'work'});f.state.terminals.set('new-1', {});
   const pairing = f.identities.pairNewSessions([{id: 'one', dir: 'work', name: 'One'}]);
@@ -163,7 +157,7 @@ test('identity stop invalidates in-flight adoption and observes only after resta
 });
 
 test('a restarted identity lifecycle waits for the previous adoption before persisting its own queue', async () => {
-  const first = deferred(), calls = [];
+  const first = Promise.withResolvers(), calls = [];
   const f = identityFixture({AdoptSession: (token, id) => {calls.push([token, id]);return calls.length === 1 ? first.promise : Promise.resolve();}});
   f.state.pendingNew.push({token: 'old-runtime', dir: 'work'});f.state.terminals.set('old-runtime', {});
   const old = f.identities.pairNewSessions([{id: 'old-session', dir: 'work', name: 'Old'}]);
@@ -231,4 +225,27 @@ test('review deletion delegates history and archive removal and preserves a swit
   assert.equal(f.identities.isDeleted('codex:old'), true);assert.equal(f.state.closedTokens.has('codex:old'), true);
   assert.equal(f.state.newToReal.get('runtime'), 'codex:new');
   assert.deepEqual(f.identities.prepareProviderRows('codex', [{id: 'codex:old', provider: 'codex'}, {id: 'codex:new', provider: 'codex'}]), [{id: 'codex:new', provider: 'codex'}]);
+});
+
+test('a favorite edit during initial loading preserves unrelated saved favorites', async () => {
+  const state = createAppState();
+  const pending = Promise.withResolvers();
+  let saved = ['D:/saved'];
+  let first = true;
+  const projects = createSessionProjects({
+    state, getGeneration: () => 0, hasLoadedSessions: () => false, renderHistory() {}, setStatus() {},
+    backend: {
+      ListProjectFavorites() {
+        if (!first) return saved;
+        first = false;
+        return pending.promise;
+      },
+      SetProjectFavorite: async dir => { saved = [dir, ...saved]; },
+    },
+  });
+  const loading = projects.loadProjectFavorites();
+  await projects.toggleProjectFavorite({dir: 'D:/new'});
+  pending.resolve(['D:/saved']);
+  await loading;
+  assert.deepEqual(state.projectFavorites, ['D:/new', 'D:/saved']);
 });

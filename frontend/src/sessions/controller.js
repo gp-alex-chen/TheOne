@@ -1,3 +1,4 @@
+import { focusMenuItem } from '../ui/keyboard.js';
 import { createSessionHistory } from './history.js';
 import { createSessionRestore } from './restore.js';
 import { createSessionProjects } from './projects.js';
@@ -79,7 +80,7 @@ export function createSessionController(deps) {
   const archive = createSessionArchive({
     state, backend, hiddenPanel, hiddenCount, hiddenButton, archiveOverlay, archiveDialog,
     archiveSearch, archiveClose, documentRef, workspaceRoot, el, setStatus,
-    getFilterGeneration: () => history.getFilterGeneration(), getProviders: () => providers,
+    getGeneration: identities.getGeneration, getFilterGeneration: () => history.getFilterGeneration(), getProviders: () => providers,
     importedDirectories: () => projects.importedDirectories(),
     prepareProviderRows: identities.prepareProviderRows, withAntigravityAlias, matchesSearch,
     historyResponse: (...args) => history.historyResponse(...args), loadSessions: (...args) => history.loadSessions(...args),
@@ -390,7 +391,7 @@ export function createSessionController(deps) {
     return wasLive;
   }
 
-  function closeRealSession(id) {
+  function closeRealSession(id, confirmedChildren) {
     const temporary = state.pendingNew.find((item) => item.token === id);
     if (!temporary && state.newToReal.has(id) && state.newToReal.get(id) !== id) {
       setStatus('此终端已切换会话，请从当前会话关闭终端', 'warn');
@@ -402,6 +403,7 @@ export function createSessionController(deps) {
     closeSingleSession(id);
     let closedReviews = 0;
     for (const child of childTargets) {
+      if (confirmedChildren && confirmedChildren.get(child.token) !== state.terminals.get(child.token)) continue;
       if (closeSingleSession(child.id)) closedReviews += 1;
     }
     renderSessions(history.getRows());
@@ -681,7 +683,7 @@ export function createSessionController(deps) {
     item.setAttribute?.('role', 'menuitem');
     item.addEventListener('click', (event) => {
       event?.stopPropagation?.();
-      hideContextMenu();
+      hideContextMenu({ restoreFocus: true });
       return callback();
     });
     contextMenu.appendChild(item);
@@ -895,18 +897,7 @@ export function createSessionController(deps) {
       hideContextMenu();
       return;
     }
-    if (!items.length) return;
-    const current = items.indexOf(active);
-    let next = -1;
-    if (event.key === 'ArrowDown') next = current < 0 ? 0 : (current + 1) % items.length;
-    else if (event.key === 'ArrowUp') next = current <= 0 ? items.length - 1 : current - 1;
-    else if (event.key === 'Home') next = 0;
-    else if (event.key === 'End') next = items.length - 1;
-    if (next >= 0) {
-      event.preventDefault?.();
-      event.stopPropagation?.();
-      items[next]?.focus?.({ preventScroll: true });
-    }
+    focusMenuItem(event, items, active);
   }
 
   function dismissTransientMenus() {
@@ -978,23 +969,35 @@ export function createSessionController(deps) {
     setStatus('已原生重命名: ' + name, 'ok');
   }
 
+  const pendingArchives = new Set();
+
   async function deleteSession(target) {
+    if (pendingArchives.has(target.id)) return;
+    const lifecycle = identities.getGeneration();
     const opened = isOpened(target);
+    const terminal = opened && terminalForSession(state, target.id);
+    const children = terminal && new Map(liveReviewChildTargets(target.id, [state.realToNew.get(target.id) || target.id])
+      .map(({ token }) => [token, state.terminals.get(token)]));
     const label = target.name ? `「${target.name}」` : '此会话';
     const note = opened
       ? `归档会话 ${label}（不再显示）？\n当前已打开的终端连接也会立即关闭；会话文件不会被删除，可随时在左下角「归档」中恢复。`
       : `归档会话 ${label}（不再显示）？\n会话文件不会被删除，可随时在左下角「归档」中恢复。`;
     if (!windowRef.confirm(note)) return;
+    pendingArchives.add(target.id);
     try {
       await backend.DeleteSession(target.id);
     } catch (error) {
-      setStatus('归档失败: ' + error, 'warn');
+      if (lifecycle === identities.getGeneration()) setStatus('归档失败: ' + error, 'warn');
       return;
+    } finally {
+      if (lifecycle === identities.getGeneration()) pendingArchives.delete(target.id);
     }
-    closeRealSession(target.id);
-    state.sessionNames.delete(target.id);
-    await loadSessions();
-    setStatus('已归档（不再显示）: ' + target.name, 'ok');
+    if (lifecycle !== identities.getGeneration()) return;
+    if (terminal && terminalForSession(state, target.id) === terminal && isOpened(target)) {
+      closeRealSession(target.id, children);
+    }
+    if (!isOpened(target)) state.sessionNames.delete(target.id);
+    await archive.refreshAfterChange('已归档（不再显示）', target);
   }
 
   function setEyeIcon(off) {
@@ -1065,6 +1068,7 @@ export function createSessionController(deps) {
     cancelOutsideClick?.();
     hideContextMenu();
     syncingAntigravity.clear();
+    pendingArchives.clear();
     identities.pause();
     archive.closeView();
     // Quiesce reads before releasing leases; invalidate epochs after detaching listeners.

@@ -39,6 +39,14 @@ go test -tags integration ./internal/provider/codex -run 'Integration$' -v -coun
 
 普通测试禁止读真实用户历史、凭据或启动外部模型。真实 CLI 集成使用独立临时 `CODEX_HOME`/专用隔离 fixture 和本地模拟模型；不能用真实账号代替 fixture。报告明确区分单测失败、测试环境缺项、真实 CLI 协议失败与 GUI 人工验收未执行。`-count=1` 用于需要确认实际重新执行的定向回归或里程碑，而非每次编辑强制重新编译全项目。
 
+### 浏览器交互回归
+
+在 `frontend/` 中运行 `npm run test:browser`。它先构建 `dist/`，再用 Python Playwright 启动无头 Chrome。需要本机安装 Chrome 和可通过 `python` 调用的 Playwright，本轮用的是 `playwright==1.58.0`。首次可在独立的 Python 环境里运行 `python -m pip install playwright==1.58.0`。普通 `npm test` 与应用运行都不依赖浏览器测试环境。
+
+`test/browser/workspace.py` 从构建出的 HTML、JS、CSS 启动应用。每个场景独立创建浏览器上下文，拦截页面请求，仅放行本地构建资源。`wails.js` 提供合成的 Wails 返回值、事件与调用记录。测试覆盖最小窗口与可点击范围、指针取消、切换文件、标注投递、归档与恢复、四分屏启动与拖换、键盘焦点、设置面板、审核连线和项目用量刷新。测试不会调用真实 Agent、读写本机用户会话或关闭应用窗口。Windows 原生窗口、WebView2、PTY 和系统剪贴板的验收仍需原生环境。
+
+把 `TEMP` 和 `TMP` 指向项目内的临时目录运行 Go 测试时，将当前测试进程的 `GIT_CEILING_DIRECTORIES` 设为该临时目录。这样，非仓库夹具中的 Git 不会向上发现本项目的 `.git`，夹具自己创建的 Git 仓库仍可被识别。
+
 ## 3. 2026-12 本轮治理记录
 
 基线 `main/f619205` 加上当时已存在的未提交 Codex 版本门槛修复。前端测试 604 条，普通 Go 顶层 `Test` 518 个（另有 32 个标记 integration 的顶层 `Test`；包含测试夹具入口，未计子用例）。治理后为前端 577 条、普通 Go 517 个、integration 32 个，`session-controller.test.js` 从 132 条收敛为 104 条。数量变化主要来自同层合并与过时约束退休；23 条 pairing/view 测试原样迁移，不属于删除覆盖。
@@ -57,3 +65,15 @@ go test -tags integration ./internal/provider/codex -run 'Integration$' -v -coun
 | Codex `review_models_test.go` 对核心 bounded buffer 的直接 oversized Write/IOCopy | 在 `provider/bounded_writer_test.go` 统一验证首次超限写、1 MiB 多 chunk Copy、两种 Reader 路径和自定义错误/上限。Codex 模型目录的缺 data、循环分页及连接关闭独立测试保持。 |
 
 `sessions/controller.js` 只收敛无外部生产消费者的 12 个返回项，`history.js` 移除仅供旧测试强制刷新的方法及筛选方法的额外返回；内部 history/projects/archive/identity 回调与真实 UI 行为不变。`startNew`、`closeRealSession`、`renameSession` 保留为有明确业务语义的命令测试边界，不为接口减数改写高风险安全回归。已发布 Wails 绑定、状态文件格式、用户数据迁移和 provider 协议不在本轮收缩范围内。
+
+## 4. 前端交互与测试整理（基线 `eb64407`）
+
+| 原测试或风险 | 接替测试与失败判据 |
+| --- | --- |
+| 归档只检查确认文案和成功提示，异步完成可能关闭新终端 | `session-controller.test.js` 记录归档 ID、实例、审核子会话及刷新结果。取消、拒绝、重开、重启及刷新失败分别检查副作用。Chrome 验证真实点击和 `TermKill` 调用。 |
+| 命令只检查可见性，分屏测试预设填充顺序，审核回调缺少接线断言 | `command-palette.test.js` 核对目录、来源、目标与布局参数。`session-controller.test.js` 经真实窗格控制器断言分配，Chrome 按实际启动顺序核对位置。`app-bootstrap.test.js` 经审核按钮检查打开、清理与刷新顺序。 |
+| 设置测试给假节点预填 ARIA 属性后读回，旧 localStorage 异常已不经过生产读取路径 | HTML 契约按单个标签核对五组双向关联，Chrome 核对可见面板与焦点。控制器验证开关、重启与清理。偏好读取改为实际的 `LoadPreferences` 拒绝，断言仍可启动且不会覆盖用户配置。 |
+| 只读回自己刚写的状态、项目组与用量配对重复准备 | `state-utils.test.js` 验证两个实例的隔离与默认值。项目路径变体、导入和启动、已存在和新建会话、当前与可见窗格分别保留独立输入与结果。用量预取分别验证真实拒绝后重试和停止后的迟到成功。 |
+| 列表签名用例同时改动时间与其他属性 | `session-pairing.test.js` 每次只改变一个字段，包含 ID、目录、名称、展示时间、毫秒时间与来源，并检查相同内容的签名不变。 |
+| 多处 DOM 与事件模拟，Git Diff 靠固定毫秒数等待 | 共用 `test/fixtures/dom.js` 和 `events.js`，保留专门的布局及终端模拟。通过可控 Promise 或下一轮事件循环检查先后关系。原会话层与应用层的右键防穿透用例都保留。 |
+| CSS 直接匹配 `150ms` 导致等价写法误报 | 结构测试保留主题与选择器约束。Chrome 等待分组展开后实际悬停，核对计算后的过渡属性、时长、缓动及移入移出的可见效果。 |

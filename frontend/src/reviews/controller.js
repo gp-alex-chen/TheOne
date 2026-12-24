@@ -1,3 +1,4 @@
+import { submitShortcut } from '../ui/keyboard.js';
 import {providerDisplayName} from '../agents/capabilities.js';
 import {isLiveTerminal, resolveLiveSessionToken} from '../sessions/identity.js';
 import {attachModalBehavior, createButton, createField} from '../ui/modal.js';
@@ -118,21 +119,7 @@ export function createReviewController({
     input = el('textarea', 'review-requirement'); input.id = 'review-requirement';input.rows = 5;
     input.placeholder = '写下这次希望审核的内容、关注点或验收要求…（Ctrl+Enter 快速发起）';input.maxLength = 16384;
     input.addEventListener('input', updateButtons);
-    input.addEventListener('keydown', (event) => {
-      if (event?.isComposing || event?.keyCode === 229) return;
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key === 'Enter') {
-        if (event.repeat) {
-          event.preventDefault?.();
-          event.stopPropagation?.();
-          return;
-        }
-        if (!startButton.disabled) {
-          event.preventDefault?.();
-          event.stopPropagation?.();
-          void start();
-        }
-      }
-    });
+    input.addEventListener('keydown', event => submitShortcut(event, startButton, start));
     const saveRow = el('div', 'review-save-row');
     nameInput = el('input', 'review-rule-name');nameInput.placeholder = '要求名称（可选）';nameInput.maxLength = 80;
     nameInput.setAttribute('aria-label', '常用审核要求名称');

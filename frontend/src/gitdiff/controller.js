@@ -62,7 +62,7 @@ export function createGitDiffController({
   let activeHunkIndex = -1;
   let statusRequestGen = 0;
   let diffRequestGen = 0;
-  let badgeRequestGen = 0;
+  let badgeRead = null;
   let lifecycleGen = 0;
   let openSessionSeq = 0;
   let started = false;
@@ -86,13 +86,28 @@ export function createGitDiffController({
   const expandedBlocks = new Set();
   const annotationsByDir = new Map(); // dirIdentity -> Array<Annotation>
   const generalInstructionByDir = new Map(); // dirIdentity -> string
-  let composer = null; // { path, side, startLine, endLine, text, editingId? }
+  const composers = new Map(); // One unsaved edit per repository and file.
   let selectedTargetKey = null;
   let selectedTargetExplicit = false;
   let targetUnavailable = false;
 
   function activeBucketKey() {
     return dirIdentity(statusData?.repoRoot || currentDir) || '__default__';
+  }
+
+  function composerKey(path = selectedPath, bucket = activeBucketKey()) {
+    return bucket + '\0' + path;
+  }
+
+  function currentComposer() {
+    return composers.get(composerKey());
+  }
+
+  function canReplaceComposer() {
+    const draft = currentComposer();
+    if (!draft) return true;
+    const original = currentAnnotations().find(item => item.id === draft.editingId)?.note || '';
+    return draft.text === original || windowRef?.confirm?.('当前标注尚未保存，放弃输入的内容？');
   }
 
   function currentAnnotations() {
@@ -116,7 +131,9 @@ export function createGitDiffController({
   function clearCurrentDraft() {
     annotationsByDir.delete(activeBucketKey());
     generalInstructionByDir.delete(activeBucketKey());
-    composer = null;
+    for (const key of composers.keys()) {
+      if (key.startsWith(activeBucketKey() + '\0')) composers.delete(key);
+    }
   }
 
   function reconcileSentDraft(bucketKey, sentItems, sentGeneral) {
@@ -130,18 +147,13 @@ export function createGitDiffController({
     if ((generalInstructionByDir.get(bucketKey) || '') === sentGeneral) {
       generalInstructionByDir.delete(bucketKey);
     }
-    if (composer?.editingId && bucketKey === activeBucketKey()) {
-      const stillPresent = annotationsByDir.get(bucketKey)?.some((ann) => ann.id === composer.editingId);
-      if (!stillPresent) {
-        const sentMatch = sentItems.find((item) => item.id === composer.editingId);
-        const editedText = String(composer.text || '');
-        if (sentMatch && editedText.trim() !== '' && editedText.trim() !== String(sentMatch.note || '').trim()) {
-          // Preserve unsaved user edits as a fresh detached annotation draft.
-          composer = { ...composer, editingId: null };
-        } else {
-          composer = null;
-        }
-      }
+    for (const sent of sentItems) {
+      const key = composerKey(sent.path, bucketKey);
+      const draft = composers.get(key);
+      if (draft?.editingId !== sent.id || annotationsByDir.get(bucketKey)?.some(item => item.id === sent.id)) continue;
+      // Edits typed during delivery become a new note, even in an inactive repository.
+      if (draft.text.trim() && draft.text.trim() !== sent.note.trim()) draft.editingId = null;
+      else composers.delete(key);
     }
   }
 
@@ -280,7 +292,7 @@ export function createGitDiffController({
       collapsedDirs,
       annotations,
       noteCountByPath,
-      composer,
+      composer: currentComposer(),
       generalInstruction: currentGeneralInstruction(),
       targetSessions,
       selectedTargetKey,
@@ -305,7 +317,7 @@ export function createGitDiffController({
   }
 
   const view = createGitDiffView({
-    documentRef,
+    documentRef, windowRef,
     root,
     el,
     onClose: () => close(),
@@ -349,7 +361,6 @@ export function createGitDiffController({
         selectedPath = '';
         diffData = null;
         diffError = '';
-        composer = null;
         activeHunkIndex = -1;
       } else if (!selectedPath && files.length > 0) {
         void selectFile(files[0].path);
@@ -396,46 +407,55 @@ export function createGitDiffController({
       render();
     },
     onOpenComposer: ({ side, startLine, endLine }) => {
-      if (!selectedPath || !diffData || diffData.binary) return;
-      composer = {
+      if (!selectedPath || !diffData || loadingDiff || diffData.binary || !canReplaceComposer()) return;
+      composers.set(composerKey(), {
         path: selectedPath,
         side: side === 'left' ? 'left' : 'right',
         startLine: Number(startLine) || 0,
         endLine: Number(endLine) || Number(startLine) || 0,
         text: '',
         editingId: null,
-      };
+      });
       render();
     },
     onComposerInput: (value) => {
+      const composer = currentComposer();
       if (composer) composer.text = String(value ?? '');
     },
     onSaveComposer: (text) => saveComposer(text),
     onCancelComposer: () => {
-      composer = null;
+      composers.delete(composerKey());
       render();
     },
     onEditAnnotation: (id) => {
       const target = currentAnnotations().find((a) => a.id === id);
-      if (!target) return;
-      composer = {
+      if (!target || !canReplaceComposer()) return;
+      composers.set(composerKey(), {
         path: target.path,
         side: target.side,
         startLine: target.startLine,
         endLine: target.endLine,
         text: target.note,
         editingId: target.id,
-      };
+      });
       render();
     },
     onDeleteAnnotation: (id) => {
       const list = currentAnnotations();
       const idx = list.findIndex((a) => a.id === id);
-      if (idx >= 0) list.splice(idx, 1);
-      if (composer?.editingId === id) composer = null;
+      if (idx < 0) return;
+      const key = composerKey(list[idx].path);
+      const draft = composers.get(key);
+      if (draft?.editingId === id) {
+        if (draft.text !== list[idx].note) draft.editingId = null;
+        else composers.delete(key);
+      }
+      list.splice(idx, 1);
       render();
     },
     onClearAnnotations: () => {
+      if ([...composers].some(([key, edit]) => key.startsWith(activeBucketKey() + '\0') && edit.text)
+          && !windowRef?.confirm?.('同时放弃当前仓库未保存的标注？')) return;
       clearCurrentDraft();
       render();
     },
@@ -459,6 +479,7 @@ export function createGitDiffController({
   }
 
   function saveComposer(rawText) {
+    const composer = currentComposer();
     if (!composer) return;
     const note = String(rawText || '').trim();
     if (!note) {
@@ -492,7 +513,7 @@ export function createGitDiffController({
         snippet,
       });
     }
-    composer = null;
+    composers.delete(composerKey());
     render();
   }
 
@@ -578,7 +599,6 @@ export function createGitDiffController({
   async function selectFile(path, { initialHunk = 'first', revealInTree = false } = {}) {
     if (!path) return;
     selectedPath = path;
-    composer = null;
     expandedBlocks.clear();
     activeHunkIndex = -1;
     if (revealInTree) revealAncestorsForPath(path);
@@ -627,13 +647,10 @@ export function createGitDiffController({
     statusError = '';
     render();
     try {
-      const result = await backend.GetGitStatus(reqDir);
+      const result = await readStatus(reqDir);
       if (req !== statusRequestGen || life !== lifecycleGen || !sameDir(reqDir, currentDir)) return;
       statusData = result;
       loadingStatus = false;
-      if (sameDir(reqDir, getActiveDir?.())) {
-        updateToolbarButton(result?.isRepo ? (result.totalCount ?? result.changes?.length ?? 0) : 0);
-      }
       if (!openState) return;
       const groups = buildChangeGroups(result?.changes || [], { groupByDir, showUntracked });
       const visible = flattenGroupFiles(groups);
@@ -687,7 +704,6 @@ export function createGitDiffController({
     const snapshotDir = statusData?.repoRoot || currentDir;
     const dispatchOpenSeq = openSessionSeq;
     const snapshotAnnotations = liveList.map((ann) => ({ ...ann }));
-    const snapshotItems = snapshotAnnotations.map((ann) => ({ id: ann.id, revision: ann.revision, note: ann.note }));
     const snapshotCount = snapshotAnnotations.length;
     const snapshotGeneral = currentGeneralInstruction();
     const trimmedGeneral = snapshotGeneral.trim();
@@ -701,6 +717,26 @@ export function createGitDiffController({
       generalInstruction: trimmedGeneral,
       annotations: snapshotAnnotations,
     });
+
+    function focusTarget() {
+      if (!plan.target) return;
+      const token = resolveLiveSessionToken(state, plan.target.id, plan.target.runtimeToken);
+      if (token) onFocusTerminal?.(token);
+    }
+
+    function finishDelivery() {
+      reconcileSentDraft(snapshotBucket, snapshotAnnotations, snapshotGeneral);
+      dispatching = false;
+      if (!openState) return;
+      if (activeBucketKey() !== snapshotBucket || openSessionSeq !== dispatchOpenSeq
+          || annotationsByDir.get(snapshotBucket)?.length || currentComposer()) {
+        render();
+        return;
+      }
+      selectedTargetExplicit = false;
+      close({ restoreFocus: !plan.target });
+      focusTarget();
+    }
 
     dispatching = true;
     render();
@@ -720,19 +756,7 @@ export function createGitDiffController({
         const sent = await backend.SendFileInstruction(prepared.id, false);
         if (life !== lifecycleGen) return;
         if (sent?.stage === 'accepted' || sent?.stage === 'submitted') {
-          reconcileSentDraft(snapshotBucket, snapshotItems, snapshotGeneral);
-          dispatching = false;
-          const remainingCount = annotationsByDir.get(snapshotBucket)?.length || 0;
-          const stillOnSnapshot = openState && activeBucketKey() === snapshotBucket;
-          const hasActiveComposer = Boolean(composer && stillOnSnapshot);
-          if (stillOnSnapshot && remainingCount === 0 && !hasActiveComposer) {
-            selectedTargetExplicit = false;
-            close({ restoreFocus: false });
-            const token = resolveLiveSessionToken(state, plan.target.id, plan.target.runtimeToken);
-            if (token) onFocusTerminal?.(token);
-          } else if (openState) {
-            render();
-          }
+          finishDelivery();
           setStatus?.(`已发送 ${snapshotCount} 条 Diff 标注给 ${plan.target.name}`, 'ok');
           return;
         }
@@ -750,8 +774,7 @@ export function createGitDiffController({
           return;
         }
         close({ restoreFocus: false });
-        const token = resolveLiveSessionToken(state, plan.target.id, plan.target.runtimeToken);
-        if (token) onFocusTerminal?.(token);
+        focusTarget();
         await onOpenFileInstruction(plan.target, {
           file: saved,
           lockFile: true,
@@ -761,7 +784,8 @@ export function createGitDiffController({
             const deliveredPath = info?.file?.path;
             const deliveredHash = info?.file?.hash;
             if (deliveredPath !== saved.path || (saved.hash && deliveredHash !== saved.hash)) return;
-            reconcileSentDraft(snapshotBucket, snapshotItems, snapshotGeneral);
+            if (life !== lifecycleGen) return;
+            reconcileSentDraft(snapshotBucket, snapshotAnnotations, snapshotGeneral);
             if ((annotationsByDir.get(snapshotBucket)?.length || 0) === 0 && activeBucketKey() === snapshotBucket) {
               selectedTargetExplicit = false;
             }
@@ -776,21 +800,8 @@ export function createGitDiffController({
       if (typeof writeClipboard === 'function') {
         await writeClipboard(promptText);
       }
-      reconcileSentDraft(snapshotBucket, snapshotItems, snapshotGeneral);
-      dispatching = false;
-      const remainingCount = annotationsByDir.get(snapshotBucket)?.length || 0;
-      const stillOnSnapshot = openState && activeBucketKey() === snapshotBucket;
-      const hasActiveComposer = Boolean(composer && stillOnSnapshot);
-      if (stillOnSnapshot && remainingCount === 0 && !hasActiveComposer) {
-        selectedTargetExplicit = false;
-        close({ restoreFocus: !plan.target });
-        if (plan.target) {
-          const token = resolveLiveSessionToken(state, plan.target.id, plan.target.runtimeToken);
-          if (token) onFocusTerminal?.(token);
-        }
-      } else if (openState) {
-        render();
-      }
+      if (life !== lifecycleGen) return;
+      finishDelivery();
       const suffix = plan.target ? `，按 Ctrl+V 粘贴给 ${plan.target.name}` : '，按 Ctrl+V 粘贴给 Agent';
       setStatus?.(`已复制 ${snapshotCount} 条 Diff 标注指令${suffix}`, 'ok');
     } catch (error) {
@@ -817,7 +828,6 @@ export function createGitDiffController({
       diffData = null;
       diffError = '';
       selectedPath = '';
-      composer = null;
       expandedBlocks.clear();
       collapsedDirs.clear();
       activeHunkIndex = -1;
@@ -843,7 +853,7 @@ export function createGitDiffController({
     diffRequestGen++;
     loadingDiff = false;
     openState = false;
-    composer = null;
+    view.cancelDrags();
     if (root) root.hidden = true;
     if (terminalRoot) terminalRoot.hidden = false;
     updateToolbarButton();
@@ -858,22 +868,33 @@ export function createGitDiffController({
     return open(dirOverride);
   }
 
-  async function refreshBadge() {
+  // A full refresh supersedes older badge reads. Passive notifications for
+  // the same directory share the in-flight read, including a full refresh.
+  async function readStatus(dir) {
+    const request = {dir};
+    if (sameDir(dir, getActiveDir?.())) badgeRead = request;
+    try {
+      const result = await backend.GetGitStatus(dir);
+      if (badgeRead === request && sameDir(dir, getActiveDir?.())) {
+        updateToolbarButton(result?.isRepo ? (result.totalCount ?? result.changes?.length ?? 0) : 0);
+      }
+      return result;
+    } catch (error) {
+      if (badgeRead === request && sameDir(dir, getActiveDir?.())) updateToolbarButton(0);
+      throw error;
+    } finally {
+      if (badgeRead === request) badgeRead = null;
+    }
+  }
+
+  function refreshBadge() {
     if (!started || typeof backend?.GetGitStatus !== 'function') return;
     const dir = String(getActiveDir?.() || '').trim();
     if (!dir) {
+      badgeRead = null;
       updateToolbarButton(0);
-      return;
-    }
-    const req = ++badgeRequestGen;
-    const life = lifecycleGen;
-    try {
-      const result = await backend.GetGitStatus(dir);
-      if (req !== badgeRequestGen || life !== lifecycleGen) return;
-      if (!sameDir(dir, getActiveDir?.())) return;
-      updateToolbarButton(result?.isRepo ? (result.totalCount ?? result.changes?.length ?? 0) : 0);
-    } catch {
-      if (req === badgeRequestGen && life === lifecycleGen) updateToolbarButton(0);
+    } else if (!sameDir(dir, badgeRead?.dir)) {
+      void readStatus(dir).catch(() => {}); // readStatus already cleared the badge.
     }
   }
 
@@ -884,10 +905,10 @@ export function createGitDiffController({
     const editingField = targetTag === 'TEXTAREA' || targetTag === 'INPUT' || targetTag === 'SELECT';
 
     if (event.key === 'Escape') {
-      if (composer) {
+      if (currentComposer()) {
         event.preventDefault?.();
         event.stopPropagation?.();
-        composer = null;
+        composers.delete(composerKey());
         render();
         return;
       }
@@ -964,6 +985,7 @@ export function createGitDiffController({
   function stop() {
     if (!started) return;
     started = false;
+    badgeRead = null;
     lifecycleGen += 1;
     dispatching = false;
     toolbarButton?.removeEventListener?.('click', onButtonClick);

@@ -1,0 +1,279 @@
+"""Chrome smoke tests for the built workspace with isolated Wails responses."""
+
+import unittest
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+HERE = Path(__file__).resolve().parent
+DIST = HERE.parents[1] / "dist"
+URL = "http://workspace.invalid/index.html"
+FIRST = '.session-item[data-id="s1"]'
+SECOND = '.session-item[data-id^="codex:"]'
+
+
+def serve(route):
+    url = urlsplit(route.request.url)
+    if url.hostname == "workspace.invalid" and url.path in ("/index.html", "/main.css", "/main.js"):
+        route.fulfill(path=DIST / url.path[1:])
+    else:
+        route.abort()
+
+
+class Workspace(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        pw = sync_playwright().start()
+        cls.addClassCleanup(pw.stop)
+        cls.browser = pw.chromium.launch(channel="chrome", headless=True)
+        cls.addClassCleanup(cls.browser.close)
+
+    def setUp(self):
+        self.page = self.browser.new_page(viewport={"width": 1280, "height": 800})
+        self.addCleanup(self.page.context.close)
+        self.page.set_default_timeout(5000)
+        self.errors = []
+        self.page.on("pageerror", lambda error: self.errors.append(str(error)))
+        self.page.route("**/*", serve)
+        self.page.add_init_script(path=HERE / "wails.js")
+        self.loc = self.page.locator
+        self.press = self.page.keyboard.press
+
+    def tearDown(self):
+        self.assertEqual(self.errors, [])
+
+    def start(self, row=FIRST):
+        self.page.goto(URL)
+        expect(self.loc(".group-head")).to_be_visible()
+        if not self.loc(row).is_visible():
+            self.loc(".group-head").click()
+        self.loc(row).click()
+        expect(self.loc(".xterm").first).to_be_visible()
+
+    def calls(self, name):
+        return self.page.evaluate("name => calls.filter(c => c[0] === name).map(c => c.slice(1))", name)
+
+    def test_keyboard_and_menu_focus(self):
+        self.start()
+        row = self.loc(FIRST)
+        row.focus()
+        self.press("Shift+F10")
+        self.press("Enter")
+        expect(self.loc("#review-requirement")).to_be_focused()
+        self.press("Escape")
+        expect(row).to_be_focused()
+        layout = self.loc(".terminal-layout-button")
+        layout.click()
+        self.press("ArrowDown")
+        expect(self.loc(".terminal-layout-option").first).to_be_focused()
+        self.press("Escape")
+        expect(layout).to_be_focused()
+        row.click(button="right")
+        close = self.loc("#btn-window-close")
+        close.click()
+        expect(self.loc("#ctx-menu")).to_be_hidden()
+        self.assertEqual(self.calls("Quit"), [])
+        close.click()
+        self.assertEqual(self.calls("Quit"), [[]])
+
+    def test_review_hover(self):
+        self.page.goto(URL + "?review")
+        child = self.loc(SECOND)
+        if not child.is_visible():
+            self.loc(".group-head").click()
+        # Expansion moves the child away from the pointer until both rows settle.
+        expect(self.loc(".review-connection")).to_have_attribute("data-visible", "true")
+        self.loc(".session-item").evaluate_all("""rows => Promise.all(rows.flatMap(row =>
+          row.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished)))""")
+        circuit = self.loc(".review-connection-circuit")
+        expect(circuit).to_have_css("opacity", "0")
+        expect(circuit).to_have_css("transition-property", "opacity")
+        expect(circuit).to_have_css("transition-duration", "0.15s")
+        expect(circuit).to_have_css("transition-timing-function", "ease")
+        child.hover()
+        expect(circuit).to_have_css("opacity", "0.92")
+        self.loc(FIRST).hover()
+        expect(circuit).to_have_css("opacity", "0")
+
+    def test_settings(self):
+        self.start()
+        self.page.set_viewport_size({"width": 800, "height": 560})
+        button = self.loc("#btn-settings")
+        button.click()
+        tabs = self.loc("#settings-nav").get_by_role("tab")
+        expect(tabs).to_have_count(5)
+        for name in ("appearance", "terminal", "notifications", "skills", "update"):
+            tab = self.loc("#settings-tab-" + name)
+            tab.click()
+            expect(tab).to_have_attribute("aria-selected", "true")
+            expect(tab).to_have_attribute("aria-controls", "settings-panel-" + name)
+            expect(self.loc("#settings-panel-" + name)).to_be_visible()
+            expect(self.loc("#settings-dialog").get_by_role("tabpanel")).to_have_count(1)
+        self.assertTrue(self.calls("GetNotificationConfig"))
+        self.assertTrue(self.calls("GetReviewSkillState"))
+        self.press("Escape")
+        expect(button).to_be_focused()
+        self.page.keyboard.down("Control")
+        self.page.keyboard.down(",")
+        self.page.keyboard.down(",")
+        self.page.keyboard.up(",")
+        self.page.keyboard.up("Control")
+        expect(self.loc("#settings-menu")).to_be_visible()
+        self.press("Escape")
+        expect(self.loc("#settings-menu")).to_be_hidden()
+
+    def test_archive_cancel_confirm_restore(self):
+        self.start()
+        row = self.loc(FIRST)
+        for confirm in (False, True):
+            row.click(button="right")
+            self.page.once("dialog", lambda dialog: dialog.accept() if confirm else dialog.dismiss())
+            self.loc("#ctx-menu").get_by_text("归档", exact=False).click()
+            if not confirm:
+                self.assertEqual(self.calls("DeleteSession"), [])
+                self.assertEqual(self.calls("TermKill"), [])
+                expect(row).to_be_visible()
+        expect(row).to_have_count(0)
+        self.assertEqual(self.calls("DeleteSession"), [["s1"]])
+        self.assertEqual(self.calls("TermKill"), [["s1"]])
+        self.loc("#btn-hidden").click()
+        expect(self.loc("#archive-search")).to_be_focused()
+        self.loc("#archive-dialog").get_by_role("button", name="恢复", exact=True).click()
+        expect(row).to_have_count(1)
+        self.assertEqual(self.calls("UnhideSession"), [["s1"]])
+        self.press("Escape")
+        expect(self.loc("#btn-hidden")).to_be_focused()
+
+    def test_open_during_archive_keeps_new_terminal(self):
+        self.start()
+        self.page.evaluate("""() => {
+          const archive = methods.DeleteSession;
+          methods.DeleteSession = id => new Promise(resolve => {
+            window.finishArchive = () => resolve(archive(id));
+          });
+        }""")
+        row = self.loc(SECOND)
+        row.click(button="right")
+        self.page.once("dialog", lambda dialog: dialog.accept())
+        self.loc("#ctx-menu").get_by_text("归档", exact=False).click()
+        row.click()
+        expect(self.loc("#btn-opened-only")).to_contain_text("2")
+        self.page.evaluate("finishArchive()")
+        expect(self.loc("#status-message")).to_contain_text("已归档")
+        self.assertEqual(self.calls("TermKill"), [])
+        expect(self.loc("#btn-opened-only")).to_contain_text("2")
+        expect(self.loc(".terminal-pane-session").first).to_have_value(self.page.evaluate("rows[1].id"))
+
+    def test_usage_event_updates_project(self):
+        self.start()
+        self.page.evaluate("""() => {
+          methods.GetUsageSummary = () => ({project_found: true, session_found: true,
+            project_total: {input_tokens: 300}, session_total: {input_tokens: 123}});
+          events['usage:changed']([{provider: 'claude', runtimeToken: 's1', sessionId: 's1'}]);
+        }""")
+        expect(self.loc(".group-usage")).to_be_visible()
+        expect(self.loc(".group-usage")).to_contain_text("300")
+
+    def test_restore_switch_and_drag_panes(self):
+        self.page.goto(URL + "?restore")
+        panes = self.loc(".terminal-pane-session")
+        # Providers restore independently. Pane placement follows launch order.
+        self.page.wait_for_function("calls.filter(c => c[0] === 'StartSession').length >= 4")
+        ids = [args[0] for args in self.calls("StartSession")]
+        self.assertCountEqual(ids, self.page.evaluate("rows.map(r => r.id)"))
+        for index, source in enumerate([0, 2, 1, 3]):
+            expect(panes.nth(index)).to_have_value(ids[source])
+        self.loc(".terminal-pane-provider").first.drag_to(self.loc(".terminal-pane-slot").nth(1))
+        expect(panes.nth(1)).to_have_value(ids[0])
+        expect(panes.nth(0)).to_have_value(ids[2])
+        self.press("Alt+x")
+        self.loc("#command-palette-input").fill("单屏")
+        self.press("Enter")
+        expect(self.loc(".terminal-pane-slot:visible")).to_have_count(1)
+        self.press("Alt+x")
+        self.loc("#command-palette-input").fill("四宫格")
+        self.press("Enter")
+        expect(self.loc(".terminal-pane-slot:visible")).to_have_count(4)
+        self.assertEqual(self.calls("TermKill"), [])
+
+    def test_diff_tree_resize_ignores_other_pointers_and_cancels_on_blur(self):
+        self.start()
+        self.loc("#btn-git-diff").click()
+        bar = self.loc(".gitdiff-resizer")
+        tree = self.loc(".gitdiff-sidebar")
+        initial = tree.bounding_box()["width"]
+        x = bar.bounding_box()["x"]
+        bar.dispatch_event("pointerdown", {"pointerId": 4, "button": 0, "clientX": x})
+        bar.dispatch_event("pointermove", {"pointerId": 4, "clientX": x + 50})
+        bar.dispatch_event("pointerup", {"pointerId": 7})
+        self.assertGreater(tree.bounding_box()["width"], initial)
+        self.page.evaluate("window.dispatchEvent(new Event('blur'))")
+        self.assertEqual(tree.bounding_box()["width"], initial)
+        self.assertFalse(any(args[0] == "gitdiff-tree-width" for args in self.calls("SetPreference")))
+        bar.hover()
+        self.page.mouse.down()
+        self.page.mouse.move(x + 70, 250, steps=4)
+        self.page.mouse.up()
+        width = tree.bounding_box()["width"]
+        self.assertGreater(width, initial)
+        self.assertIn(["gitdiff-tree-width", str(round(width))], self.calls("SetPreference"))
+
+    def test_diff_drag_cancel_draft_and_send(self):
+        self.start(SECOND)
+        self.loc("#btn-git-diff").click()
+        line = self.loc('.gitdiff-ln[data-line="2"][data-side=right]').first
+        end = self.loc('.gitdiff-ln[data-line="3"][data-side=right]').first
+        field = self.loc(".gitdiff-composer textarea")
+        line.dispatch_event("pointerdown", {"button": 0, "pointerId": 15})
+        line.dispatch_event("pointerup", {"pointerId": 16})
+        expect(field).to_have_count(0)
+        line.dispatch_event("pointercancel", {"pointerId": 15})
+        self.page.mouse.click(10, 5)
+        expect(field).to_have_count(0)
+        a, b = line.bounding_box(), end.bounding_box()
+        mouse = self.page.mouse
+        mouse.move(a["x"] + 40, a["y"] + 6)
+        mouse.down()
+        mouse.move(b["x"] + 40, b["y"] + 6, steps=5)
+        mouse.up()
+        expect(self.loc(".gitdiff-composer-head")).to_contain_text("L2–L3")
+        field.fill("保留这个范围")
+        self.page.once("dialog", lambda dialog: dialog.dismiss())
+        end.click(position={"x": 40, "y": 6})
+        expect(field).to_have_value("保留这个范围")
+        self.loc('.gitdiff-file-row[data-path="main.go"]').click()
+        expect(field).to_have_count(0)
+        self.loc('.gitdiff-file-row[data-path="app.go"]').click()
+        expect(field).to_have_value("保留这个范围")
+        self.press("Control+Enter")
+        send = self.loc(".gitdiff-sendbar .primary")
+        expect(send).to_be_visible()
+        for width in (1280, 1024, 800):
+            self.page.set_viewport_size({"width": width, "height": 560})
+            self.check_actions()
+        self.loc("#sidebar-divider").focus()
+        self.press("End")
+        self.check_actions()
+        send.click()
+        expect(self.loc("#gitdiff-view")).to_be_hidden()
+        self.assertIn("保留这个范围", self.calls("SaveGitDiffNote")[0][0]["body"])
+        self.assertEqual(self.calls("PrepareFileInstruction")[0][0]["target"], self.page.evaluate("rows[1].id"))
+        self.assertEqual(self.calls("SendFileInstruction"), [["delivery-1", False]])
+
+    def check_actions(self):
+        controls = self.loc(".gitdiff-tabbar button, .gitdiff-sendbar > :is(button, input, select)")
+        expect(controls).to_have_count(7)
+        for row in self.loc(".gitdiff-file-row").all():
+            expect(row).to_be_in_viewport(ratio=1)
+        clipped = controls.evaluate_all("""nodes => nodes.filter(node => {
+          const r = node.getBoundingClientRect();
+          return r.width <= 0 || r.height <= 0 || r.left < 0 || r.top < 0 ||
+            r.right > innerWidth || r.bottom > innerHeight ||
+            !node.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
+        }).map(node => node.className)""")
+        self.assertEqual(clipped, [])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

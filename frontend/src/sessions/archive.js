@@ -7,7 +7,7 @@ import {renderHiddenSessions} from './view.js';
 export function createSessionArchive({
   state, backend, hiddenPanel, hiddenCount, hiddenButton, archiveOverlay, archiveDialog,
   archiveSearch, archiveClose, documentRef, workspaceRoot, el, setStatus,
-  getFilterGeneration, getProviders, importedDirectories, prepareProviderRows,
+  getGeneration, getFilterGeneration, getProviders, importedDirectories, prepareProviderRows,
   withAntigravityAlias, historyResponse, matchesSearch, loadSessions,
 }) {
   const archiveByProvider = new Map();
@@ -65,6 +65,15 @@ export function createSessionArchive({
     if (hiddenOpen) renderArchive();
   }
 
+  async function refreshAfterChange(action, session) {
+    const lifecycle = getGeneration();
+    const refreshed = await loadSessions();
+    if (refreshed === null || lifecycle !== getGeneration()) return;
+    if (hiddenOpen) archiveSearch?.focus?.();
+    if (refreshed) setStatus(action + ': ' + session.name, 'ok');
+    else setStatus(action + '，但会话列表刷新失败: ' + session.name, 'warn');
+  }
+
   function renderArchive() {
     const query = String(archiveSearch?.value || '').trim().toLocaleLowerCase();
     renderHiddenSessions({
@@ -73,15 +82,14 @@ export function createSessionArchive({
       emptyMessage: query ? '没有匹配的归档会话' : '（无归档会话）',
       el,
       onRestore: async (session) => {
+        const lifecycle = getGeneration();
         try {
           await backend.UnhideSession(session.id);
         } catch (error) {
-          setStatus('恢复失败: ' + error, 'warn');
+          if (lifecycle === getGeneration()) setStatus('恢复失败: ' + error, 'warn');
           return;
         }
-        if ((await loadSessions()) === null) return;
-        archiveSearch?.focus?.();
-        setStatus('已恢复显示: ' + session.name, 'ok');
+        if (lifecycle === getGeneration()) await refreshAfterChange('已恢复显示', session);
       },
     });
   }
@@ -131,6 +139,6 @@ export function createSessionArchive({
   hiddenButton.addEventListener('click', () => setArchiveOpen(!hiddenOpen));
   archiveClose?.addEventListener('click', () => setArchiveOpen(false));
   archiveSearch?.addEventListener('input', renderArchive);
-  return {beginRequest, isCurrent, invalidateRequests, replaceRows, removeSession,
+  return {refreshAfterChange, beginRequest, isCurrent, invalidateRequests, replaceRows, removeSession,
     refreshHidden, syncArchiveView, open: (options) => setArchiveOpen(true, options), start, closeView, stop};
 }

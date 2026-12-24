@@ -107,6 +107,15 @@ test('path menu ignores scroll from other panes, closes on own host or document 
   menu.show(sessionA, { button: 0, clientX: 40, clientY: 50 }, 'src/main.go');
   assert.equal(documentRef.body.children.length, 1);
 
+  const buttons = documentRef.body.children[0].children.slice(1);
+  assert.equal(documentRef.activeElement, buttons[0]);
+  for (const [key, index] of [['ArrowUp', 2], ['ArrowDown', 0], ['End', 2], ['Home', 0], ['ArrowDown', 1]]) {
+    let consumed = false;
+    for (const fn of docListeners.get('keydown')) fn({key, preventDefault() { consumed = true; }});
+    assert.equal(consumed, true, key);
+    assert.equal(documentRef.activeElement, buttons[index], key);
+  }
+
   // Scroll inside another pane must NOT dismiss path menu.
   for (const fn of docListeners.get('scroll') || []) fn({ target: hostB });
   assert.equal(documentRef.body.children.length, 1);

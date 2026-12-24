@@ -4,16 +4,6 @@ import assert from 'node:assert/strict';
 import { createAppState } from '../src/state/app-state.js';
 import { createUsageController } from '../src/usage/controller.js';
 
-function deferred() {
-  let resolve;
-  let reject;
-  const promise = new Promise((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
 function makeFixture(responses = [], options = {}) {
   const state = createAppState();
   const calls = [];
@@ -111,7 +101,7 @@ test('Codex use never queries Claude statistics or overwrites project totals', a
 });
 
 test('real session activation sends its real ID and project directory', async () => {
-  const response = deferred();
+  const response = Promise.withResolvers();
   const fixture = makeFixture([response]);
   realTerminal(fixture.state, 'real-1', 'C:/work');
   fixture.controller.start();
@@ -138,8 +128,8 @@ test('unpaired new token waits without sending an empty session ID', async () =>
 });
 
 test('switching A to B prevents an older response from overwriting B', async () => {
-  const first = deferred();
-  const second = deferred();
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
   const fixture = makeFixture([first, second]);
   realTerminal(fixture.state, 'A', 'dir-a');
   realTerminal(fixture.state, 'B', 'dir-b');
@@ -157,8 +147,8 @@ test('switching A to B prevents an older response from overwriting B', async () 
 });
 
 test('a newer request in the same scope wins over an older response', async () => {
-  const first = deferred();
-  const second = deferred();
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
   const fixture = makeFixture([first, second]);
   realTerminal(fixture.state, 'A', 'dir-a');
   fixture.controller.start();
@@ -173,7 +163,7 @@ test('a newer request in the same scope wins over an older response', async () =
 });
 
 test('stop prevents a late response from writing state', async () => {
-  const response = deferred();
+  const response = Promise.withResolvers();
   const fixture = makeFixture([response]);
   realTerminal(fixture.state, 'A', 'dir-a');
   fixture.controller.start();
@@ -186,8 +176,8 @@ test('stop prevents a late response from writing state', async () => {
 });
 
 test('failure preserves the same scope value and marks it stale', async () => {
-  const first = deferred();
-  const second = deferred();
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
   const fixture = makeFixture([first, second]);
   realTerminal(fixture.state, 'A', 'dir-a');
   fixture.controller.start();
@@ -212,27 +202,31 @@ test('start and stop are idempotent with one independent five-second timer', () 
   assert.equal(fixture.cleared.length, 1);
 });
 
-test('pairing a new token changes the request identity to the real session', async () => {
-  const paired = deferred();
-  const fixture = makeFixture([paired]);
-  realTerminal(fixture.state, 'new-1', 'dir-a');
-  fixture.state.pendingNew.push({ token: 'new-1', dir: 'dir-a' });
-  fixture.controller.start();
-  fixture.controller.onActivate('new-1');
-  assert.deepEqual(fixture.calls, []);
-  fixture.state.newToReal.set('new-1', 'real-1');
-  fixture.state.realToNew.set('real-1', 'new-1');
-  fixture.state.sessionDirs.set('real-1', 'dir-a');
-  fixture.controller.refreshActive();
-  assert.deepEqual(fixture.calls, [
-    { sessionID: 'real-1', projectDir: 'dir-a' },
-  ]);
-
-  paired.resolve({ project_total: { input_tokens: 2 } });
-  await settle();
-  assert.equal(fixture.state.usageByToken.get('new-1').identity.sessionID, 'real-1');
-  assert.equal(fixture.state.usageByToken.get('new-1').summary.project_total.input_tokens, 2);
-});
+for (const active of [true, false]) {
+  test('pairing refreshes the ' + (active ? 'active' : 'visible') + ' token with its real identity', async () => {
+    const paired = Promise.withResolvers();
+    const f = makeFixture([paired], active ? {} : {getVisibleAssignments: () => [{token: 'new-1'}]});
+    realTerminal(f.state, 'new-1', 'dir-a');
+    f.state.pendingNew.push({token: 'new-1', dir: 'dir-a'});
+    f.controller.start();
+    if (active) f.controller.onActivate('new-1');
+    else f.controller.refreshVisible();
+    assert.deepEqual(f.calls, []);
+    f.state.newToReal.set('new-1', 'real-1');
+    f.state.realToNew.set('real-1', 'new-1');
+    f.state.sessionDirs.set('real-1', 'dir-a');
+    if (active) f.controller.refreshActive();
+    else f.controller.refreshToken('new-1', {force: true});
+    assert.deepEqual(f.calls, [{sessionID: 'real-1', projectDir: 'dir-a'}]);
+    paired.resolve(active ? {project_total: {input_tokens: 2}}
+      : {project_found: true, session_found: true, session_total: {output_tokens: 2}});
+    await settle();
+    const {identity, summary} = f.state.usageByToken.get('new-1');
+    assert.equal(identity.sessionID, 'real-1');
+    assert.equal(active ? summary.project_total.input_tokens : summary.session_total.output_tokens, 2);
+    f.controller.stop();
+  });
+}
 
 test('no active token or directory becomes unavailable without a backend call', async () => {
   const fixture = makeFixture();
@@ -243,8 +237,8 @@ test('no active token or directory becomes unavailable without a backend call', 
 });
 
 test('prefetches one representative per project and populates the project cache', async () => {
-  const first = deferred();
-  const second = deferred();
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
   const fixture = makeFixture([first, second]);
   fixture.controller.start();
   const pending = fixture.controller.prefetchProjects([
@@ -264,8 +258,8 @@ test('prefetches one representative per project and populates the project cache'
 });
 
 test('active refresh wins over an older prefetch for the same project', async () => {
-  const prefetch = deferred();
-  const active = deferred();
+  const prefetch = Promise.withResolvers();
+  const active = Promise.withResolvers();
   const fixture = makeFixture([prefetch, active]);
   realTerminal(fixture.state, 'active', 'dir-a');
   fixture.controller.start();
@@ -281,7 +275,7 @@ test('active refresh wins over an older prefetch for the same project', async ()
 });
 
 test('usage render observes the project cache from the same successful response', async () => {
-  const response = deferred();
+  const response = Promise.withResolvers();
   const renderedProjectTotals = [];
   const fixture = makeFixture([response], {
     render: (state) => renderedProjectTotals.push(
@@ -297,8 +291,25 @@ test('usage render observes the project cache from the same successful response'
   assert.equal(renderedProjectTotals.at(-1), 12);
 });
 
-test('prefetch failure keeps the existing project cache and stop blocks late writes', async () => {
-  const failed = deferred();
+test('rejected project prefetch preserves cache and allows retry', async () => {
+  const failed = Promise.withResolvers();
+  const f = makeFixture([failed, {project_found: true, project_total: {input_tokens: 9}}]);
+  const rows = [{id: 'a-1', dir: 'dir-a'}];
+  const cached = {project_found: true, project_total: {input_tokens: 8}};
+  f.state.usageByProject.set('dir-a', cached);
+  f.controller.start();
+  const first = f.controller.prefetchProjects(rows);
+  failed.reject(new Error('offline'));
+  assert.deepEqual(await first, [null]);
+  assert.equal(f.state.usageByProject.get('dir-a'), cached);
+  await f.controller.prefetchProjects(rows);
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.state.usageByProject.get('dir-a').project_total.input_tokens, 9);
+  f.controller.stop();
+});
+
+test('stop blocks a late successful prefetch from replacing the project cache', async () => {
+  const failed = Promise.withResolvers();
   const fixture = makeFixture([failed]);
   fixture.state.usageByProject.set('dir-a', { project_found: true, project_total: { input_tokens: 8 } });
   fixture.controller.start();
@@ -310,8 +321,8 @@ test('prefetch failure keeps the existing project cache and stop blocks late wri
 });
 
 test('refreshVisible requests each assigned real session independently', async () => {
-  const first = deferred();
-  const second = deferred();
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
   const fixture = makeFixture([first, second], {
     getVisibleAssignments: () => [{ token: 'A' }, { token: 'B' }],
   });
@@ -332,7 +343,7 @@ test('refreshVisible requests each assigned real session independently', async (
 });
 
 test('refreshVisible deduplicates an in-flight request for the same token', () => {
-  const response = deferred();
+  const response = Promise.withResolvers();
   const fixture = makeFixture([response], {
     getVisibleAssignments: () => [{ token: 'A' }],
   });
@@ -346,8 +357,8 @@ test('refreshVisible deduplicates an in-flight request for the same token', () =
 });
 
 test('cached usage becomes stale before its refresh request completes', async () => {
-  const first = deferred();
-  const second = deferred();
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
   let now = 1_000;
   const fixture = makeFixture([first, second], { nowFn: () => now });
   realTerminal(fixture.state, 'A', 'dir-a');
@@ -367,8 +378,8 @@ test('cached usage becomes stale before its refresh request completes', async ()
 });
 
 test('an in-flight refresh still marks cached usage stale after the threshold', async () => {
-  const first = deferred();
-  const second = deferred();
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
   let now = 1_000;
   const fixture = makeFixture([first, second], {
     getVisibleAssignments: () => [{ token: 'A' }],
@@ -407,8 +418,8 @@ test('refreshVisible waits for an unpaired new token without calling the backend
 });
 
 test('per-token failures do not mark another visible session stale', async () => {
-  const first = deferred();
-  const second = deferred();
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
   const fixture = makeFixture([first, second], {
     getVisibleAssignments: () => [{ token: 'A' }, { token: 'B' }],
   });
@@ -428,8 +439,8 @@ test('per-token failures do not mark another visible session stale', async () =>
 });
 
 test('a successful older project request is retained when a newer one fails', async () => {
-  const first = deferred();
-  const second = deferred();
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
   const fixture = makeFixture([first, second], {
     getVisibleAssignments: () => [{ token: 'A' }, { token: 'B' }],
   });
@@ -446,29 +457,8 @@ test('a successful older project request is retained when a newer one fails', as
   assert.equal(fixture.state.usageByProject.get('dir-a').project_total.input_tokens, 10);
 });
 
-test('pairing refreshes a waiting token with the real session identity', async () => {
-  const paired = deferred();
-  const fixture = makeFixture([paired], {
-    getVisibleAssignments: () => [{ token: 'new-1' }],
-  });
-  realTerminal(fixture.state, 'new-1', 'dir-a');
-  fixture.state.pendingNew.push({ token: 'new-1', dir: 'dir-a' });
-  fixture.controller.start();
-  fixture.controller.refreshVisible();
-
-  fixture.state.newToReal.set('new-1', 'real-1');
-  fixture.state.realToNew.set('real-1', 'new-1');
-  fixture.state.sessionDirs.set('real-1', 'dir-a');
-  fixture.controller.refreshToken('new-1', { force: true });
-  assert.deepEqual(fixture.calls, [{ sessionID: 'real-1', projectDir: 'dir-a' }]);
-  paired.resolve({ project_found: true, session_found: true, session_total: { output_tokens: 2 } });
-  await settle();
-  assert.equal(fixture.state.usageByToken.get('new-1').identity.sessionID, 'real-1');
-  assert.equal(fixture.state.usageByToken.get('new-1').summary.session_total.output_tokens, 2);
-});
-
 test('removeToken invalidates its cache and late response', async () => {
-  const response = deferred();
+  const response = Promise.withResolvers();
   const fixture = makeFixture([response], {
     getVisibleAssignments: () => [{ token: 'A' }],
   });
@@ -480,15 +470,6 @@ test('removeToken invalidates its cache and late response', async () => {
   await settle();
 
   assert.equal(fixture.state.usageByToken.has('A'), false);
-});
-
-test('state usage containers are independent', () => {
-  const first = createAppState();
-  const second = createAppState();
-  first.usageByProject.set('dir', { project_total: { input_tokens: 1 } });
-  first.usageByToken.set('token', { summary: { project_total: { input_tokens: 1 } } });
-  assert.equal(second.usageByProject.size, 0);
-  assert.equal(second.usageByToken.size, 0);
 });
 
 test('custom project usage controls prefetch, summary caching and provider-wide events while explicit false wins', async () => {
@@ -524,7 +505,7 @@ test('five-second polling skips Codex push usage and retains non-push polling an
 });
 
 test('targeted usage events refresh only visible provider and runtime or canonical owners', async () => {
-  const response = deferred();const f = makeFixture([response], {getVisibleAssignments: () => ['new-codex-one']});
+  const response = Promise.withResolvers();const f = makeFixture([response], {getVisibleAssignments: () => ['new-codex-one']});
   codexTerminal(f.state, 'new-codex-one', 'codex:one');codexTerminal(f.state, 'new-codex-hidden', 'codex:hidden');
   f.controller.start();
   await f.controller.observeUsageChanged([{provider: 'claude', runtimeToken: 'new-codex-one'},
@@ -549,7 +530,7 @@ test('targeted usage events refresh only visible provider and runtime or canonic
 });
 
 test('in-flight usage events coalesce into one latest read and suppress superseded responses', async () => {
-  const old = deferred(), latest = deferred();
+  const old = Promise.withResolvers(), latest = Promise.withResolvers();
   const f = makeFixture([old, latest], {getVisibleAssignments: () => ['new-codex-one']});
   codexTerminal(f.state, 'new-codex-one', 'codex:one');f.controller.start();
   const original = f.controller.refreshVisible();
@@ -564,7 +545,7 @@ test('in-flight usage events coalesce into one latest read and suppress supersed
 });
 
 test('Codex canonical identity changes reject old events and late data while retaining the runtime query ID', async () => {
-  const old = deferred(), latest = deferred();
+  const old = Promise.withResolvers(), latest = Promise.withResolvers();
   const f = makeFixture([old, latest], {getVisibleAssignments: () => ['new-codex-one']});
   codexTerminal(f.state, 'new-codex-one', 'codex:old');f.controller.start();const original = f.controller.refreshVisible();
   f.state.runningAgents.set('new-codex-one', {provider: 'codex', runtimeToken: 'new-codex-one', sessionId: 'codex:old'});
@@ -579,7 +560,7 @@ test('Codex canonical identity changes reject old events and late data while ret
 });
 
 test('unconfirmed Codex observation switches invalidate old reads without changing the runtime query', async () => {
-  const old = deferred(), latest = deferred();
+  const old = Promise.withResolvers(), latest = Promise.withResolvers();
   const f = makeFixture([old, latest], {getVisibleAssignments: () => ['new-codex-one']});
   codexTerminal(f.state, 'new-codex-one');
   f.state.pendingNew.push({token: 'new-codex-one', provider: 'codex', dir: 'dir-codex', identityKnown: true});
@@ -596,7 +577,7 @@ test('unconfirmed Codex observation switches invalidate old reads without changi
 });
 
 test('queued usage events wait for visibility and disappear on stop or token removal', async () => {
-  const old = deferred();let visible = ['new-codex-one'];
+  const old = Promise.withResolvers();let visible = ['new-codex-one'];
   const f = makeFixture([{session_total: {input_tokens: 0}}, old], {getVisibleAssignments: () => visible, nowFn: () => 0});
   codexTerminal(f.state, 'new-codex-one', 'codex:one');f.controller.start();await f.controller.refreshVisible();
   const original = f.controller.refreshVisible();
@@ -612,7 +593,7 @@ test('queued usage events wait for visibility and disappear on stop or token rem
 });
 
 test('old usage event requests cannot schedule reads or overwrite data after restart', async () => {
-  const old = deferred(), latest = deferred();
+  const old = Promise.withResolvers(), latest = Promise.withResolvers();
   const f = makeFixture([old, latest], {getVisibleAssignments: () => ['new-codex-one']});
   codexTerminal(f.state, 'new-codex-one', 'codex:one');f.controller.start();
   const event = [{provider: 'codex', runtimeToken: 'new-codex-one'}];

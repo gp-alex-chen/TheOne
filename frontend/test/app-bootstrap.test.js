@@ -1,3 +1,6 @@
+import { setImmediate as settleAsync } from 'node:timers/promises';
+import { installDocumentEvents, installListeners } from './fixtures/events.js';
+import { FakeNode } from './fixtures/dom.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createAgentController} from '../src/agents/controller.js';
@@ -19,44 +22,6 @@ const REQUIRED_IDS = [
   'window-controls', 'btn-window-minimize', 'btn-window-maximize', 'btn-window-close',
   'session-search', 'btn-opened-only', 'archive-overlay', 'archive-dialog', 'archive-search', 'btn-close-archive',
 ];
-
-class FakeNode {
-  constructor(id = '') {
-    this.id = id;
-    this.children = [];
-    this.parentNode = null;
-    this.dataset = {};
-    this.listeners = new Map();
-    this.style = {};
-    this.classList = {
-      values: new Set(),
-      add: (...names) => names.forEach((name) => this.classList.values.add(name)),
-      remove: (...names) => names.forEach((name) => this.classList.values.delete(name)),
-      toggle: (name, force) => {
-        const next = force === undefined ? !this.classList.values.has(name) : force;
-        if (next) this.classList.values.add(name);
-        else this.classList.values.delete(name);
-        return next;
-      },
-      forEach: (callback) => this.classList.values.forEach(callback),
-    };
-    this.className = '';
-    this.textContent = '';
-    this.innerHTML = '';
-    this.hidden = false;
-    this.attributes = new Map();
-  }
-  append(...children) { children.forEach((child) => this.appendChild(child)); }
-  appendChild(child) { child.parentNode = this; this.children.push(child); return child; }
-  replaceChildren(...children) { this.children = children; children.forEach((child) => { child.parentNode = this; }); }
-  addEventListener(name, callback) { this.listeners.set(name, callback); }
-  removeEventListener(name, callback) {
-    if (this.listeners.get(name) === callback) this.listeners.delete(name);
-  }
-  setAttribute(name, value) { this.attributes.set(name, String(value)); }
-  getAttribute(name) { return this.attributes.get(name); }
-  focus() {}
-}
 
 function makeDocument(missing, extraIds = []) {
   const elements = new Map([...REQUIRED_IDS, ...extraIds]
@@ -90,12 +55,6 @@ function makeFixture(options = {}) {
       return animationFrames.length;
     },
   };
-  if (options.storageError) {
-    Object.defineProperty(windowRef, 'localStorage', {
-      get() { throw new Error('storage unavailable'); },
-    });
-  }
-
   const runtimeListeners = new Map();
   const eventsOff = [];
   const runtime = {
@@ -257,7 +216,6 @@ test('bootstrap passes project APIs and the top project add button to the sessio
   const sessionDeps = fixture.calls.factories.session;
 
   assert.ok(fixture.elements.get('project-bar'));
-  assert.equal(fixture.calls.factories.session.projectRoot, undefined);
   assert.equal(sessionDeps.addProjectButton, fixture.elements.get('btn-add-project'));
   for (const name of [
     'ListProjects', 'ChooseProjectDir', 'AddProject', 'DeleteProject', 'AdoptSession', 'OpenFolder',
@@ -452,10 +410,21 @@ test('status messages are inserted as text, not HTML', async () => {
   assert.match(status.textContent, /初始化失败/);
 });
 
-test('storage access errors do not prevent settings construction', async () => {
-  const fixture = makeFixture({ storageError: true });
-  await assert.doesNotReject(fixture.app.start());
-  assert.equal(fixture.calls.initializes.settings, 1);
+test('unreadable preferences allow startup without writing defaults over the user file', async () => {
+  const writes = [];
+  let reads = 0;
+  const f = makeFixture({
+    LoadPreferences: async () => { reads++; throw new Error('unreadable'); },
+    SetPreference: (...args) => writes.push(args),
+  });
+  await f.app.start();
+  assert.equal(reads, 1);
+  assert.equal(f.calls.initializes.settings, 1);
+  assert.equal(f.calls.initializes.session, 1);
+  f.calls.factories.settings.storage.setItem('ui-theme', 'dark');
+  await f.calls.factories.settings.storage.flush();
+  assert.deepEqual(writes, []);
+  f.app.stop();
 });
 
 test('loads JSON settings before restoring layout, themes and sessions', async () => {
@@ -767,11 +736,11 @@ test('AG usage delivered before status is read after confirmation and cleared on
     assert.deepEqual(reads, []);
     const update = f.runtimeListeners.get('agents:update');
     update([{...event, identityConfirmed: true}]);
-    await new Promise(resolve => setImmediate(resolve));
+    await settleAsync();
     assert.deepEqual(reads, [sessionId]);
     assert.equal(state.usageByToken.get(runtimeToken).summary.session_total.input_tokens, 50);
     update([{...event, identityConfirmed: false}]);
-    await new Promise(resolve => setImmediate(resolve));
+    await settleAsync();
     assert.equal(state.usageByToken.get(runtimeToken).summary, null);
     assert.equal(state.newToReal.has(runtimeToken), false);
   } finally {
@@ -830,16 +799,8 @@ test('a retired startup rejection does not report errors in the restarted worksp
 });
 
 test('workspace global shortcuts toggle sidebar, focus search, switch panes, open settings, and zoom terminal font', async () => {
-  const docListeners = new Map();
   const f = makeFixture();
-  f.documentRef.addEventListener = (name, fn) => {
-    if (!docListeners.has(name)) docListeners.set(name, new Set());
-    docListeners.get(name).add(fn);
-  };
-  f.documentRef.removeEventListener = (name, fn) => {
-    docListeners.get(name)?.delete(fn);
-    if (docListeners.get(name)?.size === 0) docListeners.delete(name);
-  };
+  const docListeners = installListeners(f.documentRef);
   let searchFocused = 0, settingsToggled = 0, sidebarToggled = 0, sidebarExpanded = 0;
   const focusedPanes = [];
   const appliedFontSizes = [];
@@ -860,11 +821,13 @@ test('workspace global shortcuts toggle sidebar, focus search, switch panes, ope
   };
 
   assert.equal(dispatchKey('B', { ctrlKey: true, shiftKey: true }).prevented, true);
+  assert.equal(dispatchKey('B', { ctrlKey: true, shiftKey: true, repeat: true }).prevented, true);
   assert.equal(sidebarToggled, 1);
   assert.equal(dispatchKey('K', { ctrlKey: true, shiftKey: true }).prevented, true);
   assert.equal(sidebarExpanded, 1);
   assert.equal(searchFocused, 1);
   assert.equal(dispatchKey(',', { ctrlKey: true }).prevented, true);
+  assert.equal(dispatchKey(',', { ctrlKey: true, repeat: true }).prevented, true);
   assert.equal(settingsToggled, 1);
   assert.equal(dispatchKey('2', { altKey: true }).prevented, true);
   assert.deepEqual(focusedPanes, ['pane-1']);
@@ -883,16 +846,8 @@ test('workspace global shortcuts toggle sidebar, focus search, switch panes, ope
 });
 
 test('bootstrap wires terminal onShortcut, dismisses transient menus when modals open, and blocks toast switching during inert modals', async () => {
-  const docListeners = new Map();
   const f = makeFixture();
-  f.documentRef.addEventListener = (name, fn) => {
-    if (!docListeners.has(name)) docListeners.set(name, new Set());
-    docListeners.get(name).add(fn);
-  };
-  f.documentRef.removeEventListener = (name, fn) => {
-    docListeners.get(name)?.delete(fn);
-    if (docListeners.get(name)?.size === 0) docListeners.delete(name);
-  };
+  installListeners(f.documentRef);
   const dismissed = [];
   const focusedPanes = [];
   const shownSessions = [];
@@ -959,16 +914,8 @@ test('bootstrap forwards term:exit detail payload and wires terminal onReopen to
 });
 
 test('bootstrap wires Alt+X and Ctrl+Shift+P to command palette, intercepts xterm, and respects inert modals', async () => {
-  const docListeners = new Map();
   const f = makeFixture();
-  f.documentRef.addEventListener = (name, fn) => {
-    if (!docListeners.has(name)) docListeners.set(name, new Set());
-    docListeners.get(name).add(fn);
-  };
-  f.documentRef.removeEventListener = (name, fn) => {
-    docListeners.get(name)?.delete(fn);
-    if (docListeners.get(name)?.size === 0) docListeners.delete(name);
-  };
+  const docListeners = installListeners(f.documentRef);
   const dismissed = [];
   f.app.controllers.session.dismissTransientMenus = () => dismissed.push('session');
   await f.app.start();
@@ -1353,15 +1300,7 @@ test('bootstrap wires lockFile and onDismiss when review feedback hands off to A
   const openedPresets = [];
   f.app.controllers.fileInstruction.open = async (session, preset) => { openedPresets.push({ session, preset }); };
   await f.app.controllers.reviewFeedback.open({ reviewId: 'rev-ag' });
-  const findById = (node, id) => {
-    if (node.id === id) return node;
-    for (const child of node.children || []) {
-      const hit = findById(child, id);
-      if (hit) return hit;
-    }
-    return null;
-  };
-  await findById(f.documentRef.body, 'review-feedback-send').listeners.get('click')();
+  await f.documentRef.body.querySelector('#review-feedback-send').listeners.get('click')();
   assert.equal(openedPresets.length, 1);
   assert.equal(openedPresets[0].session.id, 'antigravity:parent');
   assert.equal(openedPresets[0].preset.lockFile, true);
@@ -1393,15 +1332,7 @@ test('bootstrap refreshes feedback parent status banner after runningAgents upda
   f.app.state.sessionProviders.set('codex:parent', 'codex');
   f.app.state.terminals.set('codex:parent', { exited: false });
   await f.app.controllers.reviewFeedback.open({ reviewId: 'rev-live' });
-  const findById = (node, id) => {
-    if (node.id === id) return node;
-    for (const child of node.children || []) {
-      const hit = findById(child, id);
-      if (hit) return hit;
-    }
-    return null;
-  };
-  const banner = findById(f.documentRef.body, 'review-parent-status');
+  const banner = f.documentRef.body.querySelector('#review-parent-status');
   const pushAgents = async (agentState, status = 'idle') => {
     f.runtimeListeners.get('agents:update')([{
       sessionId: 'codex:parent',
@@ -1629,32 +1560,31 @@ test('review:draft retains pending draft across early toast click and timeout, a
   assert.equal(opened.length, 5);
 });
 
-test('review:draft exit and dispose cleanup matches runtimeToken exclusively across cross-switched terminals and falls back to parentId when missing', async () => {
+async function reviewDraftFixture() {
   const f = makeFixture();
   await f.app.start();
   const opened = [];
-  const overlay = f.documentRef.createElement('div');
-  const dialog = f.documentRef.createElement('section');
-  const blockingModal = attachModalBehavior({
-    overlay,
-    dialog,
-    documentRef: f.documentRef,
-    workspaceRoot: f.elements.get('app'),
-    onRequestClose: () => blockingModal.close(),
-  });
-  const reviewModal = attachModalBehavior({
-    overlay: f.documentRef.createElement('div'),
-    dialog: f.documentRef.createElement('section'),
-    documentRef: f.documentRef,
-    workspaceRoot: f.elements.get('app'),
-    onRequestClose: () => reviewModal.close(),
-  });
+  function makeModal() {
+    const modal = attachModalBehavior({
+      overlay: f.documentRef.createElement('div'),
+      dialog: f.documentRef.createElement('section'),
+      documentRef: f.documentRef,
+      workspaceRoot: f.elements.get('app'),
+      onRequestClose: () => modal.close(),
+    });
+    return modal;
+  }
+  const blockingModal = makeModal(), reviewModal = makeModal();
   f.app.controllers.review.open = (session, options) => {
-    opened.push({ session, options });
+    opened.push({session, options});
     reviewModal.open();
   };
   f.app.controllers.review.isOpen = () => reviewModal.isOpen();
-  const emit = f.runtimeListeners.get('review:draft');
+  return {f, opened, blockingModal, reviewModal, emit: f.runtimeListeners.get('review:draft')};
+}
+
+test('review:draft exit and dispose cleanup matches runtimeToken exclusively across cross-switched terminals and falls back to parentId when missing', async () => {
+  const {f, opened, blockingModal, reviewModal, emit} = await reviewDraftFixture();
 
   // Scenario 1: Terminal A switched to session B; Terminal C switched to session A.
   // Exiting terminal A must remove ONLY B's draft and preserve A's draft from terminal C.
@@ -1699,35 +1629,11 @@ test('review:draft exit and dispose cleanup matches runtimeToken exclusively acr
 });
 
 test('review:draft queue preserves existing 16 drafts when full, warns on overflow, and accepts new drafts after draining', async () => {
-  const f = makeFixture();
-  await f.app.start();
-  const opened = [];
+  const {f, opened, blockingModal, reviewModal, emit} = await reviewDraftFixture();
   const toasts = [];
-  const overlay = f.documentRef.createElement('div');
-  const dialog = f.documentRef.createElement('section');
-  const blockingModal = attachModalBehavior({
-    overlay,
-    dialog,
-    documentRef: f.documentRef,
-    workspaceRoot: f.elements.get('app'),
-    onRequestClose: () => blockingModal.close(),
-  });
-  const reviewModal = attachModalBehavior({
-    overlay: f.documentRef.createElement('div'),
-    dialog: f.documentRef.createElement('section'),
-    documentRef: f.documentRef,
-    workspaceRoot: f.elements.get('app'),
-    onRequestClose: () => reviewModal.close(),
-  });
-  f.app.controllers.review.open = (session, options) => {
-    opened.push({ session, options });
-    reviewModal.open();
-  };
-  f.app.controllers.review.isOpen = () => reviewModal.isOpen();
   f.app.controllers.agent.showToast = (message, options) => {
     toasts.push({ message, options });
   };
-  const emit = f.runtimeListeners.get('review:draft');
 
   blockingModal.open();
   for (let i = 1; i <= 16; i++) {
@@ -1787,9 +1693,6 @@ test('shortcuts triggered while holding a left-click to dismiss context menu do 
   const killCalls = [];
   const settingsToggles = [];
   let dismissCalls = 0;
-  const docCapture = new Map();
-  const docBubble = new Map();
-  const winListeners = new Map();
 
   const f = makeFixture({
     Quit: () => { quitCalls.push(true); },
@@ -1828,20 +1731,8 @@ test('shortcuts triggered while holding a left-click to dismiss context menu do 
       }),
     },
   });
-  f.documentRef.addEventListener = (name, fn, capture = false) => {
-    const map = capture ? docCapture : docBubble;
-    if (!map.has(name)) map.set(name, new Set());
-    map.get(name).add(fn);
-  };
-  f.documentRef.removeEventListener = (name, fn, capture = false) => {
-    const map = capture ? docCapture : docBubble;
-    map.get(name)?.delete(fn);
-  };
-  f.windowRef.addEventListener = (name, fn) => {
-    if (!winListeners.has(name)) winListeners.set(name, new Set());
-    winListeners.get(name).add(fn);
-  };
-  f.windowRef.removeEventListener = (name, fn) => { winListeners.get(name)?.delete(fn); };
+  const {docBubble, dispatch} = installDocumentEvents(f.documentRef);
+  installListeners(f.windowRef);
   f.windowRef.innerWidth = 1200;
   f.windowRef.innerHeight = 800;
   f.app.controllers.terminal.beginLaunch = (token, name, meta = {}) => ({ token, labelText: name, exited: false, ...meta });
@@ -1862,49 +1753,8 @@ test('shortcuts triggered while holding a left-click to dismiss context menu do 
     get() { return ''; },
     set() { listRoot.children = []; },
   });
-  const containsOf = (node, target) => Boolean(target && (node === target || (node.children || []).some((c) => containsOf(c, target))));
-  const origCreate = f.documentRef.createElement;
-  f.documentRef.createElement = (tag) => {
-    const node = origCreate(tag);
-    node.contains = (target) => containsOf(node, target);
-    node.classList.contains = (name) => node.classList.values.has(name);
-    node.querySelectorAll = () => [];
-    node.querySelector = () => null;
-    return node;
-  };
-  for (const el of f.elements.values()) {
-    el.contains = (target) => containsOf(el, target);
-    el.classList.contains = (name) => el.classList.values.has(name);
-  }
   const ctxMenu = f.documentRef.body.children.find((n) => n.id === 'ctx-menu');
   assert.ok(ctxMenu, 'expected real #ctx-menu');
-  ctxMenu.contains = (target) => containsOf(ctxMenu, target);
-
-  function dispatch(target, type, extra = {}) {
-    const event = {
-      type,
-      target,
-      currentTarget: target,
-      bubbles: true,
-      defaultPrevented: false,
-      propagationStopped: false,
-      immediateStopped: false,
-      preventDefault() { this.defaultPrevented = true; },
-      stopPropagation() { this.propagationStopped = true; },
-      stopImmediatePropagation() {
-        this.immediateStopped = true;
-        this.propagationStopped = true;
-      },
-      ...extra,
-    };
-    for (const fn of [...(docCapture.get(type) || [])]) {
-      fn(event);
-      if (event.immediateStopped) return event;
-    }
-    if (event.propagationStopped) return event;
-    target.listeners?.get(type)?.(event);
-    return event;
-  }
 
   t.after(() => f.app.stop());
   await f.app.start();
@@ -1975,5 +1825,62 @@ test('shortcuts triggered while holding a left-click to dismiss context menu do 
   dispatch(winClose, 'click', { button: 0, pointerId: 1 });
   assert.equal(quitCalls.length, 2);
 
+  f.app.stop();
+});
+
+test('review creation opens the returned runtime and native deletion forgets its child before reload', async () => {
+  const record = {id: 'review-1', parentId: 'p', dir: 'work', provider: 'claude', runtimeToken: 'new-review'};
+  const actions = [];
+  const f = makeFixture({backendOverrides: {
+    ListReviewModels: async () => [],
+    LoadReviewState: async () => ({rules: [], sessions: []}),
+    StartReviewSession: async request => { actions.push(['start', request.parentId, request.requirement]); return record; },
+    GetReviewDeleteInfo: async () => ({id: 'child-1', supported: true, exists: true, dir: 'work'}),
+    DeleteNativeReview: async id => { actions.push(['delete', id]); return {stage: 'deleted'}; },
+  }});
+  await f.app.start();
+  f.app.state.agentProviders.set('claude', {id: 'claude', name: 'Claude'});
+  const session = f.app.controllers.session;
+  session.openReviewSession = rec => actions.push(['open', rec]);
+  session.forgetDeletedReview = result => actions.push(['forget', result]);
+  session.loadSessions = async () => actions.push(['reload']);
+  const {body} = f.documentRef;
+  const button = cls => body.querySelector('.' + cls);
+  f.calls.factories.session.onReview({id: 'p', name: 'parent', dir: 'work', provider: 'claude'});
+  await settleAsync();
+  const input = body.querySelector('#review-requirement');
+  input.value = '核对变更';
+  input.listeners.get('input')();
+  const start = button('review-primary');
+  assert.equal(start.disabled, false);
+  await start.listeners.get('click')();
+  assert.deepEqual(actions.splice(0), [['start', 'p', '核对变更'], ['open', record]]);
+
+  f.calls.factories.session.onDeleteReview({reviewId: record.id, id: 'child-1'});
+  await settleAsync();
+  const confirm = button('review-delete-confirm');
+  assert.equal(confirm.disabled, false);
+  await confirm.listeners.get('click')();
+  assert.deepEqual(actions, [
+    ['delete', record.id], ['forget', {reviewId: record.id, targetId: 'child-1'}], ['reload'],
+  ]);
+  f.app.stop();
+});
+
+test('settings bootstrap binds each of the five tabs to its corresponding panel', () => {
+  const f = makeFixture();
+  const {categoryButtons, panels} = f.calls.factories.settings;
+  const categories = ['appearance', 'terminal', 'notifications', 'skills', 'update'];
+  assert.deepEqual(categoryButtons, categories.map(name => f.elements.get('settings-tab-' + name)));
+  for (const name of categories) assert.equal(panels[name], f.elements.get('settings-panel-' + name));
+});
+
+test('usage rendering also refreshes project labels in the session list', async () => {
+  const f = makeFixture();
+  await f.app.start();
+  let refreshes = 0;
+  f.app.controllers.session.refreshUsageLabels = () => { refreshes++; };
+  f.calls.factories.usage.render(f.app.state);
+  assert.equal(refreshes, 1);
   f.app.stop();
 });

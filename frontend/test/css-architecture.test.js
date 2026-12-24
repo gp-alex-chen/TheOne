@@ -239,9 +239,13 @@ test('settings skeleton provides an overlay, dialog, navigation, and panel surfa
   assert.match(menus, /#settings-menu\.settings-overlay\[hidden\]\s*\{[^}]*display:\s*none/);
   assert.match(menus, /\.settings-panel\[hidden\]\s*\{[^}]*display:\s*none/);
   assert.match(splitBlock(menus, '\\.settings-panel:not\\(\\[hidden\\]\\)'), /opacity:\s*1/);
-  for (const category of ['appearance', 'terminal', 'update']) {
-    assert.match(html, new RegExp(`id="settings-tab-${category}"[\\s\\S]*?role="tab"`));
-    assert.match(html, new RegExp(`id="settings-tab-${category}"[\\s\\S]*?aria-controls="settings-panel-${category}"`));
+  for (const category of ['appearance', 'terminal', 'notifications', 'skills', 'update']) {
+    const tab = html.match(new RegExp('<button[^>]*id="settings-tab-' + category + '"[^>]*>'))?.[0] || '';
+    const panel = html.match(new RegExp('<section[^>]*id="settings-panel-' + category + '"[^>]*>'))?.[0] || '';
+    assert.match(tab, /role="tab"/);
+    assert.ok(tab.includes('aria-controls="settings-panel-' + category + '"'), category);
+    assert.match(panel, /role="tabpanel"/);
+    assert.ok(panel.includes('aria-labelledby="settings-tab-' + category + '"'), category);
   }
 });
 
@@ -406,7 +410,7 @@ test('wrapped session rows align badge, first line, status indicator, and hover 
   assert.match(actions, /top:\s*5px/);
   assert.match(actions, /height:\s*20px/);
 
-  // Hover circuit highlight transitions in 150ms into the soft theme blue token defined in both dark and light themes.
+  // The browser suite checks the computed transition and hover effect.
   const darkBlock = splitBlock(themes, ':root');
   const lightBlock = splitBlock(themes, 'html\\[data-theme="light"\\]');
   assert.match(darkBlock, /--review-circuit:\s*#[0-9a-f]{6}/i);
@@ -414,7 +418,7 @@ test('wrapped session rows align badge, first line, status indicator, and hover 
   const circuit = splitBlock(sidebar, '\\.review-connection-circuit');
   assert.match(circuit, /stroke:\s*var\(--review-circuit/);
   assert.match(circuit, /opacity:\s*0/);
-  assert.match(circuit, /transition:\s*opacity\s+150ms\s+ease/);
+  assert.match(circuit, /transition:\s*opacity\b/);
   assert.match(splitBlock(sidebar, '\\.review-connection\\[data-hovered="true"\\]\\s+\\.review-connection-circuit'), /opacity:\s*\.92/);
 });
 

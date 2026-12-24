@@ -5,55 +5,45 @@ export function createSessionProjects({
   hasLoadedSessions, renderHistory, renderNavigation, syncArchiveView, hasOpenSessionInDirectory,
 }) {
   let addProjectBound = false;
+  let favoritesVersion = 0;
+  const pendingFavorites = new Map();
 
   function importedDirectories() {
     return new Set(state.projects.map(dirIdentity).filter(Boolean));
   }
 
-  async function loadProjects(isCurrent = () => true) {
-    if (typeof backend?.ListProjects !== 'function') {
-      state.projects = [];
-      if (hasLoadedSessions()) renderHistory();
-      else renderNavigation();
-      syncArchiveView();
-      return true;
-    }
+  async function loadList(key, read, label, isCurrent) {
+    let rows, failure;
     try {
-      const projects = await backend.ListProjects();
-      if (!isCurrent()) return false;
-      state.projects = Array.isArray(projects) ? projects : [];
-      if (hasLoadedSessions()) renderHistory();
-      else renderNavigation();
-      syncArchiveView();
-      return true;
+      rows = await read();
     } catch (error) {
-      if (!isCurrent()) return false;
-      state.projects = [];
-      if (hasLoadedSessions()) renderHistory();
-      else renderNavigation();
-      syncArchiveView();
-      setStatus('加载项目失败: ' + error, 'warn');
-      return false;
+      failure = label + ': ' + error;
     }
+    if (!isCurrent()) return false;
+    if (!failure || key === 'projects') state[key] = Array.isArray(rows) ? rows : [];
+    if (hasLoadedSessions()) renderHistory();
+    else if (key === 'projects') renderNavigation();
+    if (key === 'projects') syncArchiveView();
+    if (failure) setStatus(failure, 'warn');
+    return !failure;
   }
 
-  async function loadProjectFavorites() {
-    if (typeof backend?.ListProjectFavorites !== 'function') {
-      state.projectFavorites = [];
-      if (hasLoadedSessions()) renderHistory();
-      return true;
+  function loadProjects(isCurrent = () => true) {
+    return loadList('projects', () => backend?.ListProjects?.(), '加载项目失败', isCurrent);
+  }
+
+  async function loadProjectFavorites(isCurrent = () => true) {
+    // A write while the initial read is pending invalidates the whole snapshot.
+    // Re-read to retain unrelated favorites that haven't reached the UI yet.
+    const lifecycle = getGeneration();
+    const active = () => lifecycle === getGeneration() && isCurrent();
+    while (active()) {
+      const version = favoritesVersion;
+      const loaded = await loadList('projectFavorites', () => backend?.ListProjectFavorites?.(), '加载项目收藏失败',
+        () => active() && version === favoritesVersion);
+      if (version === favoritesVersion) return loaded;
     }
-    try {
-      const favorites = await backend.ListProjectFavorites();
-      state.projectFavorites = Array.isArray(favorites) ? favorites : [];
-      if (hasLoadedSessions()) renderHistory();
-      return true;
-    } catch (error) {
-      state.projectFavorites = [];
-      if (hasLoadedSessions()) renderHistory();
-      setStatus('加载项目收藏失败: ' + error, 'warn');
-      return false;
-    }
+    return false;
   }
 
   async function addProjectFromChooser() {
@@ -102,6 +92,8 @@ export function createSessionProjects({
     try {
       await backend.DeleteProject(target.dir);
       if (lifecycle !== getGeneration()) return false;
+      favoritesVersion++;
+      pendingFavorites.delete(identity);
       state.projects = state.projects.filter(dir => dirIdentity(dir) !== identity);
       state.projectFavorites = state.projectFavorites.filter(dir => dirIdentity(dir) !== identity);
       renderHistory();
@@ -121,14 +113,22 @@ export function createSessionProjects({
       setStatus('项目收藏功能不可用', 'warn');
       return false;
     }
+    const identity = dirIdentity(target.dir);
+    const lifecycle = getGeneration();
+    const request = {};
+    pendingFavorites.set(identity, request);
+    const isCurrent = () => lifecycle === getGeneration() && pendingFavorites.get(identity) === request;
     const favorite = !target.favorite;
     try {
       await backend.SetProjectFavorite(target.dir, favorite);
+      if (!isCurrent()) return false;
     } catch (error) {
-      setStatus((favorite ? '添加收藏失败: ' : '取消收藏失败: ') + error, 'warn');
+      if (isCurrent()) setStatus((favorite ? '添加收藏失败: ' : '取消收藏失败: ') + error, 'warn');
       return false;
+    } finally {
+      if (pendingFavorites.get(identity) === request) pendingFavorites.delete(identity);
     }
-    const identity = dirIdentity(target.dir);
+    favoritesVersion++;
     const current = Array.isArray(state.projectFavorites) ? state.projectFavorites : [];
     state.projectFavorites = current.filter((dir) => dirIdentity(dir) !== identity);
     if (favorite) state.projectFavorites.unshift(target.dir);

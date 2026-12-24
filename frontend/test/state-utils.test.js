@@ -21,6 +21,9 @@ test('createAppState returns independent containers', () => {
   first.activeToken = 'one';
   first.panes[0].token = 'one';
   first.layoutMode = 'split-cols-2';
+  first.terminalFontSize = 20;
+  first.usageByProject.set('dir', { project_total: { input_tokens: 1 } });
+  first.usageByToken.set('token', { summary: { project_total: { input_tokens: 1 } } });
 
   assert.equal(second.terminals.size, 0);
   assert.deepEqual(second.pendingNew, []);
@@ -28,15 +31,9 @@ test('createAppState returns independent containers', () => {
   assert.equal(second.panes[0].token, null);
   assert.equal(second.layoutMode, 'single');
   assert.equal(second.focusedPaneId, 'pane-0');
-});
-
-test('shared state is the single source for primitive and array updates', () => {
-  const state = createAppState();
-  state.activeToken = 'token';
-  state.pendingNew.push({ token: 'token', dir: 'work' });
-
-  assert.equal(state.activeToken, 'token');
-  assert.equal(state.pendingNew[0].token, 'token');
+  assert.equal(second.terminalFontSize, DEFAULT_TERMINAL_FONT_SIZE);
+  assert.equal(second.usageByProject.size, 0);
+  assert.equal(second.usageByToken.size, 0);
 });
 
 test('terminal font-size constants and normalization define safe integer bounds', () => {
@@ -54,16 +51,6 @@ test('terminal font-size constants and normalization define safe integer bounds'
   assert.equal(normalizeTerminalFontSize(17.5), 18);
   assert.equal(normalizeTerminalFontSize('23.6'), MAX_TERMINAL_FONT_SIZE);
   assert.equal(normalizeTerminalFontSize(25), MAX_TERMINAL_FONT_SIZE);
-});
-
-test('app state owns an independent terminal font-size primitive', () => {
-  const first = createAppState();
-  const second = createAppState();
-
-  assert.equal(first.terminalFontSize, DEFAULT_TERMINAL_FONT_SIZE);
-  first.terminalFontSize = 20;
-  assert.equal(first.terminalFontSize, 20);
-  assert.equal(second.terminalFontSize, DEFAULT_TERMINAL_FONT_SIZE);
 });
 
 test('base64 utilities round-trip UTF-8 bytes', () => {

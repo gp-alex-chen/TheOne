@@ -4,59 +4,7 @@ import assert from 'node:assert/strict';
 import { clampProgress } from '../src/utils.js';
 import { createUpdateController } from '../src/updates/controller.js';
 
-class FakeClassList {
-  constructor() { this.values = new Set(); }
-  add(...names) { names.forEach((name) => this.values.add(name)); }
-  remove(...names) { names.forEach((name) => this.values.delete(name)); }
-  contains(name) { return this.values.has(name); }
-  toggle(name, force) {
-    const next = force === undefined ? !this.values.has(name) : force;
-    if (next) this.values.add(name); else this.values.delete(name);
-  }
-}
-
-class FakeNode {
-  constructor() {
-    this.children = [];
-    this.attributes = new Map();
-    this.classList = new FakeClassList();
-    this.listeners = new Map();
-    this.style = { setProperty(name, value) { this[name] = value; } };
-    this.textContent = '';
-    this.className = '';
-    this.hidden = false;
-    this.disabled = false;
-  }
-  append(...children) {
-    children.forEach((child) => { child.parentNode = this; this.children.push(child); });
-  }
-  appendChild(child) { child.parentNode = this; this.children.push(child); return child; }
-  replaceChildren(...children) {
-    this.children = [];
-    this.textContent = '';
-    this.append(...children);
-  }
-  addEventListener(name, callback) { this.listeners.set(name, callback); }
-  removeEventListener(name, callback) {
-    if (!callback || this.listeners.get(name) === callback) this.listeners.delete(name);
-  }
-  setAttribute(name, value) { this.attributes.set(name, String(value)); }
-  getAttribute(name) { return this.attributes.get(name) || null; }
-  querySelectorAll(selector) {
-    const found = [];
-    const wanted = selector.slice(1);
-    const visit = (node) => {
-      if (node.className?.split(' ').includes(wanted)) found.push(node);
-      for (const child of node.children) visit(child);
-    };
-    visit(this);
-    return found;
-  }
-  remove() {
-    this.removed = true;
-    if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((child) => child !== this);
-  }
-}
+import { FakeNode } from './fixtures/dom.js';
 
 function fixture(options = {}) {
   const calls = { check: 0, apply: 0 };

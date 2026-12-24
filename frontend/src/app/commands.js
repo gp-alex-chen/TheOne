@@ -1,14 +1,7 @@
 import { leafOf } from '../utils.js';
 import { providerDisplayName } from '../agents/capabilities.js';
 import { DEFAULT_TERMINAL_FONT_SIZE, TERMINAL_FONT_SIZE_STEP } from '../terminal/options.js';
-
-const LAYOUT_COMMANDS = [
-  { mode: 'single', title: '切换为单屏布局', english: 'Single Pane', keywords: ['layout', 'single', 'pane', 'buju', '单屏', '单栏'] },
-  { mode: 'split-cols-2', title: '切换为左右双分屏', english: 'Split Columns', keywords: ['layout', 'split', 'cols', 'vertical', 'fenping', '左右分屏', '双栏'] },
-  { mode: 'split-rows-2', title: '切换为上下双分屏', english: 'Split Rows', keywords: ['layout', 'split', 'rows', 'horizontal', 'fenping', '上下分屏'] },
-  { mode: 'split-main-left-3', title: '切换为左主右双三分屏', english: 'Split Three Panes', keywords: ['layout', 'split', 'three', '3', 'fenping', '三分屏'] },
-  { mode: 'grid-2x2', title: '切换为四宫格分屏', english: 'Split Grid 2x2', keywords: ['layout', 'grid', '2x2', '4', 'fenping', '四分屏', '四宫格'] },
-];
+import { allPresets } from '../panes/presets.js';
 
 function formatReviewDefault(state, pref) {
   if (!pref?.provider) return '';
@@ -257,7 +250,7 @@ export function buildWorkspaceCommands({
     },
   );
 
-  for (const item of LAYOUT_COMMANDS) {
+  for (const item of allPresets().sort((a, b) => a.commandOrder - b.commandOrder)) {
     commands.push({
       id: 'layout.' + item.mode,
       group: '分屏布局',

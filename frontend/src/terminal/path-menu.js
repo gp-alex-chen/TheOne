@@ -1,3 +1,5 @@
+import { focusMenuItem } from '../ui/keyboard.js';
+
 export function createPathMenu(documentRef, openPath, setStatus, writeClipboard, workspaceRoot = null) {
   let active = null;
 
@@ -54,18 +56,7 @@ export function createPathMenu(documentRef, openPath, setStatus, writeClipboard,
         session.term.focus();
         return;
       }
-      if (!buttons.length) return;
-      const current = buttons.indexOf(focused);
-      let next = -1;
-      if (e.key === 'ArrowDown') next = current < 0 ? 0 : (current + 1) % buttons.length;
-      else if (e.key === 'ArrowUp') next = current <= 0 ? buttons.length - 1 : current - 1;
-      else if (e.key === 'Home') next = 0;
-      else if (e.key === 'End') next = buttons.length - 1;
-      if (next >= 0) {
-        e.preventDefault?.();
-        e.stopPropagation?.();
-        buttons[next]?.focus?.({ preventScroll: true });
-      }
+      focusMenuItem(e, buttons, focused);
     };
 
     const actions = [

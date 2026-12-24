@@ -1,3 +1,4 @@
+import { submitShortcut } from '../ui/keyboard.js';
 import {providerCapabilities} from '../agents/capabilities.js';
 import {createDeliveryRecord, createReceiptPoller} from '../ui/delivery.js';
 import {attachModalBehavior, createButton, createField} from '../ui/modal.js';
@@ -44,22 +45,7 @@ export function createFileInstructionController({state, backend, documentRef, el
     const footer = el('div', 'review-footer');dismissButton = button('关闭', 'review-secondary', () => close(true));dismissButton.id = 'file-instruction-close';
     send = button('发送指令', 'review-primary', submit);send.id = 'file-instruction-send';footer.append(dismissButton, send);
     dialog.append(header, targetNode, fileRow, pathNode, instructionField, continuationField, preview, readyNote, message, history, footer);overlay.appendChild(dialog);documentRef.body.appendChild(overlay);
-    dialog.addEventListener('keydown', (event) => {
-      if (event?.isComposing || event?.keyCode === 229) return;
-      const isSubmitChord = (event.ctrlKey || event.metaKey) && !event.altKey && event.key === 'Enter';
-      const isFocusedSendKey = event.target === send && !event.ctrlKey && !event.metaKey && !event.altKey
-        && (event.key === 'Enter' || event.key === ' ');
-      if (event.repeat && (isSubmitChord || isFocusedSendKey)) {
-        event.preventDefault?.();
-        event.stopPropagation?.();
-        return;
-      }
-      if (isSubmitChord && !send.disabled && !send.hidden) {
-        event.preventDefault?.();
-        event.stopPropagation?.();
-        void submit();
-      }
-    });
+    dialog.addEventListener('keydown', event => submitShortcut(event, send, submit));
     modal = attachModalBehavior({overlay, dialog, documentRef, workspaceRoot,
       focusableSelector: 'button, input, textarea', closeOnBackdrop: false, onRequestClose: close,
       onBeforeOpen: () => {

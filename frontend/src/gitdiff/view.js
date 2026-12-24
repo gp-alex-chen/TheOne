@@ -1,3 +1,4 @@
+import { submitShortcut } from '../ui/keyboard.js';
 import { buildUnifiedRows } from './diff-model.js';
 
 const STATUS_LETTERS = {
@@ -45,7 +46,7 @@ function formatAnnotationRange(ann) {
 
 export function createGitDiffView(deps) {
   const {
-    documentRef,
+    documentRef, windowRef,
     root,
     el = (tag, className, text) => defaultEl(documentRef, tag, className, text),
     onClose,
@@ -237,6 +238,9 @@ export function createGitDiffView(deps) {
     bind(body, 'pointerdown', onBodyPointerDown);
     bind(body, 'pointermove', onBodyPointerMove);
     bind(documentRef, 'pointerup', onDocumentPointerUp);
+    bind(documentRef, 'pointercancel', cancelPointer);
+    bind(documentRef, 'lostpointercapture', cancelPointer);
+    bind(windowRef, 'blur', cancelDrags);
 
     // Bottom sendbar (hidden when zero annotations)
     sendbar = el('div', 'gitdiff-sendbar');
@@ -289,12 +293,13 @@ export function createGitDiffView(deps) {
 
   function startTreeResize(event) {
     if (treeCollapsed || event.button !== 0 || !Number.isFinite(event.clientX)) return;
-    activeTreeDragCleanup?.();
+    if (dragState || rangeDrag) return;
+    const previous = root.style?.getPropertyValue?.('--gitdiff-tree-width');
     const width = sidebar.getBoundingClientRect?.().width || 248;
     dragState = { startX: event.clientX, startWidth: width, pointerId: event.pointerId };
     resizer.classList.add('is-dragging');
     const onMove = (e) => {
-      if (!dragState) return;
+      if (!dragState || dragState.pointerId !== e.pointerId) return;
       const next = Math.round(Math.max(170, Math.min(440, dragState.startWidth + e.clientX - dragState.startX)));
       root.style?.setProperty?.('--gitdiff-tree-width', `${next}px`);
       e.preventDefault?.();
@@ -305,18 +310,19 @@ export function createGitDiffView(deps) {
       resizer?.classList?.remove('is-dragging');
       documentRef.removeEventListener?.('pointermove', onMove);
       documentRef.removeEventListener?.('pointerup', onUp);
-      documentRef.removeEventListener?.('pointercancel', onUp);
     };
-    const onUp = () => {
-      if (!dragState) return;
+    const onUp = (e) => {
+      if (!dragState || dragState.pointerId !== e.pointerId) return;
       const finalWidth = Math.round(sidebar.getBoundingClientRect?.().width || dragState.startWidth);
       cleanup();
       onTreeWidthChange?.(finalWidth);
     };
-    activeTreeDragCleanup = cleanup;
+    activeTreeDragCleanup = () => {
+      cleanup();
+      root.style?.setProperty?.('--gitdiff-tree-width', previous || '');
+    };
     documentRef.addEventListener?.('pointermove', onMove);
     documentRef.addEventListener?.('pointerup', onUp);
-    documentRef.addEventListener?.('pointercancel', onUp);
     event.preventDefault?.();
   }
 
@@ -336,20 +342,20 @@ export function createGitDiffView(deps) {
 
   function onBodyPointerDown(event) {
     const lnCell = event.target?.closest?.('.gitdiff-ln[data-line]');
-    if (!lnCell || event.button !== 0) return;
+    if (rangeDrag || dragState || !lnCell || event.button !== 0) return;
     // Direct click on "+" button triggers single-line immediately via click handler.
     if (event.target?.closest?.('.gitdiff-ln-plus')) return;
     const line = Number(lnCell.dataset.line || 0);
     const side = lnCell.dataset.side || 'right';
     if (!line) return;
-    rangeDrag = { side, startLine: line, endLine: line, moved: false };
+    rangeDrag = { pointerId: event.pointerId, side, startLine: line, endLine: line };
     body.classList.add('is-selecting');
     updateRangeHighlight();
     event.preventDefault?.();
   }
 
   function onBodyPointerMove(event) {
-    if (!rangeDrag) return;
+    if (!rangeDrag || rangeDrag.pointerId !== event.pointerId) return;
     const target = documentRef.elementFromPoint?.(event.clientX, event.clientY) || event.target;
     const row = target?.closest?.('.gitdiff-row');
     if (!row) return;
@@ -357,17 +363,30 @@ export function createGitDiffView(deps) {
     const line = Number(row.dataset[attr] || 0);
     if (line && line !== rangeDrag.endLine) {
       rangeDrag.endLine = line;
-      rangeDrag.moved = true;
       updateRangeHighlight();
     }
   }
 
-  function onDocumentPointerUp() {
+  function cancelRange() {
     if (!rangeDrag) return;
-    const finished = rangeDrag;
     rangeDrag = null;
-    body?.classList?.remove('is-selecting');
+    body.classList.remove('is-selecting');
     updateRangeHighlight();
+  }
+
+  function cancelDrags() {
+    activeTreeDragCleanup?.();
+    cancelRange();
+  }
+
+  function cancelPointer(event) {
+    if (rangeDrag?.pointerId === event.pointerId || dragState?.pointerId === event.pointerId) cancelDrags();
+  }
+
+  function onDocumentPointerUp(event) {
+    if (!rangeDrag || rangeDrag.pointerId !== event.pointerId) return;
+    const finished = rangeDrag;
+    cancelRange();
     const lo = Math.min(finished.startLine, finished.endLine);
     const hi = Math.max(finished.startLine, finished.endLine);
     onOpenComposer?.({ side: finished.side, startLine: lo, endLine: hi });
@@ -537,15 +556,13 @@ export function createGitDiffView(deps) {
     textarea.setAttribute?.('aria-label', '修改标注内容');
     textarea.addEventListener('input', () => onComposerInput?.(textarea.value));
     textarea.addEventListener('keydown', (event) => {
-      if (event.isComposing) return;
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape') {
         event.preventDefault?.();
         event.stopPropagation?.();
         onCancelComposer?.();
-      } else if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
-        event.preventDefault?.();
-        event.stopPropagation?.();
-        onSaveComposer?.(textarea.value);
+      } else {
+        submitShortcut(event, saveBtn, () => onSaveComposer?.(textarea.value));
       }
     });
 
@@ -566,6 +583,7 @@ export function createGitDiffView(deps) {
   }
 
   function renderDiff(vm) {
+    cancelRange();
     ensureBuilt();
     if (!built) return;
     const fileIndex = vm.selectedFileIndex ?? -1;
@@ -667,29 +685,7 @@ export function createGitDiffView(deps) {
     const composer = vm.composer && vm.composer.path === vm.diff.path ? vm.composer : null;
     let composerTextarea = null;
 
-    if (vm.diff.tooLarge) {
-      const fileLevelNotes = fileAnnotations.filter((e) => !e.ann.startLine);
-      if (fileLevelNotes.length > 0) {
-        const slot = el('div', 'gitdiff-note-slot');
-        for (const entry of fileLevelNotes) slot.appendChild(buildNoteCard(entry.ann, entry.number));
-        body.appendChild(slot);
-      }
-      if (composer && !composer.startLine) {
-        const builtComposer = buildComposer(composer);
-        composerTextarea = builtComposer.textarea;
-        body.appendChild(builtComposer.slot);
-      }
-      const box = el('div', 'gitdiff-empty-state');
-      box.append(el('strong', '', vm.diff.path), el('span', '', vm.diff.notice || '文件过大，已跳过内联展示（仍可点击上方“+ 标注文件”添加整文件标注）'));
-      body.appendChild(box);
-      if (composerTextarea) {
-        composerTextarea.focus?.({ preventScroll: true });
-        composerTextarea.setSelectionRange?.(composerTextarea.value.length, composerTextarea.value.length);
-      }
-      return;
-    }
-
-    if (vm.diff.notice) {
+    if (vm.diff.notice && !vm.diff.tooLarge) {
       body.appendChild(el('div', 'gitdiff-inline-notice', vm.diff.notice));
     }
 
@@ -704,6 +700,14 @@ export function createGitDiffView(deps) {
       const builtComposer = buildComposer(composer);
       composerTextarea = builtComposer.textarea;
       body.appendChild(builtComposer.slot);
+    }
+
+    if (vm.diff.tooLarge) {
+      const box = el('div', 'gitdiff-empty-state');
+      box.append(el('strong', '', vm.diff.path), el('span', '', vm.diff.notice || '文件过大，已跳过内联展示（仍可点击上方“+ 标注文件”添加整文件标注）'));
+      body.appendChild(box);
+      focusComposer();
+      return;
     }
 
     const rowsWrap = el('div', `gitdiff-rows mode-${vm.viewMode} ${vm.softWrap ? 'wrap-on' : 'wrap-off'}`);
@@ -889,7 +893,10 @@ export function createGitDiffView(deps) {
       body.scrollTop = 0;
       body.scrollLeft = 0;
     }
-    if (composerTextarea) {
+    focusComposer();
+
+    function focusComposer() {
+      if (!composerTextarea) return;
       composerTextarea.focus?.({ preventScroll: true });
       composerTextarea.setSelectionRange?.(composerTextarea.value.length, composerTextarea.value.length);
     }
@@ -989,9 +996,7 @@ export function createGitDiffView(deps) {
   }
 
   function stop() {
-    activeTreeDragCleanup?.();
-    dragState = null;
-    rangeDrag = null;
+    cancelDrags();
     lastRenderedDiffPath = '';
     built = false;
     while (cleanupListeners.length) cleanupListeners.pop()();
@@ -1004,6 +1009,7 @@ export function createGitDiffView(deps) {
     scrollToHunk,
     scrollToAnnotation,
     revealSelectedFile,
+    cancelDrags,
     stop,
   };
 }
