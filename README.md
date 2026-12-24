@@ -9,8 +9,8 @@
 - **状态感知与系统提醒**：会话图标实时显示执行中、待审批/待输入、失败、中断与未读动态；Windows 任务栏支持待审批叹号与完成数量角标，并可在「设置 → 通知」接入自定义外部程序或外设灯。
 - **Token 用量与订阅额度**：窗格标题栏展示会话累计 Token 与请求/缓存明细；侧栏底部支持跟随当前会话或固定查看 Claude / Codex / Antigravity 订阅额度（Codex 支持按需查看和使用重置卡）。
 - **原生重命名与会话引用**：Claude / Codex 重命名直接同步原生历史（Antigravity 使用本地别名）；支持在 Claude / Codex / Antigravity 之间任意互拖导出会话 Markdown 快照引用。
-- **独立会话审核**支持跨 Agent 审核、继续复审、保存常用要求、双向流光提示、报告版本确认和原生删除。当原会话是 Codex 时，可直接在 Antigravity 或新建的 Codex 审核会话中说「按刚才讨论的意见反馈给他」，由审核模型调用 [TheOne 回传接口](docs/session-review.md#在审核会话中直接回传)。
-- **外观、命令面板与在线更新**：支持日间/夜间 UI、8 套终端主题、动画总开关、`cmd` / `pwsh` 切换与 `Alt+X` 全局命令面板；应用内更新仅检查 GitHub Releases 的 `v*-wails` 正式版本（最新变更见 [v2.1.1 更新说明](docs/releases/v2.1.1-wails.md)）。
+- **独立会话审核**支持跨 Agent 审核、继续复审、保存常用要求、双向流光提示、报告版本确认和原生删除。在「设置 → Skill」安装 `theone-review` 后，可以让主会话中的 Agent 填写审核草稿，由你确认后启动审核。原会话为 Codex 或 Antigravity 时，可在支持的审核会话中授权模型[直接回传报告](docs/session-review.md#在审核会话中直接回传)。
+- **外观、命令面板与在线更新**：支持日间/夜间 UI、8 套终端主题、动画总开关、`cmd` / `pwsh` 切换与 `Alt+X` 全局命令面板；应用内更新仅检查 GitHub Releases 的 `v*-wails` 正式版本（最新变更见 [v2.2.0 更新说明](docs/releases/v2.2.0-wails.md)）。
 
 ## Agent 能力速查
 
