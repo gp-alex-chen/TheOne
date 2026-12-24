@@ -313,9 +313,6 @@ func (a *App) queryClaudeIdentities(ctx context.Context, s *identityReconcileSta
 	}
 	return confirmed
 }
-func (a *App) reconcileRestorableIdentities(ctx context.Context, force bool) {
-	a.reconcileIdentities(ctx, a.identityState(), force)
-}
 func (a *App) reconcileIdentities(ctx context.Context, s *identityReconcileState, force bool) bool {
 	parentCtx := ctx
 	timeout := 3 * time.Second

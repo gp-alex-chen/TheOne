@@ -36,14 +36,20 @@ func (p *refTestPty) Close() error {
 }
 
 type fakeCodexExportHistory struct {
-	pages map[string]codexprovider.ReferencePage
+	id string
 }
 
 func (h fakeCodexExportHistory) ListSessions(context.Context) ([]provider.Session, error) {
 	return nil, nil
 }
-func (h fakeCodexExportHistory) ReadConversation(_ context.Context, _ string, cursor string) (codexprovider.ReferencePage, error) {
-	return h.pages[cursor], nil
+func (h fakeCodexExportHistory) ReadConversationTranscript(_ context.Context, id string) (provider.ConversationTranscript, error) {
+	if id != h.id {
+		return provider.ConversationTranscript{}, os.ErrNotExist
+	}
+	return provider.ConversationTranscript{Messages: []provider.ConversationMessage{
+		{Role: "user", Text: "梳理 FFT 滤波坑点"},
+		{Role: "assistant", Text: "注意窗函数边界衰减。"},
+	}}, nil
 }
 
 func TestExportSessionReferenceAcrossAllThreeProvidersAndCrossProject(t *testing.T) {
@@ -87,14 +93,7 @@ func TestExportSessionReferenceAcrossAllThreeProvidersAndCrossProject(t *testing
 
 	// 2. Register Codex with fake conversation history.
 	codexID := "01900000-0000-7000-8000-000000000022"
-	codexLive := codexprovider.NewLive(codexprovider.New(fakeCodexExportHistory{
-		pages: map[string]codexprovider.ReferencePage{
-			"": {Messages: []codexprovider.ReferenceText{
-				{Role: "user", Text: "梳理 FFT 滤波坑点", TurnID: "t1"},
-				{Role: "assistant", Text: "注意窗函数边界衰减。", TurnID: "t1"},
-			}},
-		},
-	}), nil, nil)
+	codexLive := codexprovider.NewLive(codexprovider.New(fakeCodexExportHistory{id: codexID}), nil, nil)
 	if err := a.providers.Register(codexLive); err != nil {
 		t.Fatal(err)
 	}

@@ -146,7 +146,6 @@ function makeFixture(options = {}) {
       calls.factories.usage = deps;
       return makeController('usage', {
         onActivate: (token) => calls.routed.push(['usage-activate', token]),
-        refreshActive: () => calls.routed.push(['usage-refresh']),
         refreshVisible: (options) => calls.routed.push([
           'usage-visible',
           options,

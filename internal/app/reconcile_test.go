@@ -119,7 +119,7 @@ func TestReconcileBlockedHistoryLeavesProjectionAndTerminalOperationsFree(t *tes
 			}
 		}
 		reconciled := make(chan struct{})
-		go func() { f.a.reconcileRestorableIdentities(ctx, false); close(reconciled) }()
+		go func() { f.a.reconcileIdentities(ctx, f.a.identityState(), false); close(reconciled) }()
 		<-entered
 		projected, closed := make(chan struct{}), make(chan struct{})
 		go func() { f.a.GetAgents(); close(projected) }()
@@ -179,7 +179,7 @@ func TestReconcileRejectsIdentityABAAndTerminalReplacement(t *testing.T) {
 			close(release)
 			<-done
 			f.assertUnbound(t)
-			f.a.reconcileRestorableIdentities(context.Background(), true)
+			f.a.reconcileIdentities(context.Background(), f.a.identityState(), true)
 			if got := f.a.testOpenSessions(); !reflect.DeepEqual(got, []string{"codex:" + first}) {
 				t.Fatal("fresh proof did not recover", got)
 			}
@@ -219,22 +219,22 @@ func TestReconcilePreservesConfirmedIDsWithCatalogErrorAndRetriesOnlyPending(t *
 		}
 		return []string{id}, nil
 	})
-	f.a.reconcileRestorableIdentities(context.Background(), false)
+	f.a.reconcileIdentities(context.Background(), f.a.identityState(), false)
 	if got := f.a.testOpenSessions(); !reflect.DeepEqual(got, []string{"codex:" + id}) {
 		t.Fatal("partial error discarded confirmed identity", got)
 	}
 	if rows := f.a.GetAgents(); len(rows) != 1 || !rows[0].Restorable {
 		t.Fatal("catalog error revoked a successful binding", rows)
 	}
-	f.a.reconcileRestorableIdentities(context.Background(), false)
+	f.a.reconcileIdentities(context.Background(), f.a.identityState(), false)
 	if p.calls.Load() != 2 {
 		t.Fatal("catalog retry was forgotten after binding", p.calls.Load())
 	}
 	fail.Store(false)
-	f.a.reconcileRestorableIdentities(context.Background(), false)
+	f.a.reconcileIdentities(context.Background(), f.a.identityState(), false)
 	for range 5 {
 		f.a.GetAgents()
-		f.a.reconcileRestorableIdentities(context.Background(), false)
+		f.a.reconcileIdentities(context.Background(), f.a.identityState(), false)
 	}
 	if p.calls.Load() != 3 {
 		t.Fatal("idle bound runtime queried native metadata", p.calls.Load())
@@ -256,7 +256,7 @@ func TestConfirmedCodexRuntimeConsumesStartupReferenceBeforeClose(t *testing.T) 
 	f.a.reloadStartupReferencesLocked()
 	f.a.lifecycle.mu.Unlock()
 	f.identity(id)
-	f.a.reconcileRestorableIdentities(context.Background(), false)
+	f.a.reconcileIdentities(context.Background(), f.a.identityState(), false)
 	if !f.a.terms.IsSession(f.token, "codex:"+id) {
 		t.Fatal("native session was not bound to the temporary runtime")
 	}
@@ -273,7 +273,7 @@ func TestReconcileConflictSuppressesOldIdentityAndKeepsPending(t *testing.T) {
 	f := newReconcileNativeFixture(t, nil)
 	installScriptedReconcile(f, func(context.Context, bool) ([]string, error) { return []string{first, second}, nil })
 	f.identity(first)
-	f.a.reconcileRestorableIdentities(context.Background(), false)
+	f.a.reconcileIdentities(context.Background(), f.a.identityState(), false)
 	if err := f.a.terms.StartUnboundWithOptions("other", "fixture", f.dir, nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestReconcileConflictSuppressesOldIdentityAndKeepsPending(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.identity(second)
-	f.a.reconcileRestorableIdentities(context.Background(), false)
+	f.a.reconcileIdentities(context.Background(), f.a.identityState(), false)
 	if f.a.terms.IsSession(f.token, "codex:"+first) {
 		t.Fatal("binding conflict preserved the old thread")
 	}
@@ -293,7 +293,7 @@ func TestReconcileConflictSuppressesOldIdentityAndKeepsPending(t *testing.T) {
 		t.Fatal("conflict persisted stale identity", got)
 	}
 	f.a.terms.Kill("other")
-	f.a.reconcileRestorableIdentities(context.Background(), false)
+	f.a.reconcileIdentities(context.Background(), f.a.identityState(), false)
 	rows = f.a.GetAgents()
 	if len(rows) != 1 || !rows[0].Restorable {
 		t.Fatal("conflict was not retried", rows)
@@ -375,7 +375,7 @@ func TestIdleAgentProjectionAndReconcileHaveNoStoreOrFirstFetchDependency(t *tes
 		if rows := a.GetAgents(); len(rows) != 0 {
 			t.Fatal(rows)
 		}
-		a.reconcileRestorableIdentities(context.Background(), false)
+		a.reconcileIdentities(context.Background(), a.identityState(), false)
 	}
 	if a.lifecycle.watcher != nil {
 		t.Fatal("getter initialized/fetched Claude CLI")
@@ -466,7 +466,7 @@ func TestClaudePendingReviewRequiresExactDirectoryAndExactTerminal(t *testing.T)
 	source.History = func() ([]*session.Session, error) {
 		return []*session.Session{{ID: rec.ChildID, Dir: t.TempDir()}}, nil
 	}
-	a.reconcileRestorableIdentities(context.Background(), false)
+	a.reconcileIdentities(context.Background(), a.identityState(), false)
 	if len(a.testOpenSessions()) != 0 {
 		t.Fatal("same UUID in another directory authorized restore")
 	}
@@ -477,7 +477,7 @@ func TestClaudePendingReviewRequiresExactDirectoryAndExactTerminal(t *testing.T)
 		return []*session.Session{{ID: rec.ChildID, Dir: root}}, nil
 	}
 	done := make(chan struct{})
-	go func() { a.reconcileRestorableIdentities(context.Background(), false); close(done) }()
+	go func() { a.reconcileIdentities(context.Background(), a.identityState(), false); close(done) }()
 	<-entered
 	if err := a.terms.StartUnboundWithOptions(rec.RuntimeToken, "unrelated replacement", root, nil, nil); err != nil {
 		t.Fatal(err)
@@ -535,7 +535,7 @@ func TestForceReconcileKeepsCodexResultWhenClaudeSourceReachesDeadline(t *testin
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.a.reconcileRestorableIdentities(context.Background(), true)
+		f.a.reconcileIdentities(context.Background(), f.a.identityState(), true)
 		if got := f.a.testOpenSessions(); !reflect.DeepEqual(got, []string{"codex:" + id}) {
 			t.Fatal("slow Claude source discarded completed Codex result", got)
 		}
@@ -599,14 +599,14 @@ func TestStartupInitializesPendingClaudeReviewOnceWithoutStatusRediscovery(t *te
 	a.lifecycle.ctx = context.Background()
 	pending := a.identities.reset(1)
 	a.initializeReviewIdentities(pending)
-	a.reconcileRestorableIdentities(context.Background(), false)
+	a.reconcileIdentities(context.Background(), a.identityState(), false)
 	if !reflect.DeepEqual(a.testOpenSessions(), []string{token}) || reads.Load() != 1 {
 		t.Fatal("startup pending review did not confirm", reads.Load(), a.testOpenSessions())
 	}
 	a.store = nil
 	for range 4 {
 		a.GetAgents()
-		a.reconcileRestorableIdentities(context.Background(), false)
+		a.reconcileIdentities(context.Background(), a.identityState(), false)
 	}
 	if reads.Load() != 1 {
 		t.Fatal("completed startup pending review retained history queries", reads.Load())

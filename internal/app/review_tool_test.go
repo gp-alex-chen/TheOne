@@ -284,7 +284,7 @@ func TestReviewToolSuppressesReportReadyOnSuccessAndAnnouncesOnFailure(t *testin
 	a, p, rec, submit := reviewToolFixture(t, provider.Codex)
 	ctx := context.Background()
 	check := func() error { return nil }
-	observer := newReviewReportObserver(a, ctx, a.currentEvents(), rec, false)
+	observer := publicationObserver(t, a, rec, observerBaselineLive)
 
 	// 1. Autonomous feedback wins the race against the directory observer and succeeds:
 	// emits only review_feedback_sent (with reportId) and suppresses late watcher review_report.
@@ -345,7 +345,7 @@ func TestReviewToolFailureSkipsAnnouncingStaleOrDeletedReport(t *testing.T) {
 	t.Run("superseded by newer report before validation", func(t *testing.T) {
 		a, p, rec, submit := reviewToolFixture(t, provider.Codex)
 		ctx := context.Background()
-		observer := newReviewReportObserver(a, ctx, a.currentEvents(), rec, false)
+		observer := publicationObserver(t, a, rec, observerBaselineLive)
 		checks := 0
 		var v2Reports []deliveryChange
 		res := submit(ctx, rec.ChildID, reviewtool.Request{}, func() error {

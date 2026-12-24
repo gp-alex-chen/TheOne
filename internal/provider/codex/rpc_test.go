@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -16,6 +17,17 @@ import (
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
 )
+
+func openCodexRPCProcess(ctx context.Context, bin string, env []string) (io.ReadWriteCloser, error) {
+	cmd := exec.CommandContext(ctx, bin, "app-server", "--listen", "stdio://")
+	cmd.Env = env
+	cmd.Stderr = io.Discard
+	conn, err := rpc.StartProcess(cmd)
+	if err != nil {
+		return nil, err
+	}
+	return conn, nil
+}
 
 type rpcFixture struct {
 	*strings.Reader

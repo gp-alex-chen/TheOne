@@ -345,7 +345,6 @@ type reviewReportObserver struct {
 	dispatcher    *eventDispatcher
 	record        state.ReviewSession
 	ticket        terminal.IdentityTicket
-	hasTicket     bool
 	baselineMode  observerBaselineMode
 	preOpen       reviewBaselineSnapshot
 	baselineHash  string
@@ -354,15 +353,7 @@ type reviewReportObserver struct {
 	lastError     string
 }
 
-func newReviewReportObserver(a *App, ctx context.Context, d *eventDispatcher, rec state.ReviewSession, historical bool) *reviewReportObserver {
-	mode := observerBaselineLive
-	if historical {
-		mode = observerBaselineRecover
-	}
-	return newReviewReportObserverForInstance(a, ctx, d, rec, terminal.IdentityTicket{}, false, mode, reviewBaselineSnapshot{})
-}
-
-func newReviewReportObserverForInstance(a *App, ctx context.Context, d *eventDispatcher, rec state.ReviewSession, ticket terminal.IdentityTicket, hasTicket bool, mode observerBaselineMode, preOpen reviewBaselineSnapshot) *reviewReportObserver {
+func newReviewReportObserverForInstance(a *App, ctx context.Context, d *eventDispatcher, rec state.ReviewSession, ticket terminal.IdentityTicket, mode observerBaselineMode, preOpen reviewBaselineSnapshot) *reviewReportObserver {
 	seen := make(map[string]bool)
 	if doc, err := a.store.Reviews(); err == nil {
 		for _, report := range doc.Reports {
@@ -377,7 +368,6 @@ func newReviewReportObserverForInstance(a *App, ctx context.Context, d *eventDis
 		dispatcher:    d,
 		record:        rec,
 		ticket:        ticket,
-		hasTicket:     hasTicket,
 		baselineMode:  mode,
 		preOpen:       preOpen,
 		seenReportIDs: seen,
@@ -390,7 +380,7 @@ func newReviewReportObserverForInstance(a *App, ctx context.Context, d *eventDis
 }
 
 func (o *reviewReportObserver) ticketCurrent() bool {
-	return !o.hasTicket || (o.app.terms != nil && o.app.terms.IdentityCurrent(o.ticket))
+	return o.app.terms != nil && o.app.terms.IdentityCurrent(o.ticket)
 }
 
 func (o *reviewReportObserver) retry(err error) bool {
@@ -473,12 +463,8 @@ func (o *reviewReportObserver) scan() bool {
 			o.seenReportIDs[report.ID] = true
 		}
 	}
-	if o.hasTicket {
-		if o.app.terms == nil || !o.app.terms.WhileIdentityCurrent(o.ticket, commitFn) {
-			return false
-		}
-	} else {
-		commitFn()
+	if o.app.terms == nil || !o.app.terms.WhileIdentityCurrent(o.ticket, commitFn) {
+		return false
 	}
 	if !committed {
 		return false
@@ -581,11 +567,6 @@ func (a *App) activeReviewTicket(rec state.ReviewSession) (string, terminal.Iden
 		}
 	}
 	return "", terminal.IdentityTicket{}, false
-}
-
-func (a *App) isReviewTerminalActive(rec state.ReviewSession) bool {
-	_, _, ok := a.activeReviewTicket(rec)
-	return ok
 }
 
 type activeReviewTarget struct {
@@ -712,7 +693,7 @@ func (w *reviewReportWatches) observe(doc state.ReviewState) {
 		}
 		watched := reviewReportWatch{record: rec, token: active.token, ticket: active.ticket, cancel: cancel, done: make(chan struct{})}
 		w.watches[id] = watched
-		observer := newReviewReportObserverForInstance(w.app, ctx, w.dispatcher, rec, active.ticket, true, mode, preOpen)
+		observer := newReviewReportObserverForInstance(w.app, ctx, w.dispatcher, rec, active.ticket, mode, preOpen)
 		ready := make(chan struct{})
 		initialScans = append(initialScans, ready)
 		go func() {

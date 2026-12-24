@@ -16,16 +16,33 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func installPublicationTerminals(t *testing.T, a *App) {
+	t.Helper()
+	a.terms = terminal.NewManagerWithStart(terminal.Callbacks{}, a.store.SaveOpen, func(string, string, int, int, []string) (terminal.Pty, error) {
+		return newShutdownPty(), nil
+	})
+	t.Cleanup(func() { a.terms.CloseAll() })
+}
+
+func publicationObserver(t *testing.T, a *App, rec state.ReviewSession, mode observerBaselineMode) *reviewReportObserver {
+	t.Helper()
+	if err := a.terms.Start(rec.RuntimeToken, "fixture", rec.Dir); err != nil {
+		t.Fatal(err)
+	}
+	_, ticket, ok := a.activeReviewTicket(rec)
+	if !ok {
+		t.Fatal("missing review terminal")
+	}
+	return newReviewReportObserverForInstance(a, context.Background(), a.currentEvents(), rec, ticket, mode, reviewBaselineSnapshot{})
+}
+
 func publicationFixture(t *testing.T, kind provider.ID) (*App, string, state.ReviewSession, string) {
 	t.Helper()
 	storeDir := t.TempDir()
 	store := state.NewStore(storeDir)
 	a := NewAppWithStore(store)
 	a.debugLog = func(string) {}
-	a.terms = terminal.NewManagerWithStart(terminal.Callbacks{}, store.SaveOpen, func(string, string, int, int, []string) (terminal.Pty, error) {
-		return newShutdownPty(), nil
-	})
-	t.Cleanup(func() { a.terms.CloseAll() })
+	installPublicationTerminals(t, a)
 	rec := state.ReviewSession{
 		ID: "review-publication", ParentID: "12345678-abcd-ef01-2345-6789abcdef01",
 		RuntimeToken: "review-runtime", ChildID: "01900000-0000-7000-8000-000000000001",
@@ -93,7 +110,7 @@ func writeMinimalPublicationReceipt(t *testing.T, path, id string) {
 func TestReviewPublicationMinimalReceiptConfirmsAndTracksEdits(t *testing.T) {
 	a, _, rec, path := publicationFixture(t, provider.Antigravity)
 	d := a.currentEvents()
-	observer := newReviewReportObserver(a, context.Background(), d, rec, false)
+	observer := publicationObserver(t, a, rec, observerBaselineLive)
 	receiptPath := filepath.Join(filepath.Dir(path), "report.ready.json")
 
 	const v1 = "# 精简回执报告 V1\n"
@@ -150,7 +167,7 @@ func TestReviewPublicationConfirmsExactNewContentIndependentlyOfAgent(t *testing
 		t.Run(string(kind), func(t *testing.T) {
 			a, _, rec, path := publicationFixture(t, kind)
 			d := a.currentEvents()
-			observer := newReviewReportObserver(a, context.Background(), d, rec, false)
+			observer := publicationObserver(t, a, rec, observerBaselineLive)
 			const v1 = "\ufeff# 完整报告 V1\n核验通过。\n"
 			writePublicationFile(t, path, v1)
 			assertNone := func() {
@@ -209,14 +226,15 @@ func TestReviewPublicationRecoversProjectReportsWithoutReplaying(t *testing.T) {
 	writePublicationFile(t, path, "valid before startup")
 	writePublicationReceipt(t, path, rec.ID, state.ReviewTextHash("valid before startup"))
 	d := a.currentEvents()
-	newReviewReportObserver(a, context.Background(), d, rec, true).scan()
+	publicationObserver(t, a, rec, observerBaselineRecover).scan()
 	doc, err := a.store.Reviews()
 	if err != nil || len(doc.Reports) != 1 || len(publicationEvents(d)) != 0 {
 		t.Fatal("startup did not recover silently", doc, err)
 	}
 	a = NewAppWithStore(state.NewStore(storeDir))
+	installPublicationTerminals(t, a)
 	d = a.currentEvents()
-	observer := newReviewReportObserver(a, context.Background(), d, rec, true)
+	observer := publicationObserver(t, a, rec, observerBaselineRecover)
 	observer.scan()
 	if len(publicationEvents(d)) != 0 {
 		t.Fatal("persisted receipt replayed")
@@ -232,7 +250,7 @@ func TestReviewPublicationRecoversProjectReportsWithoutReplaying(t *testing.T) {
 func TestReviewPublicationRejectsInvalidContentAndDoesNotRepeatManualCapture(t *testing.T) {
 	a, _, rec, path := publicationFixture(t, provider.Claude)
 	d := a.currentEvents()
-	observer := newReviewReportObserver(a, context.Background(), d, rec, false)
+	observer := publicationObserver(t, a, rec, observerBaselineLive)
 	for _, body := range []string{"", " \n", "bad\x00text", "\xff", strings.Repeat("a", (64<<10)+1)} {
 		writePublicationFile(t, path, body)
 		writePublicationReceipt(t, path, rec.ID, state.ReviewTextHash(body))
@@ -263,10 +281,10 @@ func TestReviewPublicationRejectsInvalidContentAndDoesNotRepeatManualCapture(t *
 }
 
 func TestReviewPublicationRequiresDurableCommitAndRetainsStartupBaselineOnRetry(t *testing.T) {
-	for _, historical := range []bool{false, true} {
+	for _, mode := range []observerBaselineMode{observerBaselineLive, observerBaselineRecover} {
 		a, storeDir, rec, path := publicationFixture(t, provider.Antigravity)
 		d := a.currentEvents()
-		observer := newReviewReportObserver(a, context.Background(), d, rec, historical)
+		observer := publicationObserver(t, a, rec, mode)
 		writePublicationFile(t, path, "confirmed report")
 		writePublicationReceipt(t, path, rec.ID, state.ReviewTextHash("confirmed report"))
 		docPath := filepath.Join(storeDir, "reviews.json")
@@ -282,11 +300,11 @@ func TestReviewPublicationRequiresDurableCommitAndRetainsStartupBaselineOnRetry(
 		observer.scan()
 		doc, err := a.store.Reviews()
 		wantEvents := 1
-		if historical {
+		if mode == observerBaselineRecover {
 			wantEvents = 0
 		}
 		if err != nil || len(doc.Reports) != 1 || len(publicationEvents(d)) != wantEvents {
-			t.Fatal("recovered commit had wrong delivery semantics", historical, doc, err)
+			t.Fatal("recovered commit had wrong delivery semantics", mode, doc, err)
 		}
 	}
 }
@@ -295,7 +313,7 @@ func TestReviewPublicationCannotCommitForDeletedOrPendingDeletion(t *testing.T) 
 	for _, pending := range []bool{false, true} {
 		a, _, rec, path := publicationFixture(t, provider.Codex)
 		d := a.currentEvents()
-		observer := newReviewReportObserver(a, context.Background(), d, rec, false)
+		observer := publicationObserver(t, a, rec, observerBaselineLive)
 		writePublicationFile(t, path, "new report")
 		writePublicationReceipt(t, path, rec.ID, state.ReviewTextHash("new report"))
 		var err error
@@ -416,11 +434,12 @@ func TestReviewPublicationWatcherOnlyWatchesActiveReviewsAndStopsOnClose(t *test
 func TestReviewPublicationEmitsReturnEventWhenAnotherInstancePersistedReportFirst(t *testing.T) {
 	a1, storeDir, rec, path := publicationFixture(t, provider.Codex)
 	a2 := NewAppWithStore(state.NewStore(storeDir))
+	installPublicationTerminals(t, a2)
 	a2.providers = a2.newProviderRegistry(false)
 
 	d1, d2 := a1.currentEvents(), a2.currentEvents()
-	obs1 := newReviewReportObserver(a1, context.Background(), d1, rec, true)
-	obs2 := newReviewReportObserver(a2, context.Background(), d2, rec, true)
+	obs1 := publicationObserver(t, a1, rec, observerBaselineRecover)
+	obs2 := publicationObserver(t, a2, rec, observerBaselineRecover)
 	obs1.scan()
 	obs2.scan()
 	if len(publicationEvents(d1)) != 0 || len(publicationEvents(d2)) != 0 {
@@ -628,7 +647,7 @@ func TestReviewPublicationReopenCapturesPreOpenBaselineBeforeObserve(t *testing.
 		if _, err := a.StartSession(rec.ChildID, rec.Dir); err != nil {
 			t.Fatal(err)
 		}
-		if !a.isReviewTerminalActive(rec) {
+		if _, _, ok := a.activeReviewTicket(rec); !ok {
 			t.Fatal("expected reopened review terminal to be active")
 		}
 		const v1 = "# First report written before observe\n"
@@ -971,7 +990,7 @@ func TestReviewPublicationClosedTerminalCannotCommitBeforeObserve(t *testing.T) 
 		}
 
 		a.TermKill(rec.ChildID)
-		if a.isReviewTerminalActive(rec) {
+		if _, _, ok := a.activeReviewTicket(rec); ok {
 			t.Fatal("review terminal still active after TermKill")
 		}
 

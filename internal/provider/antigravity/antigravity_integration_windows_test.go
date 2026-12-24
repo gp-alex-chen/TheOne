@@ -199,6 +199,10 @@ func TestAntigravityHostHelperCommitLockIntegration(t *testing.T) {
 
 // Explicit opt-in uses only a separately created synthetic session. Metadata
 // for unrelated sessions is neither printed nor persisted by this test.
+func antigravityACPForExecutable(bin string) *ACP {
+	return &ACP{Open: func(ctx context.Context) (io.ReadWriteCloser, error) { return openAntigravityACPProcess(ctx, bin) }}
+}
+
 func TestAntigravityNativeCatalogIntegration(t *testing.T) {
 	bin, dir, id := os.Getenv("THEONE_AGY_LIVE_CLI"), os.Getenv("THEONE_AGY_LIVE_CWD"), os.Getenv("THEONE_AGY_LIVE_SESSION")
 	if bin == "" || dir == "" || !provider.ValidUUID(id) {

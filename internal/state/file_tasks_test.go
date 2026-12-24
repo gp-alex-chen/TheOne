@@ -14,8 +14,8 @@ func TestFileTasksAreIndependentRepeatableAndPersisted(t *testing.T) {
 		t.Fatal(changed, err)
 	}
 	restored := NewStore(root)
-	if err := restored.RecoverFileTasks(); err != nil {
-		t.Fatal(err)
+	if changed, err := restored.RecoverFileTaskChanges(); err != nil || len(changed) != 1 || changed[0].ID != "first" || changed[0].Stage != "unknown" {
+		t.Fatalf("recovery changes: %#v %v", changed, err)
 	}
 	items, err := restored.FileTasks()
 	if err != nil || len(items) != 2 || items[0].Stage != "unknown" || items[1].Stage != "prepared" {

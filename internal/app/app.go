@@ -471,13 +471,6 @@ func (a *App) TermKill(token string) {
 	a.review.signalWatch()
 }
 func (a *App) NotifyBeep() { notify.Beep() }
-func (a *App) providerCommand(agentID provider.ID, ref *provider.SessionRef, dir string) (string, error) {
-	spec, err := a.providers.PrepareLaunch(a.runtimeContext(), agentID, provider.OpenRequest{Ref: ref, Dir: dir})
-	if err != nil {
-		return "", err
-	}
-	return a.renderAgentCommand(agentID, spec)
-}
 
 func (a *App) renderAgentCommand(agentID provider.ID, spec provider.LaunchSpec) (string, error) {
 	// Preserve legacy Claude startup; new providers fail before a PTY is

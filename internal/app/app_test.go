@@ -130,7 +130,11 @@ func (a *App) claudeCmd(sessionID string) (string, error) {
 		}
 		ref = &provider.SessionRef{Provider: provider.Claude, ID: sessionID}
 	}
-	return a.providerCommand(provider.Claude, ref, "")
+	spec, err := a.providers.PrepareLaunch(a.runtimeContext(), provider.Claude, provider.OpenRequest{Ref: ref})
+	if err != nil {
+		return "", err
+	}
+	return a.renderAgentCommand(provider.Claude, spec)
 }
 
 func TestClaudeCommandShellSelection(t *testing.T) {

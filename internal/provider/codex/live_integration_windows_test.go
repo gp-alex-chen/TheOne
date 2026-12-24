@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -17,6 +18,44 @@ import (
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider"
 	"github.com/gp-alex-chen/claude-session-manager/internal/provider/rpc"
 )
+
+func codexRelayFactoryWithStderr(lookPath func(string) (string, error), env []string, stderr io.Writer) preparedRelayFactory {
+	return func(ctx context.Context, dir string, client, server func([]byte), disconnect func()) (preparedLaunch, error) {
+		if err := ctx.Err(); err != nil {
+			return preparedLaunch{}, err
+		}
+		bin, err := ResolveExecutable(lookPath)
+		if err != nil {
+			return preparedLaunch{}, err
+		}
+		// The PTY owns this server's lifetime. Wails can cancel its context
+		// before Shutdown captures the restore snapshot, so cancellation of
+		// that context must not terminate a still-owned terminal early.
+		cmdCtx, cancel := context.WithCancel(context.Background())
+		cmd := exec.CommandContext(cmdCtx, bin, "app-server", "--listen", "stdio://")
+		cmd.Env = env
+		cmd.Dir = dir
+		cmd.Stderr = stderr
+		process, err := rpc.StartProcess(cmd)
+		if err != nil {
+			cancel()
+			return preparedLaunch{}, err
+		}
+		relay, err := newCodexRelay(cmdCtx, process, client, server, disconnect)
+		if err != nil {
+			cancel()
+			process.Close()
+			return preparedLaunch{}, err
+		}
+		if err := ctx.Err(); err != nil {
+			cancel()
+			relay.Close()
+			return preparedLaunch{}, err
+		}
+		// Keep the capability out of argv, logs and persistent files.
+		return preparedLaunch{spec: provider.LaunchSpec{Command: "codex", Executable: bin, Args: []string{"--remote", relay.url, "--remote-auth-token-env", codexTokenEnv}, Env: append([]string{codexTokenEnv + "=" + relay.token}, provider.ExecutableEnvironment(bin, cmd.Env)...), Close: func() { cancel(); relay.Close() }}, relay: relay}, nil
+	}
+}
 
 // The native TUI uses synthetic auth and history. No model turn is sent.
 // This checks the real --remote argument order, handshake, identity and cleanup.
@@ -31,7 +70,7 @@ func TestCodexNativeRemoteTUIIntegration(t *testing.T) {
 			defer cancel()
 			changed := make(chan struct{}, 1)
 			lookup := func(string) (string, error) { return bin, nil }
-			live := newLive(New(nil), newCodexRelayFactory(lookup, env), func() {
+			live := newLive(New(nil), codexRelayFactoryWithStderr(lookup, env, io.Discard), func() {
 				select {
 				case changed <- struct{}{}:
 				default:

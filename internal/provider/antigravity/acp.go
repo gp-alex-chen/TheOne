@@ -22,10 +22,6 @@ type ACP struct {
 	Open func(context.Context) (io.ReadWriteCloser, error)
 }
 
-func antigravityACPForExecutable(bin string) *ACP {
-	return &ACP{Open: func(ctx context.Context) (io.ReadWriteCloser, error) { return openAntigravityACPProcess(ctx, bin) }}
-}
-
 func openAntigravityACPProcess(ctx context.Context, bin string) (io.ReadWriteCloser, error) {
 	cmd := exec.CommandContext(ctx, bin, "acp", "--stdio")
 	cmd.Env = append(os.Environ(), antigravityDisableAutoUpdateEnv)

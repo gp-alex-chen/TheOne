@@ -146,19 +146,22 @@ test('switching A to B prevents an older response from overwriting B', async () 
   assert.equal(fixture.state.usageByToken.get('B').identity.projectDir, 'dir-b');
 });
 
-test('a newer request in the same scope wins over an older response', async () => {
+test('restarting the same token ignores the previous lifecycle response', async () => {
   const first = Promise.withResolvers();
   const second = Promise.withResolvers();
   const fixture = makeFixture([first, second]);
   realTerminal(fixture.state, 'A', 'dir-a');
   fixture.controller.start();
-  fixture.controller.onActivate('A');
-  fixture.controller.refreshActive();
+  const retired = fixture.controller.onActivate('A');
+  fixture.controller.stop();
+  fixture.controller.start();
+  const current = fixture.controller.refreshVisible();
+  assert.equal(fixture.calls.length, 2, 'restart issues one fresh read and merges the visible refresh');
 
   second.resolve({ project_total: { input_tokens: 22 } });
-  await settle();
+  await current;
   first.resolve({ project_total: { input_tokens: 11 } });
-  await settle();
+  await retired;
   assert.equal(fixture.state.usageByToken.get('A').summary.project_total.input_tokens, 22);
 });
 
@@ -181,12 +184,12 @@ test('failure preserves the same scope value and marks it stale', async () => {
   const fixture = makeFixture([first, second]);
   realTerminal(fixture.state, 'A', 'dir-a');
   fixture.controller.start();
-  fixture.controller.onActivate('A');
+  const initial = fixture.controller.onActivate('A');
   first.resolve({ project_total: { input_tokens: 7 } });
-  await settle();
-  fixture.controller.refreshActive();
+  await initial;
+  const retry = fixture.controller.refreshToken('A', {force: true});
   second.reject(new Error('offline'));
-  await settle();
+  await retry;
   assert.equal(fixture.state.usageByToken.get('A').summary.project_total.input_tokens, 7);
   assert.equal(fixture.state.usageByToken.get('A').stale, true);
   assert.equal(fixture.state.usageByToken.get('A').error, 'offline');
@@ -224,7 +227,7 @@ for (const active of [true, false]) {
     f.state.newToReal.set('new-1', 'real-1');
     f.state.realToNew.set('real-1', 'new-1');
     f.state.sessionDirs.set('real-1', 'dir-a');
-    if (active) f.controller.refreshActive();
+    if (active) f.controller.refreshVisible();
     else f.controller.refreshToken('new-1', {force: true});
     assert.deepEqual(f.calls, [{sessionID: 'real-1', projectDir: 'dir-a'}]);
     paired.resolve(active ? {project_total: {input_tokens: 2}}

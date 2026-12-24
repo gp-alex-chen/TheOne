@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -17,34 +16,9 @@ import (
 )
 
 // Open is injectable so ordinary tests cannot read real Codex state or start
-// a CLI. The shared production provider injects a dedicated WebSocket stream;
-// the standalone constructor remains available for isolated stdio fixtures.
+// a CLI. The shared production provider injects a dedicated WebSocket stream.
 type RPC struct {
 	Open func(context.Context) (io.ReadWriteCloser, error)
-}
-
-func NewRPC(lookPath func(string) (string, error)) *RPC {
-	if lookPath == nil {
-		lookPath = exec.LookPath
-	}
-	return &RPC{Open: func(ctx context.Context) (io.ReadWriteCloser, error) {
-		bin, err := ResolveExecutable(lookPath)
-		if err != nil {
-			return nil, err
-		}
-		return openCodexRPCProcess(ctx, bin, nil)
-	}}
-}
-
-func openCodexRPCProcess(ctx context.Context, bin string, env []string) (io.ReadWriteCloser, error) {
-	cmd := exec.CommandContext(ctx, bin, "app-server", "--listen", "stdio://")
-	cmd.Env = env
-	cmd.Stderr = io.Discard
-	conn, err := rpc.StartProcess(cmd)
-	if err != nil {
-		return nil, err
-	}
-	return conn, nil
 }
 
 // Native execution avoids leaving cmd/npm child processes behind on timeout.

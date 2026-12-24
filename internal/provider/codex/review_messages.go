@@ -34,74 +34,13 @@ func (p *Live) ReadConversationTranscript(ctx context.Context, id, _ string) (pr
 	if err := provider.ValidateRef(provider.SessionRef{Provider: provider.Codex, ID: id}); err != nil {
 		return provider.ConversationTranscript{}, err
 	}
-	if reader, ok := p.History.(interface {
-		ReadConversationTranscript(context.Context, string) (provider.ConversationTranscript, error)
-	}); ok {
-		return reader.ReadConversationTranscript(ctx, id)
-	}
 	reader, ok := p.History.(interface {
-		ReadConversation(context.Context, string, string) (ReferencePage, error)
+		ReadConversationTranscript(context.Context, string) (provider.ConversationTranscript, error)
 	})
 	if !ok {
 		return provider.ConversationTranscript{}, errors.New("Codex 会话内容读取不可用")
 	}
-	var pages [][]provider.ConversationMessage
-	seen := make(map[string]struct{})
-	cursor := ""
-	totalBytes := 0
-	truncated := false
-	for pageNum := 0; pageNum < 20; pageNum++ {
-		if err := ctx.Err(); err != nil {
-			return provider.ConversationTranscript{}, err
-		}
-		page, err := reader.ReadConversation(ctx, id, cursor)
-		if err != nil {
-			return provider.ConversationTranscript{}, err
-		}
-		if page.Truncated {
-			truncated = true
-		}
-		var msgs []provider.ConversationMessage
-		for _, m := range page.Messages {
-			if m.Role != "user" && m.Role != "assistant" {
-				continue
-			}
-			text := strings.TrimSpace(m.Text)
-			if text == "" {
-				continue
-			}
-			if totalBytes+len(text) > codexTranscriptMaxBytes {
-				truncated = true
-				continue
-			}
-			totalBytes += len(text)
-			msgs = append(msgs, provider.ConversationMessage{Role: m.Role, Text: text})
-		}
-		if len(msgs) > 0 {
-			pages = append(pages, msgs)
-		}
-		if page.NextCursor == nil || *page.NextCursor == "" {
-			break
-		}
-		next := *page.NextCursor
-		if _, dup := seen[next]; dup {
-			break
-		}
-		seen[next] = struct{}{}
-		if totalBytes >= codexTranscriptMaxBytes || pageNum == 19 {
-			truncated = true
-			break
-		}
-		cursor = next
-	}
-	var ordered []provider.ConversationMessage
-	for i := len(pages) - 1; i >= 0; i-- {
-		ordered = append(ordered, pages[i]...)
-	}
-	if len(ordered) == 0 {
-		return provider.ConversationTranscript{}, errors.New("Codex 原生会话尚无可导出的对话内容")
-	}
-	return provider.ConversationTranscript{Messages: ordered, Truncated: truncated}, nil
+	return reader.ReadConversationTranscript(ctx, id)
 }
 
 // This is a user-confirmed application delivery, not an agent-created grant.

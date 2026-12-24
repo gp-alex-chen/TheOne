@@ -141,10 +141,10 @@ func TestReviewCodexKeepsFirstChildAcrossNewThreadShutdownAndRestart(t *testing.
 		t.Fatal(err)
 	}
 	native(first)
-	a.reconcileRestorableIdentities(context.Background(), false)
+	a.reconcileIdentities(context.Background(), a.identityState(), false)
 	_ = a.GetAgents()
 	native(second)
-	a.reconcileRestorableIdentities(context.Background(), false)
+	a.reconcileIdentities(context.Background(), a.identityState(), false)
 	_ = a.GetAgents()
 	a.Shutdown(context.Background())
 	restored := NewAppWithStore(store)

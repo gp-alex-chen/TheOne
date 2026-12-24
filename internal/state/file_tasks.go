@@ -87,10 +87,6 @@ func (s *Store) TransitionFileTask(id, from, to, message, turnID, receipt string
 func (s *Store) WithFileTaskDispatch(fn func() error) error {
 	return s.withDocumentLock(".file-task-dispatch.lock", fn)
 }
-func (s *Store) RecoverFileTasks() error {
-	_, err := s.RecoverFileTaskChanges()
-	return err
-}
 
 // RecoverFileTaskChanges reports only records changed by a successful recovery
 // transaction, so callers can publish the exact invalidations after persistence.

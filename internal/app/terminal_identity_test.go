@@ -57,7 +57,7 @@ func TestCodexStatusCannotMutateMisclassifiedRuntime(t *testing.T) {
 				if err := a.terms.Start(token, "fixture", root); err != nil {
 					t.Fatal(err)
 				}
-				a.reconcileRestorableIdentities(context.Background(), true)
+				a.reconcileIdentities(context.Background(), a.identityState(), true)
 				rows := a.GetAgents()
 				ids, err := store.LoadOpen()
 				if err != nil || !reflect.DeepEqual(ids, []string{token}) || !a.terms.IsSession(token, token) {

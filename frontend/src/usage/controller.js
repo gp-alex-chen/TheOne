@@ -172,11 +172,7 @@ export function createUsageController(deps) {
       setEntry(token, identity, { stale: true });
     }
     const existingRequest = inFlight.get(token);
-    if (
-      options.dedupe !== false
-      && existingRequest
-      && sameIdentity(existingRequest.identity, identity)
-    ) return existingRequest.promise;
+    if (existingRequest && sameIdentity(existingRequest.identity, identity)) return existingRequest.promise;
 
     if (identity.sessionID === '' && (identity.token.startsWith('new-') || identity.provider === 'antigravity')) {
       setEntry(token, identity, {
@@ -255,12 +251,6 @@ export function createUsageController(deps) {
     });
     inFlight.set(token, { identity, promise, requestID });
     return promise;
-  }
-
-  function refreshActive(options = {}) {
-    const force = options.force === undefined ? true : options.force;
-    const dedupe = options.dedupe === undefined ? false : options.dedupe;
-    return refreshToken(state.activeToken, { force, dedupe });
   }
 
   function refreshVisible(options = {}) {
@@ -415,7 +405,6 @@ export function createUsageController(deps) {
     observeUsageChanged,
     syncUsageIdentities,
     prefetchProjects,
-    refreshActive,
     refreshToken,
     refreshVisible,
     removeToken,
