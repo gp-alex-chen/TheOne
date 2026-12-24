@@ -62,7 +62,14 @@ export class FakeNode {
   removeEventListener(name, callback) {
     if (!callback || this.listeners.get(name) === callback) this.listeners.delete(name);
   }
+  closest(selector) {
+    for (let node = this; node; node = node.parentNode) {
+      if (selector.startsWith('.') && node.className.split(' ').includes(selector.slice(1))) return node;
+    }
+    return null;
+  }
   dispatchEvent(event) {
+    if (!event.target) event.target = this;
     const result = this.listeners.get(event.type)?.(event);
     if (event.bubbles && !event.cancelBubble) this.parentNode?.dispatchEvent(event);
     return result;
@@ -72,6 +79,7 @@ export class FakeNode {
       type: 'click',
       bubbles: true,
       cancelBubble: false,
+      preventDefault() { this.defaultPrevented = true; },
       stopPropagation() { this.cancelBubble = true; },
     };
     return this.dispatchEvent(event);

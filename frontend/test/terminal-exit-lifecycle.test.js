@@ -108,7 +108,12 @@ class FakeNode {
     if (!list) return;
     this.listeners.set(name, list.filter((item) => item !== fn));
   }
+  closest(selector) {
+    for (let node = this; node; node = node.parentNode) if (matchesSingle(node, selector)) return node;
+    return null;
+  }
   dispatchEvent(event) {
+    if (!event.target) event.target = this;
     const list = [...(this.listeners.get(event.type) || [])];
     let last;
     for (const fn of list) last = fn(event);
@@ -684,15 +689,15 @@ test('abnormal exit shows red error indicator and stays visible when collapsed f
   // 4. Normal exit (code 0) and manual close stay non-error and fold cleanly.
   await h.sessionController.openFromList({ id: 'antigravity:normal-exit', provider: 'antigravity', dir: 'D:/work', name: 'Normal Exit' });
   h.terminalController.handleExit('antigravity:normal-exit', { code: 0, hasCode: true });
-  const normalRow = rowOf('antigravity:normal-exit');
-  assert.equal(normalRow.querySelector('.s-indicator').dataset.indicator, 'none');
-  assert.equal(normalRow.classList.contains('fold-hidden'), true);
+  assert.equal(rowOf('antigravity:normal-exit'), undefined);
 
   await h.sessionController.openFromList({ id: 'antigravity:manual-kill', provider: 'antigravity', dir: 'D:/work', name: 'Manual Kill' });
   h.sessionController.closeRealSession('antigravity:manual-kill');
-  const killedRow = rowOf('antigravity:manual-kill');
-  assert.equal(killedRow.querySelector('.s-indicator').dataset.indicator, 'none');
-  assert.equal(killedRow.classList.contains('fold-hidden'), true);
+  assert.equal(rowOf('antigravity:manual-kill'), undefined);
+  h.listRoot.querySelector('.group-head').click();
+  for (const id of ['antigravity:normal-exit', 'antigravity:manual-kill']) {
+    assert.equal(rowOf(id).querySelector('.s-indicator').dataset.indicator, 'none');
+  }
 });
 
 test('repeated session row clicks share one launch and a killed runtime can be reopened', async () => {
@@ -700,6 +705,8 @@ test('repeated session row clicks share one launch and a killed runtime can be r
   let release;
   const h = createHarness({history: [row], StartSession: () => new Promise(resolve => { release = resolve; })});
   await h.init();
+  assert.equal(h.listRoot.querySelector('.session-item'), null);
+  h.listRoot.querySelector('.group-head').click();
   const item = h.listRoot.querySelector('.session-item');
   item.click();
   item.click();

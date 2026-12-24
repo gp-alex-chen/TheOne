@@ -1,4 +1,5 @@
 import { dirIdentity, leafOf } from '../utils.js';
+import { isActiveSession, resolveLiveSessionToken } from './identity.js';
 import { providerDisplayName } from '../agents/capabilities.js';
 import { formatProjectUsage, formatProjectUsageTitle } from '../usage/format.js';
 import { paintProviderStatusIcon, renderProviderBadge } from './provider-icons.js';
@@ -11,8 +12,10 @@ import {
   projectNavigationStats,
   shouldFoldSession,
 } from './presentation.js';
-import { orderProjectGroups } from './order.js';
-import { mountReviewConnections, updateReviewConnections } from '../reviews/flow.js';
+import { renderSidebar, clearSidebar } from './sidebar.js';
+import { selectNavigation } from './navigation.js';
+import { createSearchWindow } from './search-window.js';
+import { mountReviewConnections, updateReviewConnections, disposeReviewConnections } from '../reviews/flow.js';
 
 // Normalize paths once per render. Prefer exact paths, then the first
 // matching Windows alias, even while project requests finish out of order.
@@ -25,75 +28,85 @@ function projectUsageLookup(usageByProject) {
   return (dir, identity) => usageByProject?.has(dir) ? usageByProject.get(dir) : byIdentity.get(identity);
 }
 
-function projectLabels(groups) {
-  const labels = new Map();
-  const byName = new Map();
-  for (const group of groups) {
-    if (!group.identity) {
-      labels.set(group.identity, '未指定项目');
-      continue;
-    }
-    const dir = group.projectDir || group.dir;
-    const parts = dir.trim().replaceAll('\\', '/').split('/').filter(Boolean);
-    const leaf = /^[A-Za-z]:\/$/.test(dir.trim().replaceAll('\\', '/')) ? dir : parts.at(-1) || dir;
-    const entry = { identity: group.identity, dir, leaf, parents: parts.slice(0, -1) };
-    const key = leaf.toLowerCase();
-    if (!byName.has(key)) byName.set(key, []);
-    byName.get(key).push(entry);
+function visibleIDs(items, state, identity, agentController, isOpened) {
+  const visible = new Set();
+  const openParents = new Set();
+  for (const item of items) {
+    if (shouldFoldSession({state, id: item.id, dir: identity, classification: agentController.classifyAgent(item.id, item.provider)})) continue;
+    visible.add(item.id);
+    if (isOpened(item)) openParents.add(item.id);
   }
-  for (const entries of byName.values()) {
-    for (const entry of entries) {
-      let label = entry.leaf;
-      if (entries.length > 1) {
-        // Use the shortest parent suffix that distinguishes this directory.
-        let qualifier = entry.dir;
-        for (let depth = 1; depth <= entry.parents.length; depth++) {
-          const suffix = entry.parents.slice(-depth).join('/');
-          if (entries.every(other => other === entry
-            || other.parents.slice(-depth).join('/').toLowerCase() !== suffix.toLowerCase())) {
-            qualifier = suffix;
-            break;
-          }
-        }
-        label += ' · ' + qualifier;
-      }
-      labels.set(entry.identity, label);
-    }
+  for (const item of items) {
+    if (openParents.has(item.reviewParentId)) visible.add(item.id);
+    if (item.reviewParentId && visible.has(item.id)) visible.add(item.reviewParentId);
   }
-  return labels;
+  return visible;
 }
 
-export function groupSessionsByProject(list, { projects = [], favoriteProjects = [] } = {}) {
-  const groups = new Map();
-  for (const session of list) {
-    const identity = dirIdentity(session.dir);
-    if (!groups.has(identity)) {
-      groups.set(identity, {
-        identity,
-        dir: session.dir,
-        projectDir: null,
-        items: [],
-      });
-    }
-    groups.get(identity).items.push(session);
-  }
-  for (const projectDir of Array.isArray(projects) ? projects : []) {
-    const identity = dirIdentity(projectDir);
-    const existing = groups.get(identity);
-    if (existing) {
-      if (!existing.projectDir) existing.projectDir = projectDir;
-      continue;
-    }
-    groups.set(identity, {
-      identity,
-      dir: projectDir,
-      projectDir,
-      items: [],
-    });
-  }
+const bindings = new WeakMap();
+const rowEvents = ['click', 'keydown', 'contextmenu', 'dragstart', 'dragend'];
 
-  const orderedGroups = orderProjectGroups(groups.values(), favoriteProjects, { identify: dirIdentity });
-  return { orderedGroups, labels: projectLabels(orderedGroups) };
+function bindRows(root, actions) {
+  let binding = bindings.get(root);
+  if (!binding) {
+    binding = {handle: event => handleRow(event, binding)};
+    for (const type of rowEvents) root.addEventListener(type, binding.handle);
+    bindings.set(root, binding);
+  }
+  Object.assign(binding, actions);
+}
+
+export function disposeSessionList(root) {
+  const binding = bindings.get(root);
+  if (!binding) return;
+  for (const type of rowEvents) root.removeEventListener(type, binding.handle);
+  bindings.delete(root);
+  root.classList.remove('search-window');
+  disposeReviewConnections(root);
+  clearSidebar(root);
+}
+
+function handleRow(event, {rows, onOpen, onClose, onContextMenu}) {
+  const item = event.target.closest('.session-item');
+  if (!item || item.inert) return;
+  const row = rows.get(item.dataset.id);
+  if (!row) return;
+  const {session, provider, canOpenMenu} = row;
+  if (event.type === 'dragstart') return beginReferenceDrag(session, event);
+  if (event.type === 'dragend') return endReferenceDrag(event);
+  if (event.type === 'keydown' && event.target !== item) return;
+  const more = event.target.closest('.s-more');
+  const close = event.target.closest('.s-close');
+  if (event.type === 'click' && close) {
+    event.stopPropagation();
+    if (!close.hidden) return onClose(session.id);
+    return;
+  }
+  const shortcut = event.type === 'keydown' && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'));
+  if (event.type === 'contextmenu' || more || shortcut) {
+    event.preventDefault();
+    if (more && event.type === 'click') event.stopPropagation();
+    if (!canOpenMenu) return;
+    let {clientX: x, clientY: y} = event;
+    if (event.type !== 'contextmenu') {
+      const rect = (more || item).getBoundingClientRect?.();
+      x = rect ? rect.left + (more ? 0 : 20) : x ?? 40;
+      y = rect ? rect.bottom + 2 : y ?? 40;
+    }
+    onContextMenu(x, y, {
+      type: 'session', id: session.id, dir: session.dir, name: session.name, provider,
+      ...(session.reviewParentId ? {reviewParentId: session.reviewParentId} : {}),
+      ...(session.reviewId ? {reviewId: session.reviewId} : {}),
+      ...(session.deletionPending ? {deletionPending: true} : {}),
+      ...(session.temporary ? { temporary: true } : {}),
+    });
+    return;
+  }
+  if (event.type === 'keydown') {
+    if (!['Enter', ' '].includes(event.key)) return;
+    event.preventDefault();
+  }
+  if (!session.reviewContext) return onOpen(session);
 }
 
 export function renderSessionList({
@@ -109,130 +122,103 @@ export function renderSessionList({
   onOpen,
   onClose,
   onContextMenu,
-  usageByProject = new Map(),
-  forceExpanded = false,
-  projectStats = projectNavigationStats(list, state, { identify: dirIdentity, classify: id => agentController.classifyAgent(id) }),
-  skipPresentation = false,
+  usageByProject,
+  searchQuery = '',
+  openedOnly = false,
+  isOpened = item => Boolean(resolveLiveSessionToken(state, item.id)),
+  historyIncomplete = false,
 }) {
-  for (const session of list) {
-    state.sessionNames.set(session.id, session.name);
-    state.sessionProviders?.set(session.id, session.provider || 'claude');
-  }
-  const projectUsage = projectUsageLookup(usageByProject);
-  const { orderedGroups, labels } = groupSessionsByProject(list, { projects, favoriteProjects });
-  listRoot.innerHTML = '';
-  for (const { identity, dir, projectDir, items, favorite: isFavorite } of orderedGroups) {
-    const startDir = projectDir || dir;
-    const isProject = Boolean(projectDir);
-    const group = el('div', 'group');
-    if (!forceExpanded && state.collapsedDirs.has(identity)) group.classList.add('collapsed');
-    const head = el('div', 'group-head');
-    head.dataset.dir = identity;
-    head.dataset.collapseLocked = String(Boolean(forceExpanded));
-    head.tabIndex = 0;
-    head.setAttribute('role', 'button');
-    head.setAttribute('aria-expanded', String(!group.classList.contains('collapsed')));
-    const folder = el('span', 'folder-icon');
-    folder.classList.toggle('favorite', isFavorite);
-    folder.title = isFavorite ? '已收藏项目' : (isProject ? '项目文件夹' : '会话目录');
-    folder.setAttribute('aria-hidden', 'true');
-    folder.innerHTML = [
-      '<svg class="folder-open" xmlns="http://www.w3.org/2000/svg" width="16" height="16"',
-      ' viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"',
-      ' stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-2.9',
-      'A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95',
-      ' 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81',
-      ' 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>',
-      '<svg class="folder-closed" xmlns="http://www.w3.org/2000/svg" width="16" height="16"',
-      ' viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"',
-      ' stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2',
-      'V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4',
-      'a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="M2 10h20"/></svg>',
-    ].join('');
-    const name = el('span', 'group-name', labels.get(identity));
-    name.title = startDir;
-    head.dataset.favorite = String(isFavorite);
-    const summary = projectUsage(dir, identity);
-    const usageText = formatProjectUsage(summary);
-    const usage = el('span', 'group-usage', usageText);
-    usage.hidden = !usageText;
-    usage.title = formatProjectUsageTitle(summary);
-    const plus = el('button', 'plus');
-    plus.type = 'button';
-    plus.title = '在 ' + startDir + ' 新建会话';
-    plus.setAttribute('aria-label', '在「' + (labels.get(identity) || '项目') + '」中新建会话');
-    plus.setAttribute('aria-haspopup', 'menu');
-    plus.setAttribute('aria-expanded', 'false');
-    plus.innerHTML = [
-      '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"',
-      ' fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"',
-      ' stroke-linejoin="round"><path d="M5 12h14M12 5v14"/></svg>',
-    ].join('');
-    plus.addEventListener('click', (event) => {
-      event.stopPropagation();
-      return onStartNew(startDir, event);
-    });
-    head.addEventListener('click', () => onToggleGroup(identity, group, folder));
-    head.addEventListener('contextmenu', (event) => {
-      event.preventDefault();
-      onContextMenu(event.clientX, event.clientY, {
-        type: 'directory', dir: startDir, favorite: isFavorite,
-      });
-    });
-    const count = el('span', 'group-count');
-    const navigation = projectStats.get(identity) || { total: 0, opened: 0, attention: 0, unread: 0 };
-    count.textContent = navigation.opened + '/' + navigation.total;
-    head.append(folder, name, count, usage, plus);
-    group.appendChild(head);
+  const { orderedGroups, labels } = selectNavigation(list, {
+    projects, favoriteProjects, searchQuery, openedOnly, isOpened,
+  });
+  const forceExpanded = Boolean(searchQuery || openedOnly);
+  const readWindow = createSearchWindow(listRoot, orderedGroups, searchQuery);
+  let mounted = readWindow ? readWindow() : orderedGroups;
+  let projectStats;
 
-    const body = el('div', 'group-body');
-    for (const session of items) {
-      body.appendChild(renderSessionRow({
-        session,
-        state,
-        agentController,
-        el,
-        onOpen,
-        onClose,
-        onContextMenu,
-        forceVisible: forceExpanded,
-      }));
-    }
-    group.appendChild(body);
-    const attention = el('div', 'group-attention');
-    attention.textContent = [navigation.attention ? navigation.attention + ' 待处理' : '', navigation.unread ? navigation.unread + ' 未读' : ''].filter(Boolean).join(' · ');
-    attention.hidden = !group.classList.contains('collapsed') || (!navigation.attention && !navigation.unread);
-    group.appendChild(attention);
-    head.addEventListener('keydown', event => {
-      if (event.target !== head) return;
-      if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
-        event.preventDefault();
-        const rect = head.getBoundingClientRect?.();
-        onContextMenu(rect ? rect.left + 20 : 40, rect ? rect.bottom + 2 : 40, {
-          type: 'directory', dir: startDir, favorite: isFavorite,
-        });
-        return;
+  function paint(folding = null) {
+    const projectUsage = projectUsageLookup(usageByProject ?? state.usageByProject);
+    const rows = new Map();
+    const groups = mounted.map(({identity, dir, projectDir, items, favorite, top, inset}) => {
+      const collapsed = !forceExpanded && state.collapsedDirs.has(identity);
+      const shown = collapsed && visibleIDs(items, state, identity, agentController, isOpened);
+      const sessions = [];
+      for (const session of items) {
+        const folded = collapsed && !shown.has(session.id);
+        if (folded && folding !== identity) continue;
+        const provider = session.provider || 'claude';
+        const row = {
+          session, provider, folded,
+          providerName: providerDisplayName(state, provider),
+          draggable: isDraggableReferenceProvider(provider) && !session.reviewContext && !session.temporary && !session.deletionPending,
+          canOpenMenu: !session.reviewContext && (!session.temporary || provider === 'antigravity' || Boolean(session.reviewId)),
+        };
+        sessions.push(row);
+        rows.set(session.id, row);
       }
-      if (!['Enter', ' '].includes(event.key)) return;
-      event.preventDefault();
-      onToggleGroup(identity, group, folder);
+      const startDir = projectDir || dir;
+      const summary = projectUsage(dir, identity);
+      const label = labels.get(identity);
+      return {
+        identity, startDir, label, favorite, collapsed, forceExpanded, sessions, top, inset,
+        folderTitle: favorite ? '已收藏项目' : (projectDir ? '项目文件夹' : '会话目录'),
+        usage: formatProjectUsage(summary), usageTitle: formatProjectUsageTitle(summary),
+        start: event => onStartNew(startDir, event),
+        toggle: head => onToggleGroup(identity, head.parentNode),
+        menu: (x, y) => onContextMenu(x, y, {type: 'directory', dir: startDir, favorite}),
+      };
     });
-    listRoot.appendChild(group);
+    bindRows(listRoot, {rows, onOpen, onClose, onContextMenu});
+    renderSidebar(listRoot, groups, el);
+    mountReviewConnections({listRoot, state, agentController});
+    updateNavigationPresentation({listRoot, state, agentController, projectStats, historyIncomplete});
   }
-  mountReviewConnections({ listRoot, state, agentController });
-  if (!skipPresentation) updateNavigationPresentation({ listRoot, state, agentController, projectStats });
+
+  function refresh(incomplete, folding) {
+    historyIncomplete = incomplete;
+    projectStats = projectNavigationStats(list, state, {
+      identify: dirIdentity, classify: id => agentController.classifyAgent(id),
+    });
+    paint(folding);
+  }
+
+  function refreshViewport() {
+    const next = readWindow?.();
+    if (!next) return false;
+    mounted = next;
+    paint();
+    return true;
+  }
+
+  refresh(historyIncomplete);
+  return {snapshot: list, refresh, refreshViewport};
+}
+
+export function syncActiveRow(item, state) {
+  const active = isActiveSession(state, item.dataset.id);
+  item.classList.toggle('active', active);
+  item.setAttribute('aria-current', String(active));
 }
 
 export function updateNavigationPresentation({ listRoot, state, agentController, projectStats, historyIncomplete = false }) {
   for (const item of listRoot.querySelectorAll('.session-item')) {
-    const info = sessionPresentation(state, item.dataset.id, agentController.classifyAgent(item.dataset.id));
+    const info = sessionPresentation(state, item.dataset.id, agentController.classifyAgent(item.dataset.id, item.dataset.provider));
     const deletionPending = item.dataset.deletionPending === 'true';
     paintSessionIndicator(item.querySelector('.s-indicator'), sidebarIndicator(info, { deletionPending }));
     syncSessionRowTitle(item, info, deletionPending);
     const badge = item.querySelector('.badge');
     if (badge) {
       if (badge.dataset) badge.dataset.deletionPending = String(deletionPending);
-      agentController.repaintBadge?.(badge);
+      if (agentController.repaintBadge) agentController.repaintBadge(badge);
+      else {
+        const name = item.dataset.providerName;
+        const note = item.dataset.temporary === 'true'
+          ? badge.dataset.provider === 'antigravity' ? ' · 退出时确认保存后恢复' : ' · 临时终端，重启不自动恢复' : '';
+        badge.title = name + ' · ' + (deletionPending ? '删除待核验' : info.statusText) + note;
+        badge.setAttribute('role', 'img');
+        badge.setAttribute('aria-label', badge.title);
+        paintProviderStatusIcon(badge, badge.dataset.provider);
+      }
     }
     item.classList.toggle('has-unread', info.unread);
     const folded = item.classList.contains('fold-hidden');
@@ -251,7 +237,7 @@ export function updateNavigationPresentation({ listRoot, state, agentController,
     const actions = item.querySelector('.s-actions');
     if (actions) actions.hidden = (!more || more.hidden) && (!close || close.hidden);
     item.setAttribute('aria-hidden', String(folded));
-    item.setAttribute('aria-current', String(item.classList.contains('active')));
+    syncActiveRow(item, state);
   }
   for (const head of listRoot.querySelectorAll('.group-head')) {
     const group = head.parentNode;
@@ -348,134 +334,6 @@ export function updateProjectUsageLabels({ listRoot, usageByProject }) {
     if (usage.hidden !== !usageText) usage.hidden = !usageText;
     if (usage.title !== title) usage.title = title;
   }
-}
-
-function renderSessionRow({
-  session,
-  state,
-  agentController,
-  el,
-  onOpen,
-  onClose,
-  onContextMenu,
-  forceVisible = false,
-}) {
-  const item = el('div', 'session-item');
-  const provider = session.provider || 'claude';
-  const providerName = providerDisplayName(state, provider);
-  item.dataset.id = session.id;
-  item.dataset.provider = provider;
-  item.dataset.name = session.name || '';
-  item.dataset.providerName = providerName;
-  item.dataset.time = session.time || '';
-  item.dataset.rawDir = session.dir || '';
-  item.dataset.temporary = String(Boolean(session.temporary));
-  item.dataset.exitedTemporary = String(Boolean(session.exitedTemporary));
-  item.dataset.deletionPending = String(Boolean(session.deletionPending));
-  if (session.reviewParentId) {
-    item.classList.add('review-session');
-    item.dataset.reviewParentId = session.reviewParentId;
-    if (session.reviewId) item.dataset.reviewId = session.reviewId;
-  }
-  if (session.reviewContext) {
-    item.classList.add('review-context');
-    item.tabIndex = -1;
-  } else {
-    item.tabIndex = 0;
-    item.setAttribute('role', 'button');
-  }
-  item.dataset.dir = dirIdentity(session.dir);
-  const classification = agentController.classifyAgent(session.id);
-  if (shouldFoldSession({
-    state,
-    id: session.id,
-    dir: item.dataset.dir,
-    classification,
-    forceExpanded: forceVisible,
-  })) {
-    item.classList.add('fold-hidden');
-  }
-
-  const info = sessionPresentation(state, session.id, classification);
-  const nameRow = el('div', 's-name');
-  const badge = el('span', 'badge idle', '●');
-  badge.dataset.id = session.id;
-  badge.dataset.deletionPending = String(Boolean(session.deletionPending));
-  item.draggable = isDraggableReferenceProvider(provider) && !session.reviewContext && !session.temporary && !session.deletionPending;
-  if (item.draggable) {
-    item.addEventListener('dragstart', event => beginReferenceDrag(session, event));
-    item.addEventListener('dragend', endReferenceDrag);
-  }
-  syncSessionRowTitle(item, info, Boolean(session.deletionPending));
-  badge.dataset.provider = provider;
-  badge.dataset.temporary = String(Boolean(session.temporary));
-  badge.title = providerName + ' · ' + (session.deletionPending ? '删除待核验' : info.statusText) + (session.temporary
-    ? provider === 'antigravity' ? ' · 退出时确认保存后恢复' : ' · 临时终端，重启不自动恢复' : '');
-  badge.setAttribute('role', 'img');
-  badge.setAttribute('aria-label', badge.title);
-  paintProviderStatusIcon(badge, provider);
-  agentController.repaintBadge?.(badge);
-  nameRow.append(badge, el('span', 's-name-text', session.name));
-
-  const canOpenMenu = !session.reviewContext && (!session.temporary || provider === 'antigravity' || Boolean(session.reviewId));
-  const menuTarget = () => ({
-    type: 'session', id: session.id, dir: session.dir, name: session.name, provider,
-    ...(session.reviewParentId ? {reviewParentId: session.reviewParentId} : {}),
-    ...(session.reviewId ? {reviewId: session.reviewId} : {}),
-    ...(session.deletionPending ? {deletionPending: true} : {}),
-    ...(session.temporary ? { temporary: true } : {}),
-  });
-  const moreButton = el('button', 's-more', '⋯');
-  moreButton.type = 'button';
-  moreButton.hidden = !canOpenMenu;
-  moreButton.tabIndex = canOpenMenu ? 0 : -1;
-  moreButton.setAttribute('aria-label', '更多操作 ' + session.name);
-  moreButton.title = '更多操作（审核 / 重命名 / 归档）';
-  moreButton.addEventListener('click', (event) => {
-    event.stopPropagation();
-    if (!canOpenMenu) return;
-    const rect = moreButton.getBoundingClientRect?.();
-    onContextMenu(rect ? rect.left : event.clientX ?? 40, rect ? rect.bottom + 2 : event.clientY ?? 40, menuTarget());
-  });
-
-  const indicator = el('span', 's-indicator');
-  indicator.setAttribute('aria-hidden', 'true');
-  paintSessionIndicator(indicator, sidebarIndicator(info, { deletionPending: Boolean(session.deletionPending) }));
-  const showClose = Boolean(info.live && !session.reviewContext && !session.deletionPending);
-  const closeButton = el('button', 's-close', '×');
-  closeButton.type = 'button';
-  closeButton.hidden = !showClose;
-  closeButton.tabIndex = showClose ? 0 : -1;
-  closeButton.setAttribute('aria-label', '关闭会话 ' + session.name);
-  closeButton.title = '关闭此终端连接';
-  closeButton.addEventListener('click', (event) => {
-    event.stopPropagation();
-    onClose(session.id);
-  });
-  const actions = el('span', 's-actions');
-  actions.hidden = !canOpenMenu && !showClose;
-  actions.append(moreButton, closeButton);
-  nameRow.append(indicator, actions);
-  item.appendChild(nameRow);
-  item.addEventListener('click', () => { if (!session.reviewContext) onOpen(session); });
-  item.addEventListener('keydown', event => {
-    if (event.target !== item) return;
-    if (canOpenMenu && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
-      event.preventDefault();
-      const rect = item.getBoundingClientRect?.();
-      onContextMenu(rect ? rect.left + 20 : 40, rect ? rect.bottom + 2 : 40, menuTarget());
-      return;
-    }
-    if (!['Enter', ' '].includes(event.key)) return;
-    event.preventDefault();
-    if (!session.reviewContext) onOpen(session);
-  });
-  item.addEventListener('contextmenu', (event) => {
-    event.preventDefault();
-    if (!canOpenMenu) return;
-    onContextMenu(event.clientX, event.clientY, menuTarget());
-  });
-  return item;
 }
 
 export function renderHiddenSessions({

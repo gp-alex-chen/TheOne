@@ -73,7 +73,7 @@ test('all CSS variable references have a token declaration or dynamic ownership'
     'dot', 'term-bg', 'theme-bg', 'theme-fg',
     'terminal-split-columns-first', 'terminal-split-columns-second',
     'terminal-split-rows-first', 'terminal-split-rows-second',
-    'sidebar-width',
+    'sidebar-width', 'search-height', 'search-row', 'search-header',
     'agent-ring-x', 'agent-ring-y',
   ]);
   for (const file of fs.readdirSync(stylesDir).filter((name) => name.endsWith('.css'))) {

@@ -200,7 +200,7 @@ test('bootstrap creates controllers around one shared state and wires callbacks'
   assert.equal(typeof fixture.calls.factories.session.onPair, 'function');
   fixture.calls.factories.agent.setStatus('临时消息', 'ok');
   assert.equal(fixture.elements.get('status-message').textContent, '临时消息');
-  fixture.calls.factories.agent.refreshFoldState();
+  fixture.calls.factories.agent.onUnreadChange();
   fixture.calls.factories.terminal.onActivate();
   await fixture.calls.factories.terminal.writeClipboard('复制内容');
   assert.equal(await fixture.calls.factories.terminal.readClipboard(), 'runtime clipboard');
@@ -1761,6 +1761,7 @@ test('shortcuts triggered while holding a left-click to dismiss context menu do 
   await f.app.start();
   await f.app.controllers.session.openFromList(sessionA);
   await f.app.controllers.session.loadSessions({ quiet: true, fresh: true });
+  listRoot.children[0].children[0].click();
   const rows = listRoot.children[0].children[1].children;
   const rowA = rows.find((r) => r.dataset.id === sessionA.id);
   const rowB = rows.find((r) => r.dataset.id === sessionB.id);

@@ -4,13 +4,14 @@ import {attachModalBehavior} from '../ui/modal.js';
 import {historyResponse} from './history.js';
 import {mergeProviderRows} from './order.js';
 import {listSig} from './pairing.js';
+import {matchesSearch} from './navigation.js';
 import {renderHiddenSessions} from './view.js';
 
 export function createSessionArchive({
   state, backend, hiddenPanel, hiddenCount, hiddenButton, archiveOverlay, archiveDialog,
   archiveSearch, archiveClose, documentRef, workspaceRoot, el, setStatus,
   getGeneration, getFilterGeneration, getProviders, importedDirectories, prepareProviderRows,
-  withAntigravityAlias, matchesSearch, loadSessions,
+  withAntigravityAlias, loadSessions,
 }) {
   const archiveByProvider = new Map();
   let hiddenOpen = false;

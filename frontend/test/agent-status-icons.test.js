@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAppState } from '../src/state/app-state.js';
+import { updateNavigationPresentation } from '../src/sessions/view.js';
 import { createAgentController } from '../src/agents/controller.js';
 
 function classListOf(initial = []) {
@@ -48,11 +49,12 @@ function fixture(provider) {
     },
     title: '',
     classList: classListOf(['session-item']),
+    setAttribute(name, value) { this[name] = String(value); },
     querySelector: (selector) => selector === '.badge' ? badge : selector === '.s-indicator' ? indicator : null,
   };
   const listRoot = {
     querySelector: () => item,
-    querySelectorAll: (selector) => selector === '.session-item' ? [item] : [badge],
+    querySelectorAll: selector => selector === '.session-item' ? [item] : [],
   };
   state.sessionProviders.set('session', provider);
   state.agentProviders.set(provider, {
@@ -62,6 +64,7 @@ function fixture(provider) {
   const timeouts = [];
   const controller = createAgentController({
     state, listRoot, documentRef: null, GetAgents: async () => [], DebugLog() {}, setStatus() {},
+    onUnreadChange: () => updateNavigationPresentation({listRoot, state, agentController: controller, projectStats: new Map()}),
     setTimeoutFn: (callback) => { timeouts.push(callback); return timeouts.length; }, clearTimeoutFn() {},
   });
   return { state, item, badge, indicator, controller, timeouts };

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAppState } from '../src/state/app-state.js';
 import { createAgentController } from '../src/agents/controller.js';
-import { renderSessionList, renderHiddenSessions, syncTruncatedSessionNames, updateNavigationPresentation, updateProjectUsageLabels } from '../src/sessions/view.js';
+import { renderSessionList, disposeSessionList, renderHiddenSessions, syncTruncatedSessionNames, updateNavigationPresentation, updateProjectUsageLabels } from '../src/sessions/view.js';
 import { FakeNode, session } from './fixtures/session-ui.js';
 
 function renderProjectGroups(
@@ -42,6 +42,36 @@ function iconTestElement(tag, className, text) {
   return node;
 }
 
+test('reused sidebar rows act on the latest session and release their handlers on disposal', () => {
+  const listRoot = new FakeNode();
+  const state = createAppState();
+  const opened = [];
+  const render = value => renderSessionList({
+    listRoot, list: [value], state, el: iconTestElement,
+    agentController: { classifyAgent: () => 'idle' },
+    onOpen: row => opened.push(row),
+  });
+  render(session('s1'));
+  const row = listRoot.querySelector('.session-item');
+  const latest = {...session('s1'), updatedAtMs: 42};
+  render(latest);
+  assert.equal(listRoot.querySelector('.session-item'), row);
+  row.querySelector('.s-name-text').click();
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0], latest);
+  latest.name = 'renamed';
+  render(latest);
+  assert.equal(listRoot.querySelector('.s-name-text').textContent, 'renamed');
+  row.click();
+  assert.equal(opened.length, 1);
+  disposeSessionList(listRoot);
+  assert.equal(listRoot.children.length, 0);
+  assert.equal(listRoot.listeners.size, 0);
+  render(session('s2'));
+  listRoot.querySelector('.session-item').click();
+  assert.deepEqual(opened.map(item => item.id), ['s1', 's2']);
+});
+
 test('session rows keep their custom context menu and prevent the native menu', () => {
   const listRoot = new FakeNode();
   let opened = null;
@@ -69,7 +99,7 @@ test('session rows keep their custom context menu and prevent the native menu', 
     clientY: 34,
     preventDefault() { this.prevented = true; },
   };
-  row.listeners.get('contextmenu')(event);
+  row.dispatchEvent(Object.assign(event, {type: 'contextmenu', bubbles: true}));
 
   assert.equal(event.prevented, true);
   assert.deepEqual(opened, {
@@ -219,6 +249,7 @@ test('collapsed group renders the closed folder variant', () => {
 
   const group = listRoot.children[0];
   assert.equal(group.classList.contains('collapsed'), true);
+  assert.equal(listRoot.querySelectorAll('.session-item').length, 0);
   assert.match(group.children[0].children[0].innerHTML, /folder-closed/);
 });
 
@@ -426,8 +457,8 @@ test('temporary Claude and Codex review sessions still open their context menu',
     onContextMenu: (x, y, target) => opened.push({ x, y, target }),
   });
   const [reviewRow, plainRow] = listRoot.children[0].children[1].children;
-  reviewRow.listeners.get('contextmenu')({ clientX: 10, clientY: 20, preventDefault() {} });
-  plainRow.listeners.get('contextmenu')({ clientX: 10, clientY: 20, preventDefault() {} });
+  reviewRow.dispatchEvent({type: 'contextmenu', bubbles: true, clientX: 10, clientY: 20, preventDefault() {} });
+  plainRow.dispatchEvent({type: 'contextmenu', bubbles: true, clientX: 10, clientY: 20, preventDefault() {} });
   assert.equal(opened.length, 1);
   assert.equal(opened[0].target.reviewId, 'rev-1');
   assert.equal(opened[0].target.temporary, true);
@@ -452,9 +483,12 @@ test('more action button and Shift+F10 open session context menu while review-co
   const moreBtn = normalRow.children[0].children[3].children[0];
   assert.equal(moreBtn.hidden, false);
   assert.equal(normalRow.children[0].children[3].hidden, false);
+  moreBtn.getBoundingClientRect = () => ({left: 112, bottom: 62});
+  normalRow.getBoundingClientRect = () => ({left: 8, bottom: 72});
   moreBtn.click();
-  normalRow.listeners.get('keydown')({ target: normalRow, key: 'F10', shiftKey: true, preventDefault() {} });
+  normalRow.dispatchEvent({type: 'keydown', bubbles: true, key: 'F10', shiftKey: true, preventDefault() {} });
   assert.equal(opened.length, 2);
+  assert.deepEqual(opened.map(({x, y}) => [x, y]), [[112, 64], [28, 74]]);
   assert.equal(opened[0].target.id, 'normal-1');
   assert.equal(opened[1].target.id, 'normal-1');
 

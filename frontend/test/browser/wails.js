@@ -4,6 +4,12 @@ window.rows = [
   {id: 's1', dir, name: '前端审查与验证 · 一个足够长的中文会话标题用于检查发送栏的布局', provider: 'claude'},
   {id: 'codex:01900000-0000-7000-8000-000000000022', dir, name: 'Second', provider: 'codex'},
 ];
+if (location.search === '?large') {
+  window.rows = Array.from({length: 260}, (_, i) => ({
+    id: 'r' + i, dir: i < 180 ? dir : dir + '-other', provider: 'claude',
+    name: 'result ' + i + (i % 2 ? '' : ' 标题'.repeat(30)),
+  }));
+}
 const hidden = new Set();
 const restoring = location.search === '?restore';
 if (restoring) {
@@ -36,7 +42,7 @@ window.methods = {
   LoadPreferences: () => restoring ? {'terminal-layout-mode': 'grid-2x2'} : {},
   GetShell: () => 'cmd',
   ShellInstalled: () => true,
-  ListProjects: () => [dir],
+  ListProjects: () => location.search === '?large' ? [dir, dir + '-other'] : [dir],
   ListProjectFavorites: () => [],
   GetAgents: () => [],
   GetOpenSessionRefs: () => restoring ? rows.map(({id, provider}) => ({id, provider})) : [],

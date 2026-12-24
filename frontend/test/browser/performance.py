@@ -31,7 +31,12 @@ def workspace(browser, count, projects):
           window.frame = () => new Promise(resolve => requestAnimationFrame(() => resolve()));
         """ % (projects, count))
         page.goto(URL)
-        page.wait_for_function("n => document.querySelectorAll('.session-item').length === n", arg=count)
+        # Folded projects can have no mounted rows. The full counts come from history.
+        page.wait_for_function("""([count, projects]) => {
+          const badges = [...document.querySelectorAll('.group-count')];
+          return badges.length === projects &&
+            badges.reduce((n, badge) => n + Number(badge.textContent.split('/')[1]), 0) === count;
+        }""", arg=[count, projects])
         yield page
         if errors:
             raise AssertionError(errors)
@@ -52,26 +57,91 @@ def snapshot(client):
     return stats
 
 
-def history(browser, count, projects):
+def verify_search_results(page, count):
+    # Do this outside the timed sequence. Visit every viewport and verify
+    # the complete ID set, not just the first and last rendered windows.
+    result = page.evaluate("""async count => {
+      const input = document.querySelector('#session-search');
+      input.value = 'session';
+      input.dispatchEvent(new Event('input', {bubbles: true}));
+      await frame();
+      const root = document.querySelector('#session-list');
+      const height = root.scrollHeight;
+      const stride = root.clientHeight;
+      if (!stride || height <= stride) throw Error('no scroll range');
+      const seen = new Set();
+      let maxMounted = 0;
+      for (let y = 0; y < height; y += stride) {
+        root.scrollTop = y;
+        root.dispatchEvent(new Event('scroll'));
+        const mounted = root.querySelectorAll('.session-item');
+        maxMounted = Math.max(maxMounted, mounted.length);
+        for (const row of mounted) seen.add(row.dataset.id);
+      }
+      return {size: seen.size, complete: rows.slice(1).every(row => seen.has(row.id)),
+              last: seen.has('s' + count), maxMounted};
+    }""", count)
+    if result["size"] != count - 1 or not result["complete"] or not result["last"] or result["maxMounted"] > 80:
+        raise AssertionError(("scrolling search", count, result))
+    return result["maxMounted"]
+
+
+def history(browser, count, projects, *, layout="windowed"):
+    # Older builds mount either all history or just all search matches.
+    if layout not in ("eager", "folded", "windowed"):
+        raise ValueError(layout)
+    eager = layout == "eager"
     with workspace(browser, count, projects) as page:
-        elapsed = page.evaluate("async () => { await frame(); await frame(); return performance.now(); }")
+        ready = page.evaluate("async () => { await frame(); await frame(); return performance.now(); }")
         client = page.context.new_cdp_session(page)
-        report("history", sessions=count, projects=projects, readyMs=round(elapsed), **snapshot(client))
-        for query, expected in [("needle", 1), ("", count)]:
-            result = page.evaluate("""async query => {
-              const input = document.querySelector('#session-search');
+        result = dict(readyMs=round(ready, 2), **snapshot(client))
+        mounted = page.evaluate("document.querySelectorAll('.session-item').length")
+        if mounted != (count if eager else 0):
+            raise AssertionError(("initial mounted rows", mounted, count))
+
+        virtual = layout == "windowed" and count >= 1000
+        # Use the last project and last record, so the probe cannot succeed
+        # by rendering just the first N history entries.
+        for action, expected in [("expand", count // projects), ("collapse", 0),
+                                 ("broad", count - 1), ("needle", 1), ("clear", 0)]:
+            sample = page.evaluate("""async ([action, count, projects]) => {
               const start = performance.now();
-              input.value = query;
-              input.dispatchEvent(new Event('input', {bubbles: true}));
+              if (action === 'expand' || action === 'collapse') {
+                const head = [...document.querySelectorAll('.group-head')]
+                  .find(h => h.dataset.dir.endsWith('-' + (projects - 1)));
+                head.click();
+              } else {
+                const input = document.querySelector('#session-search');
+                input.value = action === 'clear' ? '' : action === 'broad' ? 'session' : 'session ' + (count - 1);
+                input.dispatchEvent(new Event('input', {bubbles: true}));
+              }
               const handler = performance.now() - start;
               await frame();
               await frame();
-              return {handlerMs: handler, twoFramesMs: performance.now() - start,
-                      matches: document.querySelectorAll('.session-item').length};
-            }""", query)
-            if result["matches"] != expected:
-                raise AssertionError(result)
-            report("search" if query else "clear", sessions=count, **result)
+              const elapsed = performance.now() - start;
+              const visible = document.querySelectorAll('.session-item:not(.fold-hidden)');
+              return {handler, elapsed, matches: visible.length,
+                      last: [...visible].some(row => row.dataset.id === 's' + count)};
+            }""", [action, count, projects])
+            if virtual and action == "broad":
+                if not 0 < sample["matches"] <= 80:
+                    raise AssertionError(("initial search window", count, sample))
+            elif sample["matches"] != expected or sample["last"] != bool(expected):
+                raise AssertionError((action, count, sample))
+            result[action + "Ms"] = round(sample["elapsed"], 2)
+            result[action + "HandlerMs"] = round(sample["handler"], 2)
+            if action == "collapse" and not eager:
+                page.wait_for_function("!document.querySelector('.session-item')")
+            if action == "broad":
+                wide = snapshot(client)
+                result.update(broadHeapMiB=wide["heapMiB"], broadListeners=wide["jsEventListeners"],
+                              broadMounted=sample["matches"])
+        if page.evaluate("document.querySelectorAll('.session-item').length") != mounted:
+            raise AssertionError("clearing search did not restore the folded list")
+        result["endHeapMiB"] = snapshot(client)["heapMiB"]
+        if virtual:
+            result["maxMounted"] = verify_search_results(page, count)
+        return result
 
 
 def expand_project(page):
@@ -236,7 +306,7 @@ if __name__ == "__main__":
     with sync_playwright() as pw:
         chrome = pw.chromium.launch(channel="chrome", headless=True)
         for n, dirs in [(100, 10), (1000, 50), (10000, 200)]:
-            history(chrome, n, dirs)
+            report("history", sessions=n, projects=dirs, **history(chrome, n, dirs))
         traffic(chrome)
         lifecycle(chrome)
         chrome.close()

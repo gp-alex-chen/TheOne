@@ -423,6 +423,17 @@ html[data-theme="light"] .brand-filter-icon {
     opacity .14s ease, transform .18s cubic-bezier(.2, 0, 0, 1),
     padding .18s cubic-bezier(.2, 0, 0, 1), margin .18s cubic-bezier(.2, 0, 0, 1);
 }
+/* Newly mounted rows use the same entrance as the old folded cards. */
+@starting-style {
+  .group[data-expanding] .session-item {
+    max-height: 0;
+    opacity: 0;
+    transform: translateY(-4px);
+    margin-block: 0;
+    padding-block: 0;
+    border-width: 0;
+  }
+}
 .session-item:hover {
   --session-surface: color-mix(in srgb, var(--text) 5%, var(--panel));
   background: var(--session-surface);
@@ -853,3 +864,16 @@ html[data-theme="light"] .session-item.active:hover {
 .session-item.review-context { opacity: .65; cursor: default; }
 .session-item.review-context:hover, .session-item.review-context:active { background: transparent; }
 .review-context .s-close, .review-context .s-more { display: none; }
+
+/* Large searches keep the full scroll extent, mounting only nearby cards. */
+#session-list.search-window { position: relative; overflow-anchor: none; }
+#session-list.search-window::before { content: ""; display: block; height: var(--search-height); }
+.search-window .group { position: absolute; left: 8px; right: 4px; margin: 0; }
+.search-window .group-head { height: var(--search-header); margin: 0; }
+.search-window .group-body .session-item {
+  height: var(--search-row);
+  margin-block: 0;
+  display: flex;
+  align-items: center;
+}
+.search-window .s-name { width: 100%; }

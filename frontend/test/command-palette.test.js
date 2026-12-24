@@ -66,6 +66,11 @@ function makeDomFixture() {
         },
       },
       append(...nodes) { nodes.forEach((child) => this.appendChild(child)); },
+      replaceChildren(...nodes) {
+        for (const child of this.children) child.parentNode = null;
+        this.children = [];
+        this.append(...nodes);
+      },
       appendChild(child) {
         child.parentNode = this;
         this.children.push(child);

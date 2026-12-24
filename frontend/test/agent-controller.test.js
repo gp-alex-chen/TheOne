@@ -21,7 +21,6 @@ function fixture(fetch = async () => []) {
     onTaskCompleted: (...args) => completions.push(args),
     setStatus: (message, kind) => statuses.push({ message, kind }),
     listRoot: null,
-    refreshFoldState: () => {},
     setIntervalFn: (callback, delay) => {
       const timer = { id: ++nextTimer, callback, delay };
       intervals.push(timer);
@@ -38,6 +37,18 @@ function fixture(fetch = async () => []) {
 }
 
 const agent = (sessionId, fields = {}) => ({ sessionId, ...fields });
+
+test('one agent snapshot publishes all completions in one sidebar update', () => {
+  const state = createAppState();
+  const updates = [];
+  const controller = createAgentController({
+    state, listRoot: null, documentRef: null, DebugLog() {}, setStatus() {},
+    onUnreadChange: () => updates.push([...state.unreadSessions]),
+  });
+  controller.applyAgents(['first', 'second'].map(id => agent(id, {kind: 'interactive', state: 'working'})));
+  controller.applyAgents([]);
+  assert.deepEqual(updates, [[], ['first', 'second']]);
+});
 
 test('Antigravity idle, errors and missing callbacks never imply successful completion', () => {
   const f = fixture();

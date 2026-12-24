@@ -89,6 +89,104 @@ class Workspace(unittest.TestCase):
         self.assertEqual(len(self.calls("TermKill")), 3)
         self.assertEqual(self.page.evaluate("listenerBalance"), {"resize": 0, "media": 0})
 
+    def test_folded_history_search_and_live_row(self):
+        self.page.goto(URL)
+        head = self.loc(".group-head")
+        rows = self.loc(".session-item")
+        counter = self.loc(".group-count")
+        expect(counter).to_have_text("0/2")
+        expect(rows).to_have_count(0)
+        head.press("Enter")
+        expect(rows).to_have_count(2)
+        expect(head).to_be_focused()
+        # An old transition finishing must never prune a reopened group.
+        settled = """() => !document.querySelector('.group').getAnimations({subtree: true})
+          .some(a => a.transitionProperty === 'max-height')"""
+        self.page.wait_for_function(settled)
+        head.evaluate("head => { head.click(); head.click(); }")
+        self.page.wait_for_function(settled)
+        expect(rows).to_have_count(2)
+        self.loc(FIRST).click()
+        expect(self.loc(".xterm")).to_be_visible()
+        head.click()
+        expect(rows).to_have_count(1)
+        expect(self.loc(FIRST)).to_have_attribute("aria-current", "true")
+        expect(counter).to_have_text("1/2")
+        eye = self.loc("#btn-eye")
+        eye.click()
+        expect(rows).to_have_count(0)
+        eye.click()
+        expect(self.loc(FIRST)).to_be_visible()
+        search = self.loc("#session-search")
+        search.fill("no-such-session")
+        expect(self.loc(".session-list-empty")).to_have_count(1)
+        search.fill("Second")
+        expect(self.loc(".session-list-empty")).to_have_count(0)
+        expect(self.loc(SECOND)).to_be_visible()
+        expect(counter).to_have_text("1/2")
+        search.clear()
+        expect(head).to_have_attribute("aria-expanded", "false")
+        expect(rows).to_have_count(1)
+        expect(self.loc(FIRST)).to_be_visible()
+        self.assertEqual(len(self.calls("StartSession")), 1)
+
+    def test_large_search_scrolling_focus_and_activation(self):
+        self.page.goto(URL + "?large")
+        expect(self.loc(".group-count")).to_have_text(["0/180", "0/80"])
+        search = self.loc("#session-search")
+        search.fill("result")
+        root = self.loc("#session-list")
+        rows = self.loc(".session-item")
+        first = self.loc('.session-item[data-id="r10"]')
+        first.focus()
+        root.evaluate("root => { root.scrollTop = 428 }")
+        expect(self.loc('.session-item[data-id="r27"]')).to_be_attached()
+        expect(first).to_be_focused()
+        self.press("Tab")
+        expect(first.locator(".s-more")).to_be_focused()
+
+        # Visit the whole scroll range, including the boundary between projects.
+        # Count cards intersecting the viewport, not just buffered cards.
+        self.page.set_viewport_size({"width": 1120, "height": 940})
+        seen = root.evaluate("""async root => {
+          const ids = new Set();
+          const height = root.scrollHeight;
+          const step = root.clientHeight * .8;
+          if (!step) throw Error('empty viewport');
+          for (let y = 0; y <= height + step; y += step) {
+            root.scrollTop = y;
+            await new Promise(requestAnimationFrame);
+            await new Promise(requestAnimationFrame);
+            if (root.scrollHeight !== height) throw Error('scroll extent shifted');
+            const bounds = root.getBoundingClientRect();
+            const rows = root.querySelectorAll('.session-item');
+            if (rows.length > 80) throw Error('mounted too many rows');
+            for (const row of rows) {
+              const box = row.getBoundingClientRect();
+              if (box.top < bounds.bottom && box.bottom > bounds.top) ids.add(row.dataset.id);
+            }
+            if (root.scrollTop + root.clientHeight >= height - 1) break;
+          }
+          return [...ids];
+        }""")
+        self.assertEqual(seen, ["r" + str(i) for i in range(260)])
+        last = self.loc('.session-item[data-id="r259"]')
+        expect(last).to_be_in_viewport()
+        last.click()
+        expect(self.loc(".xterm")).to_be_visible()
+        self.assertEqual(self.calls("StartSession")[0][0], "r259")
+        search.fill("result 259")
+        expect(rows).to_have_count(1)
+        expect(last).to_have_attribute("aria-current", "true")
+        search.fill("no-results")
+        expect(self.loc(".session-list-empty")).to_be_visible()
+        search.fill("result")
+        expect(last).to_be_in_viewport()
+        search.clear()
+        expect(rows).to_have_count(1)
+        expect(last).to_be_visible()
+        expect(self.loc(".group-count")).to_have_text(["1/80", "0/180"])
+
     def test_keyboard_and_menu_focus(self):
         self.start()
         row = self.loc(FIRST)

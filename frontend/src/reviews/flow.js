@@ -33,6 +33,7 @@ export function mountReviewConnections({listRoot, state, agentController}) {
   };
   for (const body of listRoot.querySelectorAll('.group-body')) {
     const rows = [...body.children].filter(row => row.classList.contains('session-item'));
+    if (!rows.some(row => row.dataset.reviewId)) continue;
     const byID = new Map(rows.map(row => [row.dataset.id, row]));
     const overlay = svg(documentRef, 'svg', {class: 'review-connections', 'aria-hidden': 'true', focusable: 'false'});
     const guides = svg(documentRef, 'g', {class: 'review-connection-guides'});

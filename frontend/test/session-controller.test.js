@@ -13,14 +13,6 @@ function makeFixture(options = {}) {
   const listRoot = new FakeNode();
   const addProjectButton = new FakeNode();
   let renderCount = 0;
-  Object.defineProperty(listRoot, 'innerHTML', {
-    get() { return ''; },
-    set(value) {
-      listRoot._innerHTML = String(value);
-      listRoot.children = [];
-      renderCount += 1;
-    },
-  });
   const hiddenPanel = new FakeNode();
   const hiddenCount = new FakeNode();
   const hiddenButton = new FakeNode();
@@ -221,6 +213,7 @@ function makeFixture(options = {}) {
     },
     setStatus: (message, kind) => statuses.push({ message, kind }),
     onProjects: (list) => projectCalls.push(list),
+    onVisibilityChange: () => { renderCount++; },
     loadReviews: options.loadReviews,
     onReview: options.onReview,
     getReusableReviews: options.getReusableReviews,
@@ -344,6 +337,7 @@ test('Antigravity review keeps its child relation after native observation, clos
   f.controller.handleAgentIdentities([{provider: 'antigravity', runtimeToken: rec.runtimeToken, sessionId: key, identityConfirmed: true, name: '审核结果'}]);
   f.controller.closeRealSession(rec.runtimeToken);
   await publishHistory(f, [{id: key, dir: 'work', provider: 'antigravity', name: '审核结果'}]);
+  expandProjects(f);
   const rows = f.listRoot.children[0].children[1].children;
   assert.deepEqual(rows.map(row => row.dataset.id), ['original', key]);
   assert.equal(rows[1].dataset.reviewParentId, 'original');
@@ -358,6 +352,7 @@ test('history refresh reloads a review relation captured at terminal close witho
     loadReviews: async () => {f.state.reviewSessions = [record];}});
   await f.controller.initialize();
   await f.controller.loadSessions();
+  expandProjects(f);
   const rows = f.listRoot.children[0].children[1].children;
   assert.deepEqual(rows.map(row => row.dataset.id), ['original', key]);
   assert.equal(rows[1].dataset.reviewParentId, 'original');
@@ -452,7 +447,7 @@ test('a restored Codex terminal switched to another thread cannot be opened or c
   assert.equal(f.state.terminals.get(filterCodex.id).labelText,label,'renaming old history must not rename the switched terminal');
   f.state.selectedProviders = new Set(['claude']);
   f.controller.refreshSessionVisibility();
-  assert.deepEqual(visibleIDs(f),['codex:01900000-0000-7000-8000-000000000002',filterClaude.id]);
+  assert.deepEqual(expandedIDs(f),['codex:01900000-0000-7000-8000-000000000002',filterClaude.id]);
 });
 
 function makeFilterFixture(options = {}) {
@@ -477,6 +472,17 @@ function makeFilterFixture(options = {}) {
     },
   });
   return { ...fixture, saved, queries, hiddenQueries };
+}
+
+function expandProjects(fixture) {
+  for (const group of [...fixture.listRoot.children]) {
+    if (group.classList.contains('collapsed')) group.children[0].click();
+  }
+}
+
+function expandedIDs(fixture) {
+  expandProjects(fixture);
+  return visibleIDs(fixture);
 }
 
 function visibleIDs(fixture) {
@@ -563,11 +569,11 @@ test('imports match the full normalized directory and scope archive, search, and
   const f = makeFixture({ projectResults: [[imported]], listResults: [rows], ListHiddenSessions: async () => rows });
   await f.controller.initialize();
   await refreshArchive(f, false);
-  assert.deepEqual(visibleIDs(f), ['included']);
+  assert.deepEqual(expandedIDs(f), ['included']);
   assert.equal(f.hiddenCount.textContent, ' · 1');
   assert.deepEqual(f.projectCalls.at(-1).map(row => row.id), ['included']);
   f.searchInput.value = 'Beta'; f.searchInput.dispatchEvent({ type: 'input' });
-  assert.deepEqual(visibleIDs(f), []);
+  assert.deepEqual(expandedIDs(f), []);
   assert.equal(f.listRoot.children[0].textContent, '没有匹配的项目或会话');
 });
 
@@ -629,11 +635,11 @@ test('saved imports and prior open sessions survive a fresh renderer without imp
   persisted.open = [...first.state.terminals.keys()];
   const restarted = make(); await restarted.controller.initialize();
   assert.deepEqual(restarted.state.projects, ['C:/chosen']);
-  assert.deepEqual(visibleIDs(restarted), ['restored', 'selected']);
+  assert.deepEqual(expandedIDs(restarted), ['restored', 'selected']);
   assert.equal(restarted.state.terminals.has('restored'), true);
   assert.deepEqual(restarted.projectAddCalls, []);
   restarted.controller.closeRealSession('restored');
-  assert.deepEqual(visibleIDs(restarted), ['selected']);
+  assert.deepEqual(expandedIDs(restarted), ['selected']);
 });
 
 test('history failure does not disable folder import or reveal unrelated cached history', async () => {
@@ -693,16 +699,16 @@ test('removing a folder persists only its import removal, scopes archives, and p
   assert.deepEqual(calls, [removed]);
   assert.deepEqual(f.state.projects, [kept]);
   assert.deepEqual(f.state.projectFavorites, [kept]);
-  assert.deepEqual(visibleIDs(f), ['keep']);
+  assert.deepEqual(expandedIDs(f), ['keep']);
   assert.deepEqual(f.projectCalls.at(-1).map(row => row.id), ['keep']);
   assert.equal(f.hiddenCount.textContent, ' · 1');
   assert.equal(f.state.sessionNames.get('alpha'), 'alpha');
   assert.deepEqual(f.terminalController.closed, []);
   f.controller.stop();
   const fresh = make(); await fresh.controller.initialize();
-  assert.deepEqual(visibleIDs(fresh), ['keep']);
+  assert.deepEqual(expandedIDs(fresh), ['keep']);
   await fresh.addProjectButton.click();
-  assert.deepEqual(visibleIDs(fresh), ['keep', 'alpha']);
+  assert.deepEqual(expandedIDs(fresh), ['keep', 'alpha']);
   assert.deepEqual(fresh.state.projects, [kept, removed]);
 });
 
@@ -768,6 +774,44 @@ test('search expands matches without changing provider reads, history names or p
   assert.deepEqual(visibleIDs(f),[]);
   assert.equal(f.listRoot.children[0].textContent,'没有匹配的项目或会话');
   assert.equal(f.queries.length,before);
+});
+
+test('search scrolling keeps review families together and releases the old viewport on stop', async () => {
+  const sessions = Array.from({length: 240}, (_, i) => session('record-' + i));
+  const picks = [];
+  const f = makeFilterFixture({
+    read: async ids => ({sessions, succeededProviders: ids, warnings: []}),
+    paneController: {setSessionOptions: rows => picks.push(rows)},
+  });
+  f.state.reviewSessions = Array.from({length: 120}, (_, i) => ({
+    id: 'review-' + i, parentId: sessions[i * 2].id, childId: sessions[i * 2 + 1].id, dir: 'work',
+  }));
+  f.listRoot.clientHeight = 520;
+  await f.controller.initialize();
+  const reads = f.queries.length, updates = picks.length;
+  f.searchInput.value = 'record';
+  f.searchInput.dispatchEvent({type: 'input'});
+  const observed = new Set();
+  for (let y = 0; y <= 12000; y += 400) {
+    f.listRoot.scrollTop = y;
+    f.listRoot.dispatchEvent({type: 'scroll'});
+    const rows = f.listRoot.querySelectorAll('.session-item');
+    assert.ok(rows.length && rows.length < 80);
+    const ids = new Set(rows.map(row => row.dataset.id));
+    for (const row of rows) {
+      if (row.dataset.reviewParentId) {
+        assert.ok(ids.has(row.dataset.reviewParentId));
+        observed.add(row.dataset.reviewId);
+      }
+    }
+  }
+  assert.equal(observed.size, 120);
+  assert.equal(picks.length, updates);
+  assert.equal(f.queries.length, reads);
+  f.controller.stop();
+  f.listRoot.dispatchEvent({type: 'scroll'});
+  assert.equal(f.listRoot.children.length, 0);
+  assert.equal(f.listRoot.listeners.has('scroll'), false);
 });
 
 test('opened filter combines with search and follows live, exited and temporary terminals', async () => {
@@ -886,7 +930,7 @@ test('provider buttons default to both, persist filtering, and protect the last 
   assert.deepEqual([...fixture.state.selectedProviders], ['claude', 'codex']);
   assert.deepEqual(fixture.filterRoot.children.map((button) => button.attributes.get('aria-pressed')), ['true', 'true']);
   await fixture.filterRoot.children[1].click();
-  assert.deepEqual(visibleIDs(fixture), [filterClaude.id]);
+  assert.deepEqual(expandedIDs(fixture), [filterClaude.id]);
   assert.deepEqual(fixture.queries.at(-1), ['claude']);
   assert.equal(fixture.saved.get('session-provider-filter'), '["claude"]');
   assert.equal(fixture.filterRoot.children[0].disabled, true);
@@ -896,7 +940,7 @@ test('provider buttons default to both, persist filtering, and protect the last 
   const restarted = makeFilterFixture({ saved: fixture.saved });
   await restarted.controller.initialize();
   assert.deepEqual(restarted.queries[0], ['claude']);
-  assert.deepEqual(visibleIDs(restarted), [filterClaude.id]);
+  assert.deepEqual(expandedIDs(restarted), [filterClaude.id]);
 });
 
 test('invalid and unavailable saved sources safely restore both buttons', async () => {
@@ -915,9 +959,9 @@ test('filtered-out restored Codex stays visible until its tab closes', async () 
   await fixture.controller.initialize();
   assert.deepEqual(fixture.queries[0], ['claude', 'codex']);
   assert.ok(fixture.state.terminals.has(filterCodex.id));
-  assert.ok(visibleIDs(fixture).includes(filterCodex.id));
+  assert.ok(expandedIDs(fixture).includes(filterCodex.id));
   fixture.controller.closeRealSession(filterCodex.id);
-  assert.deepEqual(visibleIDs(fixture), [filterClaude.id]);
+  assert.deepEqual(expandedIDs(fixture), [filterClaude.id]);
   await fixture.controller.loadSessions();
   assert.deepEqual(fixture.queries.at(-1), ['claude']);
 });
@@ -989,7 +1033,7 @@ test('older filter requests and errors cannot overwrite a newer selection', asyn
   rejectOld(new Error('stale failure'));
   await old;
   assert.deepEqual([...fixture.state.selectedProviders], ['codex']);
-  assert.deepEqual(visibleIDs(fixture), [filterCodex.id]);
+  assert.deepEqual(expandedIDs(fixture), [filterCodex.id]);
   assert.equal(fixture.statuses.length, statusCount);
   assert.equal(fixture.historyNotice.hidden, true, 'a stale failure must not reopen the notice');
 });
@@ -1048,7 +1092,7 @@ test('late successful history response cannot replace a newer filter result', as
   await clickProvider(fixture.filterRoot, 'codex');
   resolveOld({ sessions: [{ ...filterClaude, name: 'Stale name' }, filterCodex], succeededProviders: ['claude', 'codex'], warnings: [] });
   await old;
-  assert.deepEqual(visibleIDs(fixture), [filterClaude.id]);
+  assert.deepEqual(expandedIDs(fixture), [filterClaude.id]);
   assert.equal(fixture.state.sessionNames.get(filterClaude.id), filterClaude.name);
 });
 
@@ -1148,7 +1192,7 @@ test('Antigravity history context menu saves a local name that survives status a
   await f.controller.openFromList(history);
   const menu = f.documentRef.body.children.find((node) => node.id === 'ctx-menu');
   const row = f.listRoot.children[0].children[1].children[0];
-  row.listeners.get('contextmenu')({ clientX: 20, clientY: 30, preventDefault() {} });
+  row.dispatchEvent({type: 'contextmenu', bubbles: true, clientX: 20, clientY: 30, preventDefault() {} });
   assert.deepEqual(menu.children.map((item) => item.textContent), ['重命名…', '归档（不再显示）']);
   const previousReads = f.listCalls.length;
   await menu.children[0].click();
@@ -1188,7 +1232,7 @@ test('only confirmed Antigravity temporary sessions offer rename and use their r
   await f.controller.startNew('C:\\synthetic', 'antigravity');
   const menu = f.documentRef.body.children.find((node) => node.id === 'ctx-menu');
   const click = () => f.listRoot.children[0].children[1].children[0]
-    .listeners.get('contextmenu')({ clientX: 20, clientY: 30, preventDefault() {} });
+    .dispatchEvent({type: 'contextmenu', bubbles: true, clientX: 20, clientY: 30, preventDefault() {} });
   click();
   assert.deepEqual(menu.children.map((item) => item.textContent), ['同步会话']);
   const status = { provider: 'antigravity', runtimeToken: token, sessionId: key, name: 'Native title', identityConfirmed: true };
@@ -1231,11 +1275,11 @@ test('confirmed Antigravity session auto-promotes once matching native history a
   assert.equal(f.state.newToReal.get(token), key);
   assert.equal(f.state.realToNew.get(key), token);
   assert.equal(f.adoptionCalls.length, 0, 'Antigravity promotion must not use Claude AdoptSession');
-  assert.deepEqual(visibleIDs(f), [key]);
+  assert.deepEqual(expandedIDs(f), [key]);
   const row = f.listRoot.children[0].children[1].children[0];
   assert.equal(row.dataset.temporary, 'false');
   const menu = f.documentRef.body.children.find(node => node.id === 'ctx-menu');
-  row.listeners.get('contextmenu')({ clientX: 20, clientY: 30, preventDefault() {} });
+  row.dispatchEvent({type: 'contextmenu', bubbles: true, clientX: 20, clientY: 30, preventDefault() {} });
   assert.deepEqual(menu.children.map(item => item.textContent), ['审核…', '重命名…', '归档（不再显示）']);
 
   await menu.children[0].click();
@@ -1243,7 +1287,7 @@ test('confirmed Antigravity session auto-promotes once matching native history a
   assert.equal(reviewed[0].id, key);
   assert.equal(reviewed[0].temporary, undefined);
 
-  row.listeners.get('contextmenu')({ clientX: 20, clientY: 30, preventDefault() {} });
+  row.dispatchEvent({type: 'contextmenu', bubbles: true, clientX: 20, clientY: 30, preventDefault() {} });
   await menu.children[1].click();
   assert.deepEqual(renamed, [[key, 'Renamed']]);
   assert.equal(f.state.terminals.get(token).labelText, 'Renamed');
@@ -1254,7 +1298,7 @@ test('confirmed Antigravity session auto-promotes once matching native history a
 
   f.controller.closeRealSession(key);
   assert.deepEqual(f.terminalController.closed, [token]);
-  assert.deepEqual(visibleIDs(f), [key]);
+  assert.deepEqual(expandedIDs(f), [key]);
 });
 
 test('confirmed Antigravity session promotes immediately when native history is already loaded and guards duplicate live terminals', async () => {
@@ -1335,12 +1379,14 @@ test('promoted Antigravity session and review child demote cleanly on /new ambig
   const reviewRow = rows.find(row => row.dataset.id === key);
   assert.equal(reviewRow.dataset.temporary, 'false');
   const menu = f.documentRef.body.children.find(node => node.id === 'ctx-menu');
-  reviewRow.listeners.get('contextmenu')({ clientX: 20, clientY: 30, preventDefault() {} });
+  reviewRow.dispatchEvent({type: 'contextmenu', bubbles: true, clientX: 20, clientY: 30, preventDefault() {} });
   assert.deepEqual(menu.children.map(item => item.textContent), ['审核结果与反馈…', '删除会话（Agent 原生）…', '重命名…', '归档（不再显示）']);
 
   f.controller.handleAgentIdentities([{ provider: 'antigravity', runtimeToken: token, sessionId: key, name: '', state: 'unknown', identityConfirmed: false }]);
   assert.equal(f.state.newToReal.size, 0);
   assert.equal(f.state.realToNew.size, 0);
+  assert.ok(visibleIDs(f).includes(token));
+  expandProjects(f);
   const detachedRows = f.listRoot.children[0].children[1].children;
   const detached = detachedRows.find(row => row.dataset.id === token);
   const savedChild = detachedRows.find(row => row.dataset.id === key);
@@ -1348,7 +1394,7 @@ test('promoted Antigravity session and review child demote cleanly on /new ambig
   assert.ok(savedChild, 'original saved review child remains under parent');
   assert.equal(detached.dataset.reviewId, undefined);
   assert.match(detached.title, /会话已切换/);
-  detached.listeners.get('contextmenu')({ clientX: 20, clientY: 30, preventDefault() {} });
+  detached.dispatchEvent({type: 'contextmenu', bubbles: true, clientX: 20, clientY: 30, preventDefault() {} });
   assert.notEqual(menu.style.display, 'block');
 });
 
@@ -1380,7 +1426,7 @@ test('temporary Antigravity right-click sync promotes on fresh history even when
   await f.controller.startNew(dir, 'antigravity');
   const menu = f.documentRef.body.children.find(node => node.id === 'ctx-menu');
   const openMenu = () => f.listRoot.children[0].children[1].children[0]
-    .listeners.get('contextmenu')({ clientX: 20, clientY: 30, preventDefault() {} });
+    .dispatchEvent({type: 'contextmenu', bubbles: true, clientX: 20, clientY: 30, preventDefault() {} });
 
   // 1. Before identity confirmation: offers sync only and explains identity is not yet confirmed.
   openMenu();
@@ -1416,7 +1462,7 @@ test('temporary Antigravity right-click sync promotes on fresh history even when
   releasePending();
   await Promise.all([firstClick, secondClick]);
   assert.equal(f.state.newToReal.get(token), key);
-  assert.deepEqual(visibleIDs(f), [key]);
+  assert.deepEqual(expandedIDs(f), [key]);
   assert.match(f.statuses.at(-1).message, /已同步 Antigravity 会话/);
 
   openMenu();
@@ -1527,11 +1573,11 @@ test('Antigravity native history is hidden behind its live temporary terminal wi
   await f.controller.initialize();
   await f.controller.startNew(native.dir, 'antigravity');
   f.controller.handleAgentIdentities([{ provider: 'antigravity', runtimeToken: token, sessionId: key, name: native.name }]);
-  assert.deepEqual(visibleIDs(f), [token]);
+  assert.deepEqual(expandedIDs(f), [token]);
   assert.equal(f.state.newToReal.size, 0);
   assert.equal(f.adoptionCalls.length, 0);
   f.controller.closeRealSession(token);
-  assert.deepEqual(visibleIDs(f), [key]);
+  assert.deepEqual(expandedIDs(f), [key]);
 });
 
 test('Antigravity known history opens the exact ID and waits for native confirmation', async () => {
@@ -1781,7 +1827,7 @@ test('opened Codex and AG session menus keep review actions without a standalone
     f.state.terminals.set(target.id,{token:target.id,provider,exited:false});
     await publishHistory(f, [target]);
     const row=f.listRoot.children[0].children[1].children[0];
-    row.listeners.get('contextmenu')({clientX:12,clientY:34,preventDefault(){}});
+    row.dispatchEvent({type: 'contextmenu', bubbles: true,clientX:12,clientY:34,preventDefault(){}});
     const menu=f.documentRef.body.children.find(node=>node.id==='ctx-menu');
     assert.deepEqual(menu.children.map(node=>node.textContent),['审核…','重命名…','归档（不再显示）']);
     await menu.children[0].click();assert.deepEqual(reviews,[target.id]);
@@ -2523,7 +2569,7 @@ test('progressive history preserves a fast update and cached rows when another s
  failSlow();await loading;
  assert.equal(earlyName,'Updated Claude');
  assert.equal(f.state.sessionNames.get(filterClaude.id),'Updated Claude');
- assert.ok(visibleIDs(f).includes(filterCodex.id));
+ assert.ok(expandedIDs(f).includes(filterCodex.id));
  assert.ok(f.statuses.some(s=>s.message.includes('codex offline')));
 });
 
@@ -2542,7 +2588,7 @@ test('history refresh scoped to one source preserves the other source warning an
   assert.equal(await fixture.controller.loadSessions({ providerIDs: ['codex'] }), true);
   assert.deepEqual(fixture.queries.slice(before), [['codex']]);
   assert.match(fixture.historyNotice.children[0].textContent, /Claude history offline/);
-  assert.ok(visibleIDs(fixture).includes(filterClaude.id));
+  assert.ok(expandedIDs(fixture).includes(filterClaude.id));
 });
 
 test('source changes received during a refresh coalesce into a follow-up read', async () => {
@@ -2656,7 +2702,7 @@ test('history retry forces a new read only for the affected source', async () =>
   await fixture.historyNotice.children[1].click();
   assert.deepEqual(fresh, [['codex']]);
   assert.equal(fixture.historyNotice.hidden, true);
-  assert.ok(visibleIDs(fixture).includes(filterCodex.id));
+  assert.ok(expandedIDs(fixture).includes(filterCodex.id));
 });
 
 test('an unchanged multi-provider poll shares archive data and skips sidebar and usage work', async () => {
@@ -2784,9 +2830,9 @@ test('opened Antigravity sessions and newer cross-provider history sort ahead of
   }),
  });
  await f.controller.initialize();
- assert.deepEqual(visibleIDs(f),[agyOpen.id,agyClosedNewest.id,codexNewest.id,codexOlder.id]);
+ assert.deepEqual(expandedIDs(f),[agyOpen.id,agyClosedNewest.id,codexNewest.id,codexOlder.id]);
  await f.controller.startNew(dir,'antigravity');
- assert.deepEqual(visibleIDs(f),['new-antigravity-1',agyOpen.id,agyClosedNewest.id,codexNewest.id,codexOlder.id]);
+ assert.deepEqual(expandedIDs(f),['new-antigravity-1',agyOpen.id,agyClosedNewest.id,codexNewest.id,codexOlder.id]);
  f.hiddenButton.click();
  const archivedNames=f.hiddenPanel.children.map(row=>row.children[0].textContent);
  assert.deepEqual(archivedNames,['Agy Archived Newer','Claude Archived']);
@@ -2830,13 +2876,13 @@ test('new Claude sessions appear immediately as temporary sidebar cards and arch
   });
   await f.controller.initialize();
   await f.controller.startNew('work', 'claude');
-  assert.deepEqual(visibleIDs(f), ['new-claude-1', filterClaude.id]);
+  assert.deepEqual(expandedIDs(f), ['new-claude-1', filterClaude.id]);
   f.controller.closeRealSession('new-claude-1');
-  assert.deepEqual(visibleIDs(f), [filterClaude.id]);
+  assert.deepEqual(expandedIDs(f), [filterClaude.id]);
 
   await f.controller.openFromList(filterClaude);
   const row = f.listRoot.children[0].children[1].children[0];
-  row.listeners.get('contextmenu')({ clientX: 20, clientY: 20, preventDefault() {} });
+  row.dispatchEvent({type: 'contextmenu', bubbles: true, clientX: 20, clientY: 20, preventDefault() {} });
   const menu = f.documentRef.body.children.find(node => node.id === 'ctx-menu');
   const archiveItem = menu.children.find(node => node.textContent.includes('归档'));
   await archiveItem.click();
@@ -2859,11 +2905,12 @@ test('context menu renders button menuitems, clamps inside viewport, supports ke
   };
   f.documentRef.removeEventListener = (name, fn) => { docListeners.get(name)?.delete(fn); };
   await f.controller.initialize();
+  expandProjects(f);
   const row = f.listRoot.children[0].children[1].children[0];
   let rowFocused = 0;
   row.focus = () => { rowFocused += 1; f.documentRef.activeElement = row; };
   row.focus();
-  row.listeners.get('contextmenu')({ clientX: 980, clientY: 790, preventDefault() {} });
+  row.dispatchEvent({type: 'contextmenu', bubbles: true, clientX: 980, clientY: 790, preventDefault() {} });
   const menu = f.documentRef.body.children.find(node => node.id === 'ctx-menu');
   assert.equal(menu.style.display, 'block');
   assert.ok(menu.children.every(item => item.type === 'button' && item.attributes.get('role') === 'menuitem'));
@@ -2932,8 +2979,10 @@ test('new Claude session inside a collapsed project stays visible until eyeGloba
   // Turning eyeGlobalOff on hides all rows under collapsed projects.
   f.state.eyeGlobalOff = true;
   f.controller.refreshFoldState();
-  assert.equal(newRow.classList.contains('fold-hidden'), true);
-  assert.equal(newRow.tabIndex, -1);
+  assert.equal(findRow(newRow.dataset.id), undefined);
+  f.state.eyeGlobalOff = false;
+  f.controller.refreshFoldState();
+  assert.equal(findRow(newRow.dataset.id).tabIndex, 0);
 });
 
 test('open Agent Ring rebinds to the new plus trigger on sidebar re-render and context menu obeys workspaceRoot.inert', async () => {
@@ -2960,7 +3009,10 @@ test('open Agent Ring rebinds to the new plus trigger on sidebar re-render and c
   assert.equal(ring.hidden, false);
   assert.equal(oldPlus.attributes.get('aria-expanded'), 'true');
 
-  // Re-render navigation (replaces DOM nodes): ring must rebind to the new .plus trigger.
+  // A normal refresh reuses the trigger. A replaced group still needs a fresh anchor.
+  await f.controller.loadSessions();
+  assert.equal(f.listRoot.querySelectorAll('.group-head')[0].querySelector('.plus'), oldPlus);
+  oldPlus.parentNode.parentNode.remove();
   await f.controller.loadSessions();
   const newPlus = f.listRoot.querySelectorAll('.group-head')[0].querySelector('.plus');
   assert.notEqual(newPlus, oldPlus);
@@ -2975,14 +3027,15 @@ test('open Agent Ring rebinds to the new plus trigger on sidebar re-render and c
 
   // Context menu must refuse to open or handle keys when a modal marks workspaceRoot inert.
   const menu = f.documentRef.body.children.find(node => node.id === 'ctx-menu');
+  expandProjects(f);
   const row = f.listRoot.querySelectorAll('.session-item')[0];
   f.workspaceRoot.inert = true;
-  row.listeners.get('contextmenu')({ clientX: 20, clientY: 20, preventDefault() {} });
+  row.dispatchEvent({type: 'contextmenu', bubbles: true, clientX: 20, clientY: 20, preventDefault() {} });
   assert.notEqual(menu.style.display, 'block');
 
   // If inert turns true after opening, keydown closes the menu without moving focus into menu items.
   f.workspaceRoot.inert = false;
-  row.listeners.get('contextmenu')({ clientX: 20, clientY: 20, preventDefault() {} });
+  row.dispatchEvent({type: 'contextmenu', bubbles: true, clientX: 20, clientY: 20, preventDefault() {} });
   assert.equal(menu.style.display, 'block');
   f.workspaceRoot.inert = true;
   for (const fn of docListeners.get('keydown') || []) fn({ key: 'End', preventDefault() {}, stopPropagation() {} });
@@ -3087,7 +3140,7 @@ test('open parent session keeps its closed review children visible under collaps
   assert.deepEqual(visibleRowIds(), [parent.id, reviewClosed.id, reviewSecond.id]);
   assert.equal(rowById(reviewClosed.id).tabIndex, 0);
   assert.equal(rowById(reviewClosed.id).attributes.get('aria-hidden'), 'false');
-  assert.equal(rowById(unrelated.id).classList.contains('fold-hidden'), true);
+  assert.equal(rowById(unrelated.id), null);
 
   // Global eye-off hides the entire collapsed group, including the open parent and its review children.
   f.state.eyeGlobalOff = true;
@@ -3111,7 +3164,7 @@ test('open parent session keeps its closed review children visible under collaps
   // Turning off opened-only filter back to collapsed project also keeps only parent context + open review child visible.
   f.openedButton.click();
   assert.deepEqual(visibleRowIds(), [parent.id, reviewClosed.id]);
-  assert.equal(rowById(reviewSecond.id).classList.contains('fold-hidden'), true);
+  assert.equal(rowById(reviewSecond.id), null);
 
   // Closing the last open review child folds the whole group again.
   f.state.terminals.delete(reviewClosed.id);
@@ -3247,19 +3300,20 @@ test('context menus expose continue-review on parent sessions only and keep revi
   await f.controller.initialize();
   await publishHistory(f, [parent, child]);
 
+  expandProjects(f);
   const rows = f.listRoot.children[0].children[1].children;
   const parentRow = rows.find(r => r.dataset.id === parent.id);
   const childRow = rows.find(r => r.dataset.id === child.id);
   const menu = f.documentRef.body.children.find(node => node.id === 'ctx-menu');
 
   // Parent context menu includes both 审核… and 继续已有审核…
-  parentRow.listeners.get('contextmenu')({ clientX: 20, clientY: 30, preventDefault() {} });
+  parentRow.dispatchEvent({type: 'contextmenu', bubbles: true, clientX: 20, clientY: 30, preventDefault() {} });
   assert.deepEqual(menu.children.map(i => i.textContent), ['审核…', '继续已有审核…', '重命名…', '归档（不再显示）']);
   menu.children[1].listeners.get('click')({ stopPropagation() {} });
   assert.deepEqual(reviewCalls, [{ id: parent.id, opts: { mode: 'reuse' } }]);
 
   // Review child context menu omits 继续复审… and keeps feedback/delete/rename/archive.
-  childRow.listeners.get('contextmenu')({ clientX: 20, clientY: 30, preventDefault() {} });
+  childRow.dispatchEvent({type: 'contextmenu', bubbles: true, clientX: 20, clientY: 30, preventDefault() {} });
   assert.deepEqual(menu.children.map(i => i.textContent), ['审核结果与反馈…', '删除会话（Agent 原生）…', '重命名…', '归档（不再显示）']);
 
   // Active context does not expose retired canContinueReview / canDismissReviewReport flags.
@@ -3303,10 +3357,12 @@ test('outside left-click cancels context menu without pass-through, survives mid
   await f.controller.initialize();
   await publishHistory(f, [sessionA, sessionB]);
 
+  expandProjects(f);
   const group = f.listRoot.children[0];
   const head = group.children[0];
   const rows = group.children[1].children;
-  const rowA = rows.find((row) => row.dataset.id === sessionA.id);
+  const getRowA = () => group.children[1].children.find(row => row.dataset.id === sessionA.id);
+  let rowA = getRowA();
   const rowB = rows.find((row) => row.dataset.id === sessionB.id);
   const moreButtonA = rowA.children[0].children[3].children[0];
   const closeButtonA = rowA.children[0].children[3].children[1];
@@ -3367,6 +3423,7 @@ test('outside left-click cancels context menu without pass-through, survives mid
   assert.equal(group.classList.contains('collapsed'), !collapsedBefore);
   leftClick(head);
   assert.equal(group.classList.contains('collapsed'), collapsedBefore);
+  rowA = getRowA();
 
   dispatchDom(rowA, 'contextmenu', { clientX: 20, clientY: 30, button: 2 });
   dispatchDom(head, 'pointerdown', { button: 0 });
@@ -3375,6 +3432,7 @@ test('outside left-click cancels context menu without pass-through, survives mid
   leftClick(head);
   assert.equal(group.classList.contains('collapsed'), collapsedBefore);
 
+  rowA = getRowA();
   // 5. Right-clicking outside closes old menu and opens the new target's menu directly.
   dispatchDom(rowA, 'contextmenu', { clientX: 20, clientY: 30, button: 2 });
   const rightDown = dispatchDom(head, 'pointerdown', { button: 2 });

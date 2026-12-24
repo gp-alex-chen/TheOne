@@ -5,13 +5,12 @@ import { createSessionRestore } from './restore.js';
 import { createSessionProjects } from './projects.js';
 import { createSessionArchive } from './archive.js';
 import { createSessionIdentities } from './identities.js';
-import { isLiveTerminal, resolveLiveSessionToken } from './identity.js';
+import { isActiveSession, isLiveTerminal, resolveLiveSessionToken } from './identity.js';
 import { orderNavigationSessions, sessionTimestamp } from './order.js';
 import { dirIdentity, leafOf } from '../utils.js';
 import { terminalForSession } from './pairing.js';
-import { renderSessionList, syncTruncatedSessionNames, updateProjectUsageLabels, updateNavigationPresentation } from './view.js';
-import { projectNavigationStats, shouldFoldSession } from './presentation.js';
-import { reviewHierarchy, retainReviewParents } from '../reviews/hierarchy.js';
+import { renderSessionList, disposeSessionList, syncActiveRow, syncTruncatedSessionNames, updateProjectUsageLabels } from './view.js';
+import { reviewHierarchy } from '../reviews/hierarchy.js';
 import { createAgentRing } from './agent-ring.js';
 import { formatGlobalExitStatus, formatPaneExitStatus } from '../terminal/exit-status.js';
 
@@ -65,6 +64,7 @@ export function createSessionController(deps) {
   let searchQuery = '';
   let openedOnly = false;
   let navigationEmpty = false;
+  let currentNavigation = null;
   let emptySignature = '';
   let controls = null;
   const syncingAntigravity = new Set();
@@ -84,7 +84,7 @@ export function createSessionController(deps) {
     archiveSearch, archiveClose, documentRef, workspaceRoot, el, setStatus,
     getGeneration: identities.getGeneration, getFilterGeneration: () => history.getFilterGeneration(), getProviders: () => providers,
     importedDirectories: () => projects.importedDirectories(),
-    prepareProviderRows: identities.prepareProviderRows, withAntigravityAlias, matchesSearch,
+    prepareProviderRows: identities.prepareProviderRows, withAntigravityAlias,
     loadSessions: (...args) => history.loadSessions(...args),
   });
   const {refreshHidden, syncArchiveView} = archive;
@@ -171,12 +171,7 @@ export function createSessionController(deps) {
   const agentRing = createAgentRing({ documentRef, windowRef, el, onSelect: startNew });
 
   function syncActiveHighlight() {
-    for (const item of listRoot.querySelectorAll('.session-item')) {
-      const token = state.realToNew.get(item.dataset.id) || item.dataset.id;
-      const ownsToken = !state.newToReal.has(token) || state.newToReal.get(token) === item.dataset.id;
-      item.classList.toggle('active', ownsToken && token === state.activeToken);
-      item.setAttribute('aria-current', String(ownsToken && token === state.activeToken));
-    }
+    for (const item of listRoot.querySelectorAll('.session-item')) syncActiveRow(item, state);
   }
 
   function refreshUsageLabels() {
@@ -203,34 +198,29 @@ export function createSessionController(deps) {
     return true;
   }
 
-  function refreshFoldState(projectStats) {
-    const rows = [...listRoot.querySelectorAll('.group .session-item')];
-    for (const item of rows) {
-      const id = item.dataset.id;
-      const dir = dirIdentity(item.dataset.dir);
-      const kind = agentController.classifyAgent(id);
-      const hidden = shouldFoldSession({
-        state, id, dir, classification: kind, forceExpanded: Boolean(searchQuery || openedOnly),
-      });
-      item.classList.toggle('fold-hidden', hidden);
+  function refreshFoldState() {
+    if (controls && !navigationEmpty) currentNavigation?.refresh(history.hasWarnings());
+  }
+
+  function toggleGroup(identity, group) {
+    if (searchQuery || openedOnly) return;
+    if (state.collapsedDirs.delete(identity)) {
+      group.dataset.expanding = 'true';
+      refreshFoldState();
+      delete group.dataset.expanding;
+      return;
     }
-    const openParents = new Set(rows
-      .filter(item => !item.classList.contains('fold-hidden') && isOpened({
-        id: item.dataset.id,
-        temporary: item.dataset.temporary === 'true',
-      }))
-      .map(item => item.dataset.id));
-    for (const item of rows) {
-      if (item.dataset.reviewParentId && openParents.has(item.dataset.reviewParentId)) {
-        item.classList.remove('fold-hidden');
-      }
-    }
-    const parents = new Set(rows.filter(item => item.dataset.reviewParentId && !item.classList.contains('fold-hidden'))
-      .map(item => item.dataset.reviewParentId));
-    for (const item of rows) if (parents.has(item.dataset.id)) item.classList.remove('fold-hidden');
-    updateNavigationPresentation({ listRoot, state, agentController,
-      projectStats: projectStats ?? projectNavigationStats(navigationSessions(), state, { identify: dirIdentity, classify: id => agentController.classifyAgent(id) }),
-      historyIncomplete: history.hasWarnings() });
+    state.collapsedDirs.add(identity);
+    // Retain outgoing rows only while their height transition is running.
+    currentNavigation.refresh(history.hasWarnings(), identity);
+    const transitions = group.getAnimations?.({subtree: true})
+      .filter(animation => animation.transitionProperty === 'max-height') || [];
+    const owner = controls;
+    const prune = () => {
+      if (controls === owner && state.collapsedDirs.has(identity)) refreshFoldState();
+    };
+    if (transitions.length) Promise.allSettled(transitions.map(animation => animation.finished)).then(prune);
+    else prune();
   }
 
   async function openFromList(sessionInfo, options = {}) {
@@ -498,52 +488,33 @@ export function createSessionController(deps) {
     return isLiveTerminal(state, session.id) && !state.closedTokens.has(token);
   }
 
-  function matchesSearch(session, query = searchQuery) {
-    return !query || [session.name, session.dir, leafOf(session.dir || '')]
-      .some(value => String(value || '').toLocaleLowerCase().includes(query));
-  }
-
-  function renderNavigation({ syncPicker = true } = {}) {
-    navigationEmpty = false;
+  function renderNavigation() {
     const snapshot = navigationSessions();
-    const projectStats = projectNavigationStats(snapshot, state, { identify: dirIdentity, classify: id => agentController.classifyAgent(id) });
-    const openedParents = new Set(snapshot.filter(item => isOpened(item)).map(item => item.id));
-    const visibleList = retainReviewParents(
-      snapshot,
-      snapshot.filter(item => (!openedOnly || isOpened(item) || openedParents.has(item.reviewParentId)) && matchesSearch(item)),
-    );
-    const projectDirs = state.projects.filter(dir => (!searchQuery || dir.toLocaleLowerCase().includes(searchQuery))
-      && (!openedOnly || visibleList.some(item => dirIdentity(item.dir) === dirIdentity(dir))));
-    const openRingDir = agentRing.getDirectory?.();
+    // Include temporary and review rows that are absent from provider history.
+    for (const session of snapshot) {
+      state.sessionNames.set(session.id, session.name);
+      state.sessionProviders.set(session.id, session.provider || 'claude');
+    }
     if (!state.collapseAllDone && history.getRows().length) {
       state.collapseAllDone = true;
       for (const session of snapshot) state.collapsedDirs.add(dirIdentity(session.dir));
     }
 
-    renderSessionList({
-      listRoot,
-      list: visibleList,
-      projects: projectDirs,
-      forceExpanded: Boolean(searchQuery || openedOnly),
-      state,
-      agentController,
-      el,
-      onStartNew: chooseNewAgent,
-      onToggleGroup: (dir, group) => {
-        if (searchQuery || openedOnly) return;
-        const identity = dirIdentity(dir);
-        const collapsed = group.classList.toggle('collapsed');
-        if (collapsed) state.collapsedDirs.add(identity);
-        else state.collapsedDirs.delete(identity);
-        refreshFoldState();
-      },
-      onOpen: openFromList,
-      onClose: closeRealSession,
-      onContextMenu: showContextMenu,
-      favoriteProjects: state.projectFavorites,
-      usageByProject: state.usageByProject,
-      projectStats,
-      skipPresentation: true,
+    filterNavigation(snapshot);
+    paneController?.setSessionOptions?.(snapshot);
+  }
+
+  // Search uses the last ordered history. Toggling opened-only reads live terminals.
+  // Scrolling never re-sorts history, refreshes the pane picker or emits a change.
+  function filterNavigation(snapshot) {
+    navigationEmpty = false;
+    const openRingDir = agentRing.getDirectory?.();
+    currentNavigation = renderSessionList({
+      listRoot, list: snapshot, state, agentController, el, isOpened,
+      projects: state.projects, favoriteProjects: state.projectFavorites,
+      searchQuery, openedOnly, historyIncomplete: history.hasWarnings(),
+      onStartNew: chooseNewAgent, onToggleGroup: toggleGroup,
+      onOpen: openFromList, onClose: closeRealSession, onContextMenu: showContextMenu,
     });
     if (openRingDir) {
       const targetId = dirIdentity(openRingDir);
@@ -559,9 +530,6 @@ export function createSessionController(deps) {
       openedButton.setAttribute('aria-pressed', String(openedOnly));
       openedButton.title = openedOnly ? '显示已导入项目的历史会话' : '只显示已打开的会话';
     }
-    syncActiveHighlight();
-    refreshFoldState(projectStats);
-    if (syncPicker) paneController?.setSessionOptions?.(snapshot);
     onVisibilityChange?.();
   }
 
@@ -1055,13 +1023,16 @@ export function createSessionController(deps) {
     controls = createCleanup();
     controls.add(bindProjectButton());
     controls.listen(windowRef, 'blur', onContextMenuWindowBlur);
+    controls.listen(listRoot, 'scroll', () => currentNavigation?.refreshViewport(), {passive: true});
     controls.listen(searchInput, 'input', () => {
       searchQuery = String(searchInput.value || '').trim().toLocaleLowerCase();
-      renderNavigation({ syncPicker: false });
+      listRoot.scrollTop = 0;
+      filterNavigation(currentNavigation?.snapshot ?? navigationSessions());
     });
     controls.listen(openedButton, 'click', () => {
       openedOnly = !openedOnly;
-      renderNavigation({ syncPicker: false });
+      listRoot.scrollTop = 0;
+      filterNavigation(navigationSessions());
     });
     controls.listen(eyeButton, 'click', () => {
       state.eyeGlobalOff = !state.eyeGlobalOff;
@@ -1074,7 +1045,9 @@ export function createSessionController(deps) {
     if (history.isStarted()) return;
     bindControls();
     if (listRoot && typeof windowRef?.ResizeObserver === 'function') {
-      const observer = new windowRef.ResizeObserver(() => syncTruncatedSessionNames(listRoot));
+      const observer = new windowRef.ResizeObserver(() => {
+        if (!currentNavigation?.refreshViewport()) syncTruncatedSessionNames(listRoot);
+      });
       controls.add(() => observer.disconnect());
       observer.observe(listRoot);
     }
@@ -1086,6 +1059,8 @@ export function createSessionController(deps) {
   function stop() {
     controls?.dispose();
     controls = null;
+    currentNavigation = null;
+    disposeSessionList(listRoot);
     agentRing.stop();
     cancelOutsideClick?.();
     hideContextMenu();
@@ -1145,11 +1120,7 @@ export function createSessionController(deps) {
     const activeToken = state.activeToken;
     if (!activeToken) return null;
     const snapshot = navigationSessions();
-    let target = snapshot.find((item) => {
-      const token = state.realToNew.get(item.id) || item.id;
-      const ownsToken = !state.newToReal.has(token) || state.newToReal.get(token) === item.id;
-      return ownsToken && token === activeToken;
-    }) || null;
+    let target = snapshot.find(item => isActiveSession(state, item.id)) || null;
     const terminal = state.terminals.get(activeToken) || null;
     if (!target) {
       if (!terminal) return null;

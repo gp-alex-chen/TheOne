@@ -6,7 +6,7 @@ import {
   PANE_IDS,
 } from './presets.js';
 import { renderProviderBadge } from '../sessions/provider-icons.js';
-import { groupSessionsByProject } from '../sessions/view.js';
+import { groupSessionsByProject } from '../sessions/navigation.js';
 
 function defaultElement(documentRef, tag, className, text) {
   const element = documentRef.createElement(tag);

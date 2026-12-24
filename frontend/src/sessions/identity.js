@@ -1,3 +1,9 @@
+// A reused runtime can still have aliases for earlier sessions.
+export function isActiveSession(state, id) {
+  const token = state.realToNew.get(id) || id;
+  return token === state.activeToken && (!state.newToReal.has(token) || state.newToReal.get(token) === id);
+}
+
 export function isLiveTerminal(state, token) {
   if (typeof token !== 'string' || !token) return false;
   const terminal = state?.terminals?.get(token);

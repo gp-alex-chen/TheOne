@@ -1,7 +1,6 @@
 import { paintProviderStatusIcon } from '../sessions/provider-icons.js';
 import { terminalForSession } from '../sessions/pairing.js';
-import { sessionPresentation, sidebarIndicator, paintSessionIndicator, syncSessionRowTitle } from '../sessions/presentation.js';
-import { updateReviewConnections } from '../reviews/flow.js';
+import { sessionPresentation } from '../sessions/presentation.js';
 import {providerCapabilities, providerDisplayName} from './capabilities.js';
 
 const BUSY_STATES = new Set(['working', 'queued']);
@@ -19,10 +18,9 @@ export function createAgentController(deps) {
     setStatus,
     listRoot,
     documentRef = typeof document === 'undefined' ? null : document,
-    refreshFoldState,
     onAgents,
     onTaskCompleted,
-    onUnreadChange,
+    onUnreadChange: renderUnreadMarks = () => {},
     onToastSelect,
     setIntervalFn = setInterval,
     clearIntervalFn = clearInterval,
@@ -38,8 +36,7 @@ export function createAgentController(deps) {
   const toasts = new Map();
   const pulses = new Map();
 
-  function classifyAgent(id) {
-    const provider = state.sessionProviders?.get(id) || 'claude';
+  function classifyAgent(id, provider = state.sessionProviders?.get(id) || 'claude') {
     const {hasStatus, statusMode} = providerCapabilities(state, provider);
     if (!hasStatus) {
       const terminal = terminalForSession(state, id);
@@ -157,8 +154,8 @@ export function createAgentController(deps) {
 
   function repaintBadge(badge) {
     const id = badge.dataset.id;
-    const kind = classifyAgent(id);
     const provider = badge.dataset.provider || state.sessionProviders.get(id) || 'claude';
+    const kind = classifyAgent(id, provider);
     const deletionPending = badge.dataset.deletionPending === 'true';
     badge.dataset.provider = provider;
     badge.classList.remove('open', 'running', 'blocked', 'idle', 'ended-anim', 'unread');
@@ -208,38 +205,13 @@ export function createAgentController(deps) {
     badge.setAttribute('aria-label', badge.title);
   }
 
-  function renderUnreadMarks() {
-    onUnreadChange?.();
-    if (!listRoot) return;
-    for (const item of listRoot.querySelectorAll('.session-item')) {
-      const id = item.dataset.id;
-      const hasUnread = state.unreadSessions.has(id);
-      item.classList?.toggle?.('has-unread', hasUnread);
-      const info = sessionPresentation(state, id, classifyAgent(id));
-      const deletionPending = item.dataset?.deletionPending === 'true';
-      const indicator = item.querySelector?.('.s-indicator');
-      if (indicator) {
-        paintSessionIndicator(indicator, sidebarIndicator(info, { deletionPending }));
-      }
-      syncSessionRowTitle(item, info, deletionPending);
-      const badge = item.querySelector?.('.badge');
-      if (badge) {
-        if (badge.dataset) badge.dataset.deletionPending = String(deletionPending);
-        repaintBadge(badge);
-      }
-    }
-    updateReviewConnections(listRoot);
-  }
-
-  function markEnded(id, name, wasWorking, nativeID) {
+  function notifyCompletion(id, name, wasWorking, nativeID) {
     const activeToken = state.realToNew.get(id) || id;
     const foreground = documentRef?.visibilityState !== 'hidden' && (documentRef?.hasFocus?.() ?? true);
     if (state.activeToken !== activeToken || !foreground) state.unreadSessions.add(id);
     if (wasWorking) onTaskCompleted?.(id, nativeID);
 
     const item = listRoot?.querySelector(`.session-item[data-id="${id}"]`);
-    const badge = item?.querySelector?.('.badge');
-    if (badge) repaintBadge(badge);
     const pulseTarget = item?.querySelector?.('.s-indicator') || null;
     if (pulseTarget && !pulseTarget.classList?.contains?.('ended-anim')) {
       pulseTarget.classList?.add?.('ended-anim');
@@ -256,7 +228,6 @@ export function createAgentController(deps) {
     showToast('✅ ' + label + '：' + name, { sessionId: id });
     setStatus(label + ': ' + name, 'ok');
     Promise.resolve(NotifyBeep?.()).catch(() => {});
-    renderUnreadMarks();
   }
 
   function applyAgents(list) {
@@ -319,10 +290,9 @@ export function createAgentController(deps) {
       if (isBusy(state.runningAgents.get(id))) state.endedAgents.delete(id);
     }
 
-    for (const trigger of endedTriggers) markEnded(...trigger);
-
+    // Publish only after the whole snapshot, including completions, is consistent.
+    for (const trigger of endedTriggers) notifyCompletion(...trigger);
     renderUnreadMarks();
-    refreshFoldState?.();
   }
 
   async function refreshAgents() {
@@ -371,7 +341,10 @@ export function createAgentController(deps) {
     applyAgents,
     classifyAgent,
     hasTaskbarAttention,
-    markEnded,
+    markEnded(...args) {
+      notifyCompletion(...args);
+      renderUnreadMarks();
+    },
     refreshAgents,
     renderUnreadMarks,
     repaintBadge,

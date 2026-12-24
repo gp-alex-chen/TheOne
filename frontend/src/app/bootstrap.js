@@ -8,7 +8,7 @@ import { resolveLiveSessionToken } from '../sessions/identity.js';
 import { createAppState } from '../state/app-state.js';
 import { createTermOptions, THEMES } from '../themes/catalog.js';
 import { createAgentController } from '../agents/controller.js';
-import { playReviewReturn, updateReviewConnections, disposeReviewConnections } from '../reviews/flow.js';
+import { playReviewReturn, updateReviewConnections } from '../reviews/flow.js';
 import { DEFAULT_TERMINAL_FONT_SIZE, TERMINAL_FONT_SIZE_STEP } from '../terminal/options.js';
 import { createTerminalController } from '../terminal/controller.js';
 import { createSessionController } from '../sessions/controller.js';
@@ -141,7 +141,6 @@ export function createApplication(deps) {
     setStatus,
     listRoot: nodes['session-list'],
     documentRef,
-    refreshFoldState: () => sessionController?.refreshFoldState(),
     onAgents: list => emitChange('agents:updated', list),
     onTaskCompleted: completionController.complete,
     onUnreadChange: () => emitChange('unread:changed'),
@@ -825,7 +824,6 @@ export function createApplication(deps) {
   async function startControllers(current) {
     // Keep the dependency order explicit. All controllers support partial startup.
     cleanup.add(clearAllReportToasts);
-    cleanup.add(() => disposeReviewConnections(nodes['session-list']));
     for (const controller of [agentController, usageController, paneController, sessionController]) {
       cleanup.add(() => controller.stop());
     }

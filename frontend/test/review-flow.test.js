@@ -98,7 +98,7 @@ function fixture(firstProvider = 'codex') {
   const refresh = () => updateNavigationPresentation({listRoot, state, agentController, projectStats: new Map()});
   const beeps = [];
   const agentController = createAgentController({state, listRoot, documentRef: null, GetAgents: async () => [],
-    DebugLog() {}, NotifyBeep() {beeps.push('beep');}, setStatus() {}, refreshFoldState: refresh,
+    DebugLog() {}, NotifyBeep() {beeps.push('beep');}, setStatus() {}, onUnreadChange: refresh,
     setTimeoutFn: windowRef.setTimeout, clearTimeoutFn: windowRef.clearTimeout,
     setIntervalFn: () => 1, clearIntervalFn() {}});
   agentController.start();
