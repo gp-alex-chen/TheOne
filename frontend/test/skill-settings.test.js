@@ -1,34 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSkillSettings } from '../src/skills/settings.js';
+import { FakeNode as DOMNode } from './fixtures/dom.js';
 
-class FakeClassList {
-  constructor() { this.values = new Set(); }
-  add(...names) { names.forEach(n => this.values.add(n)); }
-  remove(...names) { names.forEach(n => this.values.delete(n)); }
-  contains(name) { return this.values.has(name); }
-}
-
-class FakeNode {
+class FakeNode extends DOMNode {
   constructor(tag, className, text) {
+    super();
     this.tagName = tag;
     this.className = className || '';
     this.textContent = text || '';
-    this.children = [];
-    this.dataset = {};
-    this.attributes = new Map();
-    this.listeners = new Map();
-    this.classList = new FakeClassList();
-    this.hidden = false;
-    this.disabled = false;
     this.title = '';
   }
-  append(...nodes) { nodes.forEach(n => this.appendChild(n)); }
-  appendChild(node) { this.children.push(node); return node; }
-  set innerHTML(value) { if (value === '') this.children = []; }
-  setAttribute(name, value) { this.attributes.set(name, String(value)); }
-  getAttribute(name) { return this.attributes.get(name) || null; }
-  addEventListener(name, fn) { this.listeners.set(name, fn); }
   click() { return this.listeners.get('click')?.(); }
 }
 

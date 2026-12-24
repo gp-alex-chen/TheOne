@@ -7,25 +7,7 @@ import { formatExitCode, formatExitBannerText, normalizeExitInfo } from '../src/
 import { b64ToBytes, bytesToB64 } from '../src/utils.js';
 import { createTermOptions, THEMES } from '../src/themes/catalog.js';
 import { beginReferenceDrag } from '../src/sessions/reference-drag.js';
-
-class FakeClassList {
-  constructor() {
-    this.values = new Set();
-  }
-
-  add(...names) {
-    names.forEach((name) => this.values.add(name));
-  }
-
-  contains(name) {
-    return this.values.has(name);
-  }
-
-  toggle(name, enabled) {
-    if (enabled) this.values.add(name);
-    else this.values.delete(name);
-  }
-}
+import { FakeClassList } from './fixtures/dom.js';
 
 class FakeHost {
   constructor() {
@@ -466,7 +448,7 @@ test('activate updates active token and clears unread state', () => {
   assert.equal(fixture.state.unreadSessions.has('session-1'), false);
   assert.equal(session.term.focused, true);
   assert.equal(session.visible, true);
-  assert.equal(session.host.classList.values.has('is-mounted'), true);
+  assert.equal(session.host.classList.contains('is-mounted'), true);
 });
 
 test('terminal focus does not overwrite the global status message', () => {

@@ -6,39 +6,17 @@ import { createWorkspaceController } from '../src/workspace/controller.js';
 import { createTerminalController } from '../src/terminal/controller.js';
 import { createTermOptions, THEMES } from '../src/themes/catalog.js';
 import { createAppState } from '../src/state/app-state.js';
+import { FakeNode as DOMNode } from './fixtures/dom.js';
 
-class FakeClassList {
-  constructor() { this.values = new Set(); }
-  add(...names) { names.forEach((name) => this.values.add(name)); }
-  remove(...names) { names.forEach((name) => this.values.delete(name)); }
-  contains(name) { return this.values.has(name); }
-  toggle(name, force) {
-    const next = force === undefined ? !this.values.has(name) : force;
-    if (next) this.values.add(name);
-    else this.values.delete(name);
-    return next;
-  }
-  forEach(callback) { this.values.forEach(callback); }
-}
-
-class FakeNode {
+class FakeNode extends DOMNode {
   constructor(tag = 'div') {
+    super();
     this.tagName = tag.toUpperCase();
-    this.children = [];
-    this.parentNode = null;
-    this.dataset = {};
-    this.classList = new FakeClassList();
-    this.listeners = new Map();
-    this.attributes = new Map();
     this.style = {
       values: new Map(),
       setProperty: (name, value) => this.style.values.set(name, String(value)),
       getPropertyValue: (name) => this.style.values.get(name) || '',
     };
-    this.hidden = false;
-    this.disabled = false;
-    this.value = '';
-    this.textContent = '';
     this.getBoundingClientRect = () => ({ left: 0, top: 0, width: 100, height: 100 });
   }
   append(...children) { children.forEach((child) => this.appendChild(child)); }
@@ -52,23 +30,9 @@ class FakeNode {
     this.children = [];
     children.forEach((child) => this.appendChild(child));
   }
-  addEventListener(name, callback) { this.listeners.set(name, callback); }
-  removeEventListener(name, callback) {
-    if (this.listeners.get(name) === callback) this.listeners.delete(name);
-  }
-  dispatchEvent(event) { return this.listeners.get(event.type)?.(event); }
   click() {
     return this.dispatchEvent({ type: 'click', target: this, stopPropagation() {} });
   }
-  remove() {
-    if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((item) => item !== this);
-    this.parentNode = null;
-  }
-  contains(target) {
-    return target === this || this.children.some((child) => child.contains?.(target));
-  }
-  setAttribute(name, value) { this.attributes.set(name, String(value)); }
-  getAttribute(name) { return this.attributes.get(name); }
 }
 
 class FakeResizeObserver {

@@ -5,53 +5,12 @@ import { createPaneController } from '../src/panes/controller.js';
 import { createAppState } from '../src/state/app-state.js';
 import { createUsageController } from '../src/usage/controller.js';
 import { createUsageView } from '../src/usage/view.js';
+import { FakeNode } from './fixtures/dom.js';
 
-class ClassList {
-  constructor() { this.values = new Set(); }
-  add(...names) { names.forEach((name) => this.values.add(name)); }
-  remove(...names) { names.forEach((name) => this.values.delete(name)); }
-  toggle(name, force) {
-    const next = force === undefined ? !this.values.has(name) : force;
-    if (next) this.values.add(name);
-    else this.values.delete(name);
-    return next;
-  }
-  forEach(callback) { this.values.forEach(callback); }
-}
-
-class Node {
+class Node extends FakeNode {
   constructor(tag = 'div') {
+    super();
     this.tagName = tag.toUpperCase();
-    this.children = [];
-    this.parentNode = null;
-    this.dataset = {};
-    this.classList = new ClassList();
-    this.listeners = new Map();
-    this.attributes = new Map();
-    this.hidden = false;
-    this.disabled = false;
-    this.value = '';
-    this.textContent = '';
-    this.id = '';
-  }
-  append(...children) { children.forEach((child) => this.appendChild(child)); }
-  appendChild(child) {
-    child.parentNode = this;
-    this.children.push(child);
-    return child;
-  }
-  replaceChildren(...children) {
-    this.children = [];
-    children.forEach((child) => this.appendChild(child));
-  }
-  addEventListener(name, callback) { this.listeners.set(name, callback); }
-  removeEventListener(name, callback) {
-    if (this.listeners.get(name) === callback) this.listeners.delete(name);
-  }
-  setAttribute(name, value) { this.attributes.set(name, String(value)); }
-  getAttribute(name) { return this.attributes.get(name); }
-  contains(target) {
-    return target === this || this.children.some((child) => child.contains?.(target));
   }
 }
 

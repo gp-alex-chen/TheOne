@@ -804,133 +804,76 @@ func TestOutputBatcherBackpressuredReadWakesOnExplicitClose(t *testing.T) {
 }
 
 func TestOutputBatcherPendingDeadlineDuringSlowEmit(t *testing.T) {
-	t.Run("waits-only-remaining-window-after-slow-emit", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			p := newControlledPty(8)
-			close(p.readCanReturn)
-			gate := make(chan struct{})
-			start := time.Now()
-			var mu sync.Mutex
-			var times []time.Duration
-			var events []string
+	for _, tc := range []struct {
+		name                  string
+		blocked, wantDelivery time.Duration
+	}{
+		{"waits-only-remaining-window-after-slow-emit", 7 * time.Millisecond, 25 * time.Millisecond},
+		{"emits-immediately-when-pending-deadline-already-expired", 15 * time.Millisecond, 28 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newControlledPty(8)
+				close(p.readCanReturn)
+				gate := make(chan struct{})
+				start := time.Now()
+				var mu sync.Mutex
+				var times []time.Duration
+				var events []string
 
-			m := NewManagerWithStart(Callbacks{
-				Data: func(_, encoded string) {
-					data, err := base64.StdEncoding.DecodeString(encoded)
-					if err != nil {
-						t.Errorf("invalid base64: %v", err)
-						return
-					}
-					mu.Lock()
-					events = append(events, string(data))
-					times = append(times, time.Since(start))
-					second := len(times) == 2
-					mu.Unlock()
-					if second {
-						<-gate
-					}
-				},
-			}, nil, func(string, string, int, int, []string) (Pty, error) { return p, nil })
+				m := NewManagerWithStart(Callbacks{
+					Data: func(_, encoded string) {
+						data, err := base64.StdEncoding.DecodeString(encoded)
+						if err != nil {
+							t.Errorf("invalid base64: %v", err)
+							return
+						}
+						mu.Lock()
+						events = append(events, string(data))
+						times = append(times, time.Since(start))
+						second := len(times) == 2
+						mu.Unlock()
+						if second {
+							<-gate
+						}
+					},
+				}, nil, func(string, string, int, int, []string) (Pty, error) { return p, nil })
 
-			if err := m.Start("t", "first", "."); err != nil {
-				t.Fatal(err)
-			}
-			p.input <- []byte("A")
-			p.input <- []byte("B")
-			synctest.Wait()
-			time.Sleep(12 * time.Millisecond) // B enters slow callback at 12ms
-			synctest.Wait()
+				if err := m.Start("t", "first", "."); err != nil {
+					t.Fatal(err)
+				}
+				p.input <- []byte("A")
+				p.input <- []byte("B")
+				synctest.Wait()
+				time.Sleep(12 * time.Millisecond) // B enters slow callback at 12ms
+				synctest.Wait()
 
-			time.Sleep(1 * time.Millisecond) // t = 13ms: C arrives during slow callback
-			p.input <- []byte("C")
-			synctest.Wait()
-			arrival := time.Since(start)
+				time.Sleep(1 * time.Millisecond) // t = 13ms: C arrives during slow callback
+				p.input <- []byte("C")
+				synctest.Wait()
+				arrival := time.Since(start)
 
-			time.Sleep(7 * time.Millisecond) // t = 20ms: B finishes (5ms left for C)
-			close(gate)
-			synctest.Wait()
+				time.Sleep(tc.blocked)
+				close(gate)
+				synctest.Wait()
+				defer m.CloseAll()
+				if remaining := tc.wantDelivery - time.Since(start); remaining > 0 {
+					time.Sleep(remaining)
+					synctest.Wait()
+				}
 
-			time.Sleep(5 * time.Millisecond) // t = 25ms: C's 12ms deadline
-			synctest.Wait()
-
-			m.CloseAll()
-			synctest.Wait()
-
-			mu.Lock()
-			gotEvents := append([]string(nil), events...)
-			gotTimes := append([]time.Duration(nil), times...)
-			mu.Unlock()
-
-			if strings.Join(gotEvents, ",") != "A,B,C" {
-				t.Fatalf("events = %v, want [A B C]", gotEvents)
-			}
-			if delay := gotTimes[2] - arrival; delay != 12*time.Millisecond {
-				t.Fatalf("C waited %s (delivery=%v, arrival=%s), want 12ms", delay, gotTimes, arrival)
-			}
+				// Check before CloseAll can flush pending output and hide a late timer.
+				mu.Lock()
+				defer mu.Unlock()
+				if strings.Join(events, ",") != "A,B,C" {
+					t.Fatalf("events = %v, want [A B C]", events)
+				}
+				if arrival != 13*time.Millisecond || times[2] != tc.wantDelivery {
+					t.Fatalf("C arrived at %s, emitted at %s, want arrival at 13ms and delivery at %s", arrival, times[2], tc.wantDelivery)
+				}
+			})
 		})
-	})
-
-	t.Run("emits-immediately-when-pending-deadline-already-expired", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			p := newControlledPty(8)
-			close(p.readCanReturn)
-			gate := make(chan struct{})
-			start := time.Now()
-			var mu sync.Mutex
-			var times []time.Duration
-			var events []string
-
-			m := NewManagerWithStart(Callbacks{
-				Data: func(_, encoded string) {
-					data, err := base64.StdEncoding.DecodeString(encoded)
-					if err != nil {
-						t.Errorf("invalid base64: %v", err)
-						return
-					}
-					mu.Lock()
-					events = append(events, string(data))
-					times = append(times, time.Since(start))
-					second := len(times) == 2
-					mu.Unlock()
-					if second {
-						<-gate
-					}
-				},
-			}, nil, func(string, string, int, int, []string) (Pty, error) { return p, nil })
-
-			if err := m.Start("t", "first", "."); err != nil {
-				t.Fatal(err)
-			}
-			p.input <- []byte("A")
-			p.input <- []byte("B")
-			synctest.Wait()
-			time.Sleep(12 * time.Millisecond)
-			synctest.Wait()
-
-			time.Sleep(1 * time.Millisecond) // t = 13ms: C arrives
-			p.input <- []byte("C")
-			synctest.Wait()
-
-			time.Sleep(15 * time.Millisecond) // t = 28ms: C already waited 15ms > 12ms
-			close(gate)
-			synctest.Wait() // C must emit immediately upon B returning, without sleeping another window
-
-			m.CloseAll()
-			synctest.Wait()
-
-			mu.Lock()
-			gotEvents := append([]string(nil), events...)
-			gotTimes := append([]time.Duration(nil), times...)
-			mu.Unlock()
-
-			if strings.Join(gotEvents, ",") != "A,B,C" {
-				t.Fatalf("events = %v, want [A B C]", gotEvents)
-			}
-			if gotTimes[2] != 28*time.Millisecond {
-				t.Fatalf("C emitted at %s, want immediate delivery at 28ms", gotTimes[2])
-			}
-		})
-	})
+	}
 }
 
 func TestManagerReadLoopExact64KiBCapAndBinaryTailBeforeExit(t *testing.T) {

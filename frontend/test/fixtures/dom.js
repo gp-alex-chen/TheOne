@@ -1,4 +1,4 @@
-class FakeClassList {
+export class FakeClassList {
   constructor() { this.values = new Set(); }
   add(...names) { names.forEach((name) => this.values.add(name)); }
   remove(...names) { names.forEach((name) => this.values.delete(name)); }

@@ -7,20 +7,7 @@ import { createPaneController } from '../src/panes/controller.js';
 import { createSessionController } from '../src/sessions/controller.js';
 import { createTermOptions, THEMES } from '../src/themes/catalog.js';
 import { bytesToB64 } from '../src/utils.js';
-
-class FakeClassList {
-  constructor() { this.values = new Set(); }
-  add(...names) { names.forEach((n) => this.values.add(n)); }
-  remove(...names) { names.forEach((n) => this.values.delete(n)); }
-  contains(name) { return this.values.has(name); }
-  toggle(name, force) {
-    const next = force === undefined ? !this.values.has(name) : Boolean(force);
-    if (next) this.values.add(name);
-    else this.values.delete(name);
-    return next;
-  }
-  forEach(cb) { this.values.forEach(cb); }
-}
+import { FakeClassList } from './fixtures/dom.js';
 
 function matchesSelector(node, selector) {
   for (const part of selector.split(',').map((s) => s.trim())) {
